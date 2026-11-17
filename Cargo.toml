@@ -1,0 +1,10 @@
+[package]
+name = "telluma"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Pinned to one zed commit: gpui's API changes often on main. Upgrade deliberately,
+# bumping both rev values together.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "b525067c80efa4657d29da3d5bde75350c4efbb6" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b525067c80efa4657d29da3d5bde75350c4efbb6", features = ["font-kit"] }
