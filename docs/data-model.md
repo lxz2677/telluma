@@ -117,8 +117,8 @@ struct SignatureSettings {
 struct SignatureItem {
     platform: Platform,         // YouTube / X / Bilibili / Douyin / Xiaohongshu / Website / Email / TextOnly / Custom
     custom_icon: Option<Path>,  // platform == Custom 时用户上传的图标
-    name: String,               // 例：李行之
-    handle: String,             // 例：@lxz2677，可空
+    name: String,               // 频道名或昵称
+    handle: String,             // 账号，可空
     enabled: bool,
 }
 ```
@@ -144,5 +144,6 @@ struct CanvasSignature {
 ```
 
 - 图片导入时**复制**进文件包，原图移动、删除都不影响画布。
-- 读旧版本文件时按 `version` 迁移；不认识的字段保留，不要丢弃。
+- 读旧版本文件时按 `version` 迁移。不认识的字段**直接忽略**，重新保存时不会写回（第一版简化处理，不做未知字段保留）。
+- 读到比当前 App 更新的 `version` 时**不打开**，提示「这个画布是用更新版本的 Telluma 创建的，请升级后再打开」，避免旧版本保存时丢掉新字段。
 - 自动保存、新建未命名画布的规则见 [app-shell.md](app-shell.md)。

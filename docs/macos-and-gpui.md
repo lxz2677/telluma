@@ -36,7 +36,11 @@
 - 卡片组件接收「世界坐标的布局」+ 镜头，在渲染时统一换算。文字字号也乘 `s`。
 - 编辑辅助（选中框、连接点、编号、参考线）是**屏幕尺寸**，不乘 `s`（或者说世界尺寸 = 屏幕尺寸 / s）。顺序编号例外，见 [edit-mode.md](edit-mode.md#播放顺序)。
 
-**连线**：用 GPUI 的 path 画三次贝塞尔曲线和三角箭头。「画出」动画需要按长度截取曲线：用 41 个采样点算累计长度，按进度截断后再画，比实现虚线偏移更简单。
+**连线**：用 GPUI 的 path 画三次贝塞尔曲线和三角箭头。「画出」动画按长度截取曲线后再画（算法见 [play-mode.md](play-mode.md#动画时长)），不用虚线偏移。
+
+**标题栏**：锁定的 gpui 版本已经提供 `Window::set_native_titlebar_visibility(bool)`（macOS 专用），它会把整个标题栏容器连同红绿灯一起隐藏或显示，播放时直接调用，不需要自己写 `objc2`。窗口创建时用 `TitlebarOptions { appears_transparent: true, .. }` 得到编辑模式的透明标题栏。
+
+**缩略图**：gpui 的 `Window::render_to_image()` 能把当前帧渲染成 RGBA 图片，但在锁定版本里只在 `test-support` feature 下编译。第一版先试打开这个 feature 生成 `thumbnail.png`；不行的话，退一步用 macOS 的窗口截图 API。
 
 **动画**：原型里的动画都是 CSS 过渡。GPUI 里要自己做：
 - 每个可动属性存「起点、终点、开始时间、时长、延迟、缓动」，每帧插值，有动画时请求下一帧。
@@ -82,7 +86,7 @@ src/
   player.rs        播放状态机（step / sub / overview / peek / all）
   editor.rs        编辑状态（选中、工具、拖动、文字编辑、揭示设置）
   highlight.rs     代码高亮
-  platform/mac.rs  强调色、隐藏标题栏、16:9 窗口、鼠标隐藏
+  platform/mac.rs  强调色、16:9 窗口、鼠标隐藏（标题栏用 gpui 自带接口）
   view/            GPUI 视图：画布、节点卡片、连线、工具条、浮动工具条、顺序面板、菜单、播放条、署名、设置窗口、欢迎窗口
 ```
 

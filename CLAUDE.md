@@ -13,7 +13,7 @@ macOS 上的无限画布工具：把要点摆在画布上、用箭头连起来�
 
 - gpui 和 gpui_platform 都锁定在 zed 的同一个 commit（见 `Cargo.toml` 的 `rev`）。升级时两个一起改，并单独提交。
 - gpui 几乎没有文档。写代码前，先查锁定版本的源码和示例：`~/.cargo/git/checkouts/zed-*/<rev 前缀>/crates/gpui/`（其中 `examples/` 最有用），不要凭记忆假设 API。
-- macOS 原生能力（系统强调色、隐藏标题栏、窗口尺寸、鼠标隐藏）通过 `objc2` 调用，集中放在 `src/platform/mac.rs`。
+- gpui 没有提供的 macOS 原生能力（系统强调色、16:9 窗口尺寸、鼠标隐藏）通过 `objc2` 调用，集中放在 `src/platform/mac.rs`。播放时隐藏标题栏直接用 gpui 的 `Window::set_native_titlebar_visibility`。
 
 ## 模块分工（目标结构）
 
@@ -42,7 +42,7 @@ src/
 
 ## 建议的开发顺序
 
-1. `doc/model.rs` + 一份内置的示例画布（就是原型里的「AI Agent 是怎么工作的」）
+1. `doc/model.rs` + 内置的示例画布（数据见 [docs/sample-canvas.md](docs/sample-canvas.md)）
 2. `geometry.rs`、`camera.rs`、`player.rs` 和测试
 3. 画布渲染 + 播放模式（先用示例画布，可以直接跑起来看效果）
 4. 编辑模式：选择、移动、吸附、连线、新建、删除、撤销

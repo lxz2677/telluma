@@ -123,7 +123,16 @@
 
 - **字符串**：`"…"`、`'…'`、`` `…` ``
 - **注释**：Python、Shell 是 `#` 到行尾；TypeScript、JavaScript、Rust 是 `//` 到行尾；JSON 没有
-- **关键字**：每种语言一张表（见原型 `KW`）
+- **关键字**：整词匹配，每种语言一张表：
+
+  | 语言 | 关键字 |
+  |---|---|
+  | `python` | `def return if elif else while for in not and or is True False None import from class with as try except lambda yield await async pass break continue` |
+  | `typescript` | `const let var function return if else for while of in import from export type interface class new async await true false null undefined` |
+  | `javascript` | `const let var function return if else for while of in import from export class new async await true false null undefined` |
+  | `rust` | `fn let mut pub struct impl enum match if else for while loop return use mod true false Self self` |
+  | `shell` | `if then fi for do done echo export cd` |
+  | `json` | `true false null` |
 - **函数名**：标识符后面紧跟 `(`
 - **Shell 行首符号**：`$`（提示符）、`●`、`✓`
 
@@ -190,7 +199,7 @@
 
 ## 署名预览
 
-编辑时在署名的播放位置显示一个**半透明预览**（透明度 0.45；这张画布关闭署名时 0.25，并加一行「这张画布不显示」）。播放顺序面板打开时，左侧位置右移到 276px，避开面板。
+编辑时在署名的播放位置显示一个**半透明预览**（透明度 0.45；这张画布关闭署名时 0.25，并加一行「这张画布不显示」）。设置里还没有任何启用的署名条目时，预览只显示一行「添加署名…」，点击直接打开设置窗口的署名页。播放顺序面板打开时，左侧位置右移到 276px，避开面板。
 
 点击预览弹出署名面板（宽 300）：
 - 「在这张画布显示」开关
