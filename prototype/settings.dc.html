@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Telluma 设置</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#007AFF}a:hover{color:#0062CC}
+.ts button:focus-visible,.ts select:focus-visible,.ts a:focus-visible{outline:2px solid #007AFF;outline-offset:2px}
+.ts input[type=text]:focus{outline:none;border-color:#007AFF;box-shadow:0 0 0 3px rgba(0,122,255,0.2)}
+.ts button,.ts select,.ts input{font-family:inherit}
+</style>
+</helmet>
+<div class="ts" style="width: 720px; height: 640px; box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; overflow: hidden; background: #f5f5f7; box-shadow: 0 0 0 1px rgba(0,0,0,0.12), 0 24px 60px rgba(0,0,0,0.18); font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif; color: #1d1d1f">
+
+  <!-- 标题栏 + 标签 -->
+  <header style="flex: 0 0 auto; background: #ffffff; border-bottom: 1px solid rgba(0,0,0,0.1)">
+    <div style="height: 36px; display: flex; align-items: center; padding: 0 16px; position: relative">
+      <div aria-hidden="true" style="display: flex; gap: 8px">
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #febc2e; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #28c840; display: block"></span>
+      </div>
+      <span style="position: absolute; left: 0; right: 0; text-align: center; font-size: 13px; font-weight: 600; pointer-events: none">{{tabTitle}}</span>
+    </div>
+    <nav aria-label="设置分类" style="display: flex; justify-content: center; gap: 4px; padding: 2px 0 8px">
+      <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="3">
+        <button onClick="{{tb.pick}}" aria-pressed="{{tb.on}}" style="width: 72px; height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; border-radius: 8px; background: {{tb.bg}}; color: {{tb.fg}}; font-size: 11px; font-weight: 500; cursor: pointer">
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="{{tb.icon}}"></path></svg>
+          {{tb.label}}
+        </button>
+      </sc-for>
+    </nav>
+  </header>
+
+  <main style="flex: 1; overflow: auto; padding: 20px 28px 28px; display: flex; flex-direction: column; gap: 18px">
+
+    <!-- ===== 署名 ===== -->
+    <sc-if value="{{isSig}}" hint-placeholder-val="{{true}}">
+      <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #6e6e73">播放时固定显示在画面上。这里设置所有画布通用的内容；单张画布可以在编辑模式里点署名，单独开关或换位置。</p>
+
+      <section style="display: flex; flex-direction: column; gap: 8px">
+        <span style="padding: 0 4px; font-size: 12px; font-weight: 600; color: #6e6e73">内容</span>
+        <div style="border-radius: 10px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08); overflow: hidden">
+          <sc-for list="{{items}}" as="it" hint-placeholder-count="2">
+            <div style="display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 8px; border-top: {{it.line}}; opacity: {{it.rowOp}}">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#c7c7cc" style="flex: 0 0 auto; cursor: grab"><circle cx="9" cy="6" r="1.6"></circle><circle cx="15" cy="6" r="1.6"></circle><circle cx="9" cy="12" r="1.6"></circle><circle cx="15" cy="12" r="1.6"></circle><circle cx="9" cy="18" r="1.6"></circle><circle cx="15" cy="18" r="1.6"></circle></svg>
+              <span aria-hidden="true" style="width: 32px; height: 22px; flex: 0 0 auto; border-radius: 6px; background: {{it.iconBg}}; border: {{it.iconBd}}; color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; box-sizing: border-box">
+                <sc-if value="{{it.isPlay}}" hint-placeholder-val="{{true}}"><svg width="12" height="12" viewBox="0 0 10 10"><path d="M2.5 1.5v7l6-3.5z" fill="#ffffff"></path></svg></sc-if>
+                <sc-if value="{{it.isGlyph}}" hint-placeholder-val="{{false}}"><span>{{it.glyph}}</span></sc-if>
+                <sc-if value="{{it.isPath}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{it.pathC}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{it.path}}"></path></svg></sc-if>
+              </span>
+              <select aria-label="平台" value="{{it.type}}" onChange="{{it.setType}}" style="width: 128px; height: 30px; flex: 0 0 auto; border-radius: 6px; border: 1px solid rgba(0,0,0,0.15); background: #ffffff; color: #1d1d1f; font-size: 13px; padding: 0 6px">
+                <option value="youtube">YouTube</option>
+                <option value="x">𝕏</option>
+                <option value="bilibili">B 站</option>
+                <option value="douyin">抖音</option>
+                <option value="xhs">小红书</option>
+                <option value="web">网站</option>
+                <option value="mail">邮箱</option>
+                <option value="none">仅文字</option>
+                <option value="custom">上传图标…</option>
+              </select>
+              <input type="text" aria-label="名称" value="{{it.name}}" placeholder="名称" onChange="{{it.setName}}" style="flex: 1; min-width: 0; height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.15); background: #ffffff; color: #1d1d1f; font-size: 13px">
+              <input type="text" aria-label="账号（可留空）" value="{{it.handle}}" placeholder="@账号（可留空）" onChange="{{it.setHandle}}" style="width: 132px; height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.15); background: #ffffff; color: #1d1d1f; font-size: 13px">
+              <button onClick="{{it.toggle}}" aria-label="显示这一条" aria-pressed="{{it.on}}" style="width: 44px; height: 30px; flex: 0 0 auto; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center">
+                <span style="width: 34px; height: 20px; border-radius: 9999px; background: {{it.track}}; position: relative; display: block"><span style="position: absolute; top: 2px; left: {{it.knob}}px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); display: block"></span></span>
+              </button>
+              <button onClick="{{it.remove}}" aria-label="删除这一条" style="width: 28px; height: 30px; flex: 0 0 auto; border: 0; padding: 0; background: transparent; color: #8e8e93; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+            </div>
+          </sc-for>
+          <button onClick="{{addItem}}" style="width: 100%; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border: 0; border-top: 1px solid rgba(0,0,0,0.06); background: transparent; color: #007AFF; font-size: 13px; cursor: pointer">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>添加一条
+          </button>
+        </div>
+        <span style="padding: 0 4px; font-size: 12px; color: #8e8e93">平台图标正式版使用各平台官方提供的图标；选「上传图标…」可以用自己的 logo。</span>
+      </section>
+
+      <section style="display: flex; gap: 16px; align-items: stretch">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 8px">
+          <span style="padding: 0 4px; font-size: 12px; font-weight: 600; color: #6e6e73">新画布的默认位置</span>
+          <div style="flex: 1; padding: 14px; border-radius: 10px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08); display: flex; flex-direction: column; gap: 12px">
+            <div role="group" aria-label="默认位置" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.05)">
+              <sc-for list="{{posOpts}}" as="po" hint-placeholder-count="4">
+                <button onClick="{{po.pick}}" aria-pressed="{{po.on}}" style="height: 28px; border: 0; border-radius: 6px; background: {{po.bg}}; box-shadow: {{po.sh}}; color: #1d1d1f; font-size: 12px; font-weight: 500; cursor: pointer">{{po.label}}</button>
+              </sc-for>
+            </div>
+            <div role="group" aria-label="大小" style="display: flex; align-items: center; gap: 10px">
+              <span style="font-size: 13px">大小</span>
+              <div style="display: flex; padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.05)">
+                <sc-for list="{{sizeOpts}}" as="sz" hint-placeholder-count="3">
+                  <button onClick="{{sz.pick}}" aria-pressed="{{sz.on}}" style="height: 26px; min-width: 40px; border: 0; border-radius: 6px; background: {{sz.bg}}; box-shadow: {{sz.sh}}; color: #1d1d1f; font-size: 12px; font-weight: 500; cursor: pointer">{{sz.label}}</button>
+                </sc-for>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="width: 300px; display: flex; flex-direction: column; gap: 8px">
+          <span style="padding: 0 4px; font-size: 12px; font-weight: 600; color: #6e6e73">预览</span>
+          <div aria-label="署名预览" style="position: relative; height: 169px; border-radius: 10px; overflow: hidden; background-color: #faf9f5; background-image: radial-gradient(circle, rgba(20,20,19,0.10) 1px, transparent 1.5px); background-size: 14px 14px; box-shadow: 0 0 0 1px rgba(0,0,0,0.08)">
+            <span aria-hidden="true" style="position: absolute; left: 34%; top: 30%; width: 32%; height: 36%; border-radius: 6px; background: #ffffff; box-shadow: 0 0 0 1px #e6dfd8, 0 0 0 3px #faf9f5, 0 0 0 4.5px #cc785c"></span>
+            <div style="position: absolute; left: {{pv.l}}; right: {{pv.r}}; top: {{pv.t}}; bottom: {{pv.b}}; display: flex; flex-direction: column; gap: {{pv.gap}}px">
+              <sc-for list="{{marks}}" as="mk" hint-placeholder-count="2">
+                <span style="display: flex; align-items: center; gap: 5px; font-size: {{pv.fs}}px; font-weight: 500; color: #141413; white-space: nowrap">
+                  <span style="width: {{pv.iw}}px; height: {{pv.ih}}px; border-radius: 3px; background: {{mk.iconBg}}; color: #faf9f5; display: flex; align-items: center; justify-content: center; font-size: {{pv.gfs}}px; line-height: 1">{{mk.glyph}}</span>
+                  {{mk.name}}<span style="font-weight: 400; color: #6c6a64">{{mk.handle}}</span>
+                </span>
+              </sc-for>
+            </div>
+          </div>
+        </div>
+      </section>
+    </sc-if>
+
+    <!-- ===== 播放 ===== -->
+    <sc-if value="{{isPlay}}" hint-placeholder-val="{{false}}">
+      <div style="border-radius: 10px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08)">
+        <sc-for list="{{playOpts}}" as="op" hint-placeholder-count="2">
+          <div style="display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-top: {{op.line}}">
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 3px">
+              <span style="font-size: 13px; font-weight: 500">{{op.label}}</span>
+              <span style="font-size: 12px; line-height: 1.45; color: #6e6e73">{{op.sub}}</span>
+            </div>
+            <button onClick="{{op.toggle}}" aria-label="{{op.label}}" aria-pressed="{{op.on}}" style="width: 44px; height: 30px; flex: 0 0 auto; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center">
+              <span style="width: 34px; height: 20px; border-radius: 9999px; background: {{op.track}}; position: relative; display: block"><span style="position: absolute; top: 2px; left: {{op.knob}}px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); display: block"></span></span>
+            </button>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <span style="padding: 0 4px; font-size: 12px; font-weight: 600; color: #6e6e73">播放快捷键</span>
+        <div style="border-radius: 10px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08); padding: 6px 16px">
+          <sc-for list="{{keysList}}" as="ky" hint-placeholder-count="6">
+            <div style="display: flex; align-items: center; justify-content: space-between; height: 34px; border-top: {{ky.line}}; font-size: 13px">
+              <span>{{ky.label}}</span>
+              <span style="font-size: 12px; color: #6e6e73">{{ky.key}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- ===== 通用 ===== -->
+    <sc-if value="{{isGen}}" hint-placeholder-val="{{false}}">
+      <div style="border-radius: 10px; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.08)">
+        <div style="display: flex; align-items: center; gap: 16px; padding: 14px 16px">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 3px">
+            <span style="font-size: 13px; font-weight: 500">外观</span>
+            <span style="font-size: 12px; color: #6e6e73">第一版只有浅色，深色界面以后再做</span>
+          </div>
+          <div role="group" aria-label="外观" style="display: flex; padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.05)">
+            <sc-for list="{{lookOpts}}" as="lk" hint-placeholder-count="3">
+              <button onClick="{{lk.pick}}" aria-pressed="{{lk.on}}" disabled="{{lk.disabled}}" style="height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: {{lk.bg}}; box-shadow: {{lk.sh}}; color: {{lk.fg}}; font-size: 12px; font-weight: 500; cursor: pointer">{{lk.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid rgba(0,0,0,0.06)">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 3px">
+            <span style="font-size: 13px; font-weight: 500">启动时重新打开上次的画布</span>
+            <span style="font-size: 12px; color: #6e6e73">关掉后，每次打开都先显示欢迎窗口</span>
+          </div>
+          <button onClick="{{toggleReopen}}" aria-label="启动时重新打开上次的画布" aria-pressed="{{reopen}}" style="width: 44px; height: 30px; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center">
+            <span style="width: 34px; height: 20px; border-radius: 9999px; background: {{reopenTrack}}; position: relative; display: block"><span style="position: absolute; top: 2px; left: {{reopenKnob}}px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); display: block"></span></span>
+          </button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid rgba(0,0,0,0.06)">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 3px">
+            <span style="font-size: 13px; font-weight: 500">新画布的模板</span>
+            <span style="font-size: 12px; color: #6e6e73">画布建好后模板就固定了，之后不能切换</span>
+          </div>
+          <span style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 6px; background: rgba(0,0,0,0.05); font-size: 13px">
+            <span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 4px; background: #faf9f5; box-shadow: inset 0 0 0 1px #e6dfd8, inset -5px -5px 0 0 #cc785c; display: block"></span>米黄
+          </span>
+        </div>
+      </div>
+      <span style="padding: 0 4px; font-size: 12px; color: #8e8e93">界面强调色跟随 macOS「系统设置 › 外观 › 强调色」。</span>
+    </sc-if>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":640}}'>
+var TYPES = {
+  youtube:  { bg: '#141413', kind: 'play' },
+  x:        { bg: '#141413', kind: 'glyph', glyph: '𝕏' },
+  bilibili: { bg: '#141413', kind: 'path', path: 'M4 7h16v11H4zM8 3.5l3 3M16 3.5l-3 3M9 11.5v2M15 11.5v2' },
+  douyin:   { bg: '#141413', kind: 'path', path: 'M9.5 19a3 3 0 110-6M9.5 19a3 3 0 003-3V4.5M12.5 4.5a4.5 4.5 0 004.5 4.5' },
+  xhs:      { bg: '#141413', kind: 'path', path: 'M5 4.5h10a3 3 0 013 3v12H8a3 3 0 01-3-3zM5 16.5a3 3 0 013-3h10' },
+  web:      { bg: '#141413', kind: 'path', path: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3C9.5 5.6 8.2 8.6 8.2 12s1.3 6.4 3.8 9' },
+  mail:     { bg: '#141413', kind: 'path', path: 'M3.5 6h17v12h-17zM3.5 6.5l8.5 7 8.5-7' },
+  none:     { bg: 'transparent', kind: 'none' },
+  custom:   { bg: 'transparent', kind: 'path', path: 'M12 16V6M8 10l4-4 4 4M5 18h14', dashed: true }
+};
+var TAB_ICONS = {
+  sig: 'M4 19.5c3-1 5-6.5 7.5-6.5 1.8 0 .2 4.5 2.5 4.5 1.5 0 2.5-2 4-2.5M5 5h9M5 9h6',
+  play: 'M7 5v14l11-7z',
+  gen: 'M12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 00-2-1.2L14 3h-4l-.5 2.6a7 7 0 00-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 005 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 002 1.2L10 21h4l.5-2.6a7 7 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z'
+};
+var nid = 10;
+function seg(on) { return { bg: on ? '#ffffff' : 'transparent', sh: on ? '0 1px 2px rgba(0,0,0,0.15)' : 'none' }; }
+function sw(on) { return { track: on ? '#34C759' : 'rgba(0,0,0,0.15)', knob: on ? 16 : 2 }; }
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      tab: 'sig', pos: 'bl', size: 'm', reopen: true, look: 'light', hideCursor: false, auto169: false,
+      items: [
+        { id: 1, type: 'youtube', name: '李行之', handle: '', on: true },
+        { id: 2, type: 'x', name: '李行之', handle: '@lxz2677', on: true }
+      ]
+    };
+  }
+  upd(id, patch) { this.setState({ items: this.state.items.map(function (x) { return x.id === id ? Object.assign({}, x, patch) : x; }) }); }
+  renderVals() {
+    var self = this, st = this.state;
+    var tabs = [['sig', '署名'], ['play', '播放'], ['gen', '通用']].map(function (t) {
+      var on = st.tab === t[0];
+      return { label: t[1], on: on, icon: TAB_ICONS[t[0]], bg: on ? 'rgba(0,0,0,0.06)' : 'transparent', fg: on ? '#007AFF' : '#6e6e73', pick: function () { self.setState({ tab: t[0] }); } };
+    });
+    var items = st.items.map(function (x, i) {
+      var T = TYPES[x.type] || TYPES.none, s2 = sw(x.on);
+      return {
+        type: x.type, name: x.name, handle: x.handle, on: x.on, line: i ? '1px solid rgba(0,0,0,0.06)' : '0', rowOp: x.on ? 1 : 0.55,
+        iconBg: T.bg, iconBd: T.dashed ? '1.5px dashed #c7c7cc' : (T.kind === 'none' ? '1.5px dashed #e5e5ea' : '0'),
+        isPlay: T.kind === 'play', isGlyph: T.kind === 'glyph', glyph: T.glyph || '', isPath: T.kind === 'path', path: T.path || '', pathC: T.dashed ? '#8e8e93' : '#ffffff',
+        track: s2.track, knob: s2.knob,
+        setType: function (e) { self.upd(x.id, { type: e.target.value }); },
+        setName: function (e) { self.upd(x.id, { name: e.target.value }); },
+        setHandle: function (e) { self.upd(x.id, { handle: e.target.value }); },
+        toggle: function () { self.upd(x.id, { on: !x.on }); },
+        remove: function () { self.setState({ items: self.state.items.filter(function (y) { return y.id !== x.id; }) }); }
+      };
+    });
+    var marks = st.items.filter(function (x) { return x.on && (x.name || x.handle); }).map(function (x) {
+      var T = TYPES[x.type] || TYPES.none;
+      return { name: x.name, handle: x.handle ? ' ' + x.handle : '', iconBg: T.kind === 'none' ? 'transparent' : '#141413', glyph: T.kind === 'play' ? '▶' : T.kind === 'glyph' ? T.glyph : T.kind === 'none' ? '' : '•' };
+    });
+    var top = st.pos[0] === 't', right = st.pos[1] === 'r', k = { s: 0.8, m: 1, l: 1.2 }[st.size];
+    var pv = { l: right ? 'auto' : '10px', r: right ? '10px' : 'auto', t: top ? '10px' : 'auto', b: top ? 'auto' : '10px', gap: Math.round(5 * k), fs: (9 * k).toFixed(1), iw: Math.round(16 * k), ih: Math.round(11 * k), gfs: (7 * k).toFixed(1) };
+    var playOpts = [
+      ['hideCursor', '播放时始终隐藏鼠标', '默认关闭：鼠标是讲解时的指示工具，只在翻页时临时隐藏。如果你的录屏软件会自己处理鼠标效果，可以打开。'],
+      ['auto169', '进入播放时，自动把窗口调成最大 16:9', '默认关闭。也可以随时用「显示 › 调整为最大 16:9」（⌥⌘R）手动调整。']
+    ].map(function (o, i) { var on = st[o[0]], s2 = sw(on); return { label: o[1], sub: o[2], on: on, track: s2.track, knob: s2.knob, line: i ? '1px solid rgba(0,0,0,0.06)' : '0', toggle: function () { var p = {}; p[o[0]] = !self.state[o[0]]; self.setState(p); } }; });
+    var keysList = [['下一个', '→ / 空格'], ['上一个', '←'], ['全景 / 按住看全部', 'F'], ['回看某个节点', '点击节点'], ['从第一步播放', '⌘⏎'], ['从选中处播放', '⌥⌘⏎'], ['回到编辑', 'Esc']]
+      .map(function (k2, i) { return { label: k2[0], key: k2[1], line: i ? '1px solid rgba(0,0,0,0.06)' : '0' }; });
+    var lookOpts = [['light', '浅色', false], ['dark', '深色', true], ['auto', '跟随系统', true]].map(function (l) {
+      var on = st.look === l[0], s2 = seg(on);
+      return { label: l[1], on: on, disabled: l[2], bg: s2.bg, sh: s2.sh, fg: l[2] ? '#aeaeb2' : '#1d1d1f', pick: function () { if (!l[2]) self.setState({ look: l[0] }); } };
+    });
+    var r2 = sw(st.reopen);
+    return {
+      tabs: tabs, tabTitle: { sig: '署名', play: '播放', gen: '通用' }[st.tab],
+      isSig: st.tab === 'sig', isPlay: st.tab === 'play', isGen: st.tab === 'gen',
+      items: items, marks: marks, pv: pv,
+      addItem: function () { nid++; self.setState({ items: self.state.items.concat([{ id: nid, type: 'web', name: '', handle: '', on: true }]) }); },
+      posOpts: [['bl', '左下'], ['br', '右下'], ['tl', '左上'], ['tr', '右上']].map(function (o) { var on = st.pos === o[0], s2 = seg(on); return { label: o[1], on: on, bg: s2.bg, sh: s2.sh, pick: function () { self.setState({ pos: o[0] }); } }; }),
+      sizeOpts: [['s', '小'], ['m', '中'], ['l', '大']].map(function (o) { var on = st.size === o[0], s2 = seg(on); return { label: o[1], on: on, bg: s2.bg, sh: s2.sh, pick: function () { self.setState({ size: o[0] }); } }; }),
+      playOpts: playOpts, keysList: keysList, lookOpts: lookOpts,
+      reopen: st.reopen, reopenTrack: r2.track, reopenKnob: r2.knob, toggleReopen: function () { self.setState({ reopen: !self.state.reopen }); }
+    };
+  }
+}
+</script>
+</body>
+</html>

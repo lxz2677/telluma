@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Telluma 欢迎窗口</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#007AFF}a:hover{color:#0062CC}
+.tw a:focus-visible,.tw button:focus-visible{outline:2px solid #007AFF;outline-offset:2px}
+.tw-recent{transition:background 120ms ease}
+.tw-recent:hover{background:rgba(0,0,0,0.05)}
+.tw-btn2:hover{background:rgba(0,0,0,0.08)}
+</style>
+</helmet>
+<div class="tw" style="width: 880px; height: 560px; box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; overflow: hidden; background: #ffffff; box-shadow: 0 0 0 1px rgba(0,0,0,0.12), 0 24px 60px rgba(0,0,0,0.18); font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif; color: #1d1d1f">
+  <div style="flex: 1; display: flex; min-height: 0">
+
+    <!-- 左：新建 -->
+    <section style="width: 360px; flex: 0 0 360px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 40px; box-sizing: border-box">
+      <div aria-hidden="true" style="position: absolute; left: 16px; top: 16px; display: flex; gap: 8px">
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #febc2e; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #28c840; display: block"></span>
+      </div>
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 14px">
+        <div aria-hidden="true" style="width: 88px; height: 88px; border-radius: 22px; background: #faf9f5; box-shadow: 0 0 0 1px rgba(0,0,0,0.08), 0 8px 20px rgba(0,0,0,0.10); display: flex; align-items: center; justify-content: center">
+          <svg width="52" height="52" viewBox="0 0 52 52" fill="none"><circle cx="18" cy="18" r="8" stroke="#141413" stroke-width="3"></circle><circle cx="36" cy="34" r="8" fill="#cc785c"></circle><path d="M24 23.5c4 2 6 4 7 6" stroke="#141413" stroke-width="3" stroke-linecap="round"></path></svg>
+        </div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 4px">
+          <span style="font-size: 26px; font-weight: 600; letter-spacing: -0.3px">Telluma</span>
+          <span style="font-size: 13px; color: #6e6e73">把一件事讲清楚</span>
+        </div>
+      </div>
+      <div style="width: 220px; display: flex; flex-direction: column; gap: 8px">
+        <a href="Empty.dc.html" style="height: 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-radius: 8px; background: #007AFF; color: #ffffff; font-size: 14px; font-weight: 500; text-decoration: none">
+          <span style="display: flex; align-items: center; gap: 8px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>新建画布</span>
+          <span style="font-size: 12px; opacity: 0.8">⌘N</span>
+        </a>
+        <a href="Edit.dc.html" class="tw-btn2" style="height: 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-radius: 8px; background: rgba(0,0,0,0.05); color: #1d1d1f; font-size: 14px; font-weight: 500; text-decoration: none">
+          <span style="display: flex; align-items: center; gap: 8px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2h9v10h-17z"></path></svg>打开…</span>
+          <span style="font-size: 12px; color: #8e8e93">⌘O</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- 右：最近打开 -->
+    <section style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: #f5f5f7; border-left: 1px solid rgba(0,0,0,0.08)">
+      <div style="height: 52px; flex: 0 0 52px; display: flex; align-items: flex-end; padding: 0 20px 8px">
+        <span style="font-size: 12px; font-weight: 600; color: #6e6e73">最近打开</span>
+      </div>
+      <div style="flex: 1; overflow: auto; padding: 0 10px 12px; display: flex; flex-direction: column; gap: 2px">
+        <sc-for list="{{recents}}" as="r" hint-placeholder-count="5">
+          <a href="Edit.dc.html" class="tw-recent" style="display: flex; align-items: center; gap: 14px; padding: 10px; border-radius: 10px; text-decoration: none; color: #1d1d1f">
+            <span aria-hidden="true" style="position: relative; width: 96px; height: 60px; flex: 0 0 auto; border-radius: 6px; background-color: #faf9f5; background-image: radial-gradient(circle, rgba(20,20,19,0.12) 0.6px, transparent 0.9px); background-size: 6px 6px; box-shadow: 0 0 0 1px rgba(0,0,0,0.08); overflow: hidden; display: block">
+              <sc-for list="{{r.boxes}}" as="b" hint-placeholder-count="4">
+                <span style="position: absolute; left: {{b.x}}%; top: {{b.y}}%; width: {{b.w}}%; height: {{b.h}}%; border-radius: 2px; background: {{b.c}}; box-shadow: {{b.bd}}; display: block"></span>
+              </sc-for>
+            </span>
+            <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+              <span style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.name}}</span>
+              <span style="font-size: 12px; color: #6e6e73">{{r.meta}}</span>
+            </span>
+          </a>
+        </sc-for>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":560}}'>
+var W = '#ffffff', S = '#efe9de', D = '#181715', A = '#cc785c', Y = '#f6e6c6', L = '0 0 0 0.5px rgba(0,0,0,0.12)';
+var RECENTS = [
+  { name: 'AI Agent 是怎么工作的', meta: '今天 07:12 · 8 步', boxes: [[6, 22, 22, 22, S], [34, 8, 16, 18, W], [34, 34, 16, 18, W], [34, 60, 16, 18, W], [58, 40, 22, 22, D], [84, 26, 12, 18, A]] },
+  { name: '[ 你的另一张画布 ]', meta: '昨天 · 12 步', boxes: [[8, 34, 26, 26, S], [42, 14, 20, 22, W], [42, 56, 20, 22, D], [70, 34, 22, 24, Y]] },
+  { name: '[ 你的另一张画布 ]', meta: '11 月 12 日 · 6 步', boxes: [[10, 12, 20, 20, Y], [38, 12, 24, 30, W], [10, 56, 52, 26, D], [70, 30, 22, 26, A]] },
+  { name: '[ 你的另一张画布 ]', meta: '11 月 3 日 · 9 步', boxes: [[6, 40, 18, 22, S], [30, 18, 18, 22, W], [30, 62, 18, 22, W], [56, 18, 18, 22, W], [56, 62, 18, 22, W], [80, 40, 16, 22, A]] }
+];
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      recents: RECENTS.map(function (r) {
+        return { name: r.name, meta: r.meta, boxes: r.boxes.map(function (b) { return { x: b[0], y: b[1], w: b[2], h: b[3], c: b[4], bd: b[4] === W ? L : 'none' }; }) };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

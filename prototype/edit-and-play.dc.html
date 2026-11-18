@@ -1,0 +1,1573 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Telluma 编辑与播放</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#007AFF}a:hover{color:#0062CC}
+.te-root:focus{outline:none}
+.te-root button,.te-root select,.te-root input,.te-root textarea{font-family:inherit}
+.te-root button:focus-visible,.te-root select:focus-visible{outline:2px solid #007AFF;outline-offset:2px}
+.te-ui{user-select:none;-webkit-user-select:none}
+.te-field{font:inherit;color:inherit;letter-spacing:inherit;line-height:inherit;background:rgba(0,122,255,0.07);border:0;outline:1px solid rgba(0,122,255,0.45);border-radius:4px;padding:0 2px;margin:0 -2px;width:100%;box-sizing:border-box;resize:none;overflow:hidden;field-sizing:content;user-select:text;-webkit-user-select:text}
+.te-field:focus{outline:2px solid #007AFF}
+.te-field::placeholder{color:rgba(110,110,115,0.8)}
+</style>
+</helmet>
+<div ref="{{rootRef}}" tabIndex="0" onKeyDown="{{onKey}}" onKeyUp="{{onKeyUp}}" onPointerDown="{{onDown}}" onPointerMove="{{onMove}}" onPointerUp="{{onUp}}" onMouseLeave="{{onLeave}}" onDoubleClick="{{onDbl}}" onContextMenu="{{onCtx}}" class="te-root te-ui" style="position: relative; width: 100%; height: 100vh; min-height: 640px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif; color: #141413; cursor: {{cursor}}; background-color: #faf9f5; background-image: radial-gradient(circle, rgba(20,20,19,0.10) 1px, transparent 1.5px); background-size: {{gs}}px {{gs}}px; background-position: {{gx}}px {{gy}}px; transition: {{bgTrans}}">
+
+  <!-- 世界坐标层 -->
+  <div style="position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; transform: {{world}}; transition: {{camTrans}}">
+
+    <!-- 自由元素 -->
+    <sc-for list="{{frees}}" as="fe" hint-placeholder-count="3">
+      <sc-if value="{{fe.isFrame}}" hint-placeholder-val="{{true}}">
+        <div style="position: absolute; left: {{fe.x}}px; top: {{fe.y}}px; width: {{fe.w}}px; height: {{fe.h}}px; box-sizing: border-box; border-radius: 28px; border: 1.5px dashed #c9bfae; background: rgba(239,233,222,0.35); outline: {{fe.sel}}; outline-offset: 4px; opacity: {{fe.op}}; transition: {{fe.trans}}">
+          <sc-if value="{{fe.viewText}}" hint-placeholder-val="{{true}}">
+            <span style="position: absolute; left: 28px; top: -16px; padding: 4px 14px; border-radius: 9999px; background: #faf9f5; border: 1px solid #e6dfd8; font-size: 14px; font-weight: 500; color: #3d3d3a; white-space: nowrap">{{fe.text}}</span>
+          </sc-if>
+          <sc-if value="{{fe.editing}}" hint-placeholder-val="{{false}}">
+            <input ref="{{fe.fref}}" class="te-field" value="{{fe.text}}" onChange="{{fe.setText}}" onKeyDown="{{fe.keys}}" aria-label="分组标题" style="position: absolute; left: 28px; top: -16px; width: 240px; padding: 4px 14px; border-radius: 9999px; font-size: 14px; font-weight: 500; color: #3d3d3a; background: #faf9f5">
+          </sc-if>
+        </div>
+      </sc-if>
+      <sc-if value="{{fe.isShape}}" hint-placeholder-val="{{false}}">
+        <div style="position: absolute; left: {{fe.x}}px; top: {{fe.y}}px; width: {{fe.w}}px; height: {{fe.h}}px; box-sizing: border-box; border: 3px solid #cc785c; border-radius: 50%; transform: rotate(-6deg); outline: {{fe.sel}}; outline-offset: 6px; opacity: {{fe.op}}; transition: {{fe.trans}}"></div>
+      </sc-if>
+      <sc-if value="{{fe.isLabel}}" hint-placeholder-val="{{false}}">
+        <div style="position: absolute; left: {{fe.x}}px; top: {{fe.y}}px; min-width: 60px; font-size: 34px; font-weight: 600; letter-spacing: -0.5px; color: #3d3d3a; white-space: nowrap; outline: {{fe.sel}}; outline-offset: 6px; opacity: {{fe.op}}; transition: {{fe.trans}}">
+          <sc-if value="{{fe.viewText}}" hint-placeholder-val="{{true}}"><span>{{fe.text}}</span></sc-if>
+          <sc-if value="{{fe.editing}}" hint-placeholder-val="{{false}}"><input ref="{{fe.fref}}" class="te-field" value="{{fe.text}}" onChange="{{fe.setText}}" onKeyDown="{{fe.keys}}" aria-label="文字" style="width: 260px"></sc-if>
+        </div>
+      </sc-if>
+    </sc-for>
+
+    <!-- 对齐参考线 -->
+    <sc-for list="{{guides}}" as="gd" hint-placeholder-count="0">
+      <span style="position: absolute; left: {{gd.x}}px; top: {{gd.y}}px; width: {{gd.w}}px; height: {{gd.h}}px; background: #FF2D55; pointer-events: none"></span>
+    </sc-for>
+
+    <!-- 连线 -->
+    <sc-for list="{{edges}}" as="e" hint-placeholder-count="12">
+      <svg aria-hidden="true" width="{{e.bw}}" height="{{e.bh}}" viewBox="{{e.vb}}" fill="none" style="position: absolute; left: {{e.bx}}px; top: {{e.by}}px; overflow: visible; pointer-events: none">
+        <sc-if value="{{e.selected}}" hint-placeholder-val="{{false}}">
+          <path d="{{e.d}}" stroke="rgba(0,122,255,0.18)" stroke-width="{{e.halo}}" stroke-linecap="round"></path>
+        </sc-if>
+        <path d="{{e.d}}" stroke="{{e.color}}" stroke-width="{{e.sw}}" stroke-linecap="round" style="stroke-dasharray: {{e.len}}; stroke-dashoffset: {{e.off}}; transition: {{e.trans}}"></path>
+        <path d="{{e.head}}" fill="{{e.color}}" style="opacity: {{e.op}}; transition: {{e.htrans}}"></path>
+      </svg>
+    </sc-for>
+    <sc-for list="{{labels}}" as="l" hint-placeholder-count="5">
+      <div style="position: absolute; left: {{l.x}}px; top: {{l.y}}px; transform: translate(-50%, -50%); opacity: {{l.op}}; transition: {{l.trans}}">
+        <sc-if value="{{l.view}}" hint-placeholder-val="{{true}}">
+          <span style="display: block; padding: 5px 12px; border-radius: 9999px; background: #faf9f5; border: 1px solid {{l.bd}}; font-size: 14px; font-weight: 500; color: #3d3d3a; white-space: nowrap">{{l.text}}</span>
+        </sc-if>
+        <sc-if value="{{l.editing}}" hint-placeholder-val="{{false}}">
+          <input ref="{{l.fref}}" class="te-field" value="{{l.text}}" placeholder="连线标签" onChange="{{l.setText}}" onKeyDown="{{l.keys}}" aria-label="连线标签" style="width: 140px; padding: 5px 12px; border-radius: 9999px; background: #faf9f5; font-size: 14px; font-weight: 500; color: #3d3d3a; text-align: center">
+        </sc-if>
+      </div>
+    </sc-for>
+
+    <!-- 正在拖出的连线 -->
+    <sc-if value="{{hasTemp}}" hint-placeholder-val="{{false}}">
+      <svg aria-hidden="true" width="{{tmp.bw}}" height="{{tmp.bh}}" viewBox="{{tmp.vb}}" fill="none" style="position: absolute; left: {{tmp.bx}}px; top: {{tmp.by}}px; overflow: visible; pointer-events: none">
+        <path d="{{tmp.d}}" stroke="#007AFF" stroke-width="{{tmp.sw}}" stroke-linecap="round" stroke-dasharray="{{tmp.dash}}"></path>
+        <circle cx="{{tmp.ex}}" cy="{{tmp.ey}}" r="{{tmp.r}}" fill="#007AFF"></circle>
+      </svg>
+    </sc-if>
+
+    <!-- 节点 -->
+    <sc-for list="{{nodes}}" as="nd" hint-placeholder-count="11">
+      <section ref="{{nd.ref}}" style="position: absolute; left: {{nd.x}}px; top: {{nd.y}}px; width: {{nd.w}}px; min-height: {{nd.minH}}px; box-sizing: border-box; padding: {{nd.pad}}; border-radius: {{nd.radius}}px; background: {{nd.bg}}; border: {{nd.bd}}; color: {{nd.fg}}; opacity: {{nd.op}}; transform: rotate({{nd.rot}}deg) scale({{nd.sc}}); outline: {{nd.ol}}; outline-offset: {{nd.olo}}px; box-shadow: {{nd.shadow}}; cursor: {{nd.cur}}; transition: {{nd.trans}}; display: flex; flex-direction: column; gap: {{nd.gap}}px; overflow: hidden">
+
+        <!-- 小标签 -->
+        <sc-if value="{{nd.showTag}}" hint-placeholder-val="{{true}}">
+          <span style="font-size: 13px; font-weight: 500; letter-spacing: 1.5px; color: {{nd.tagc}}">{{nd.tag}}</span>
+        </sc-if>
+        <sc-if value="{{nd.editTag}}" hint-placeholder-val="{{false}}">
+          <input ref="{{nd.tagRef}}" class="te-field" value="{{nd.tag}}" placeholder="小标签（可留空）" onChange="{{nd.setTag}}" onKeyDown="{{nd.keys}}" aria-label="小标签" style="font-size: 13px; font-weight: 500; letter-spacing: 1.5px; color: {{nd.tagc}}">
+        </sc-if>
+
+        <!-- 标题 -->
+        <sc-if value="{{nd.showTitle}}" hint-placeholder-val="{{true}}">
+          <span style="font-size: {{nd.tfs}}px; line-height: 1.18; font-weight: {{nd.tfw}}; letter-spacing: {{nd.tls}}px; color: {{nd.fg}}; white-space: pre-line">{{nd.title}}</span>
+        </sc-if>
+        <sc-if value="{{nd.editTitle}}" hint-placeholder-val="{{false}}">
+          <textarea ref="{{nd.titleRef}}" class="te-field" rows="{{nd.titleRows}}" placeholder="标题" onChange="{{nd.setTitle}}" onKeyDown="{{nd.keys}}" aria-label="标题" value="{{nd.title}}" style="font-size: {{nd.tfs}}px; line-height: 1.18; font-weight: {{nd.tfw}}; letter-spacing: {{nd.tls}}px; color: {{nd.fg}}"></textarea>
+        </sc-if>
+
+        <!-- 正文（支持 **加粗** 和 `行内代码`） -->
+        <sc-if value="{{nd.showBody}}" hint-placeholder-val="{{true}}">
+          <p style="margin: 0; font-size: {{nd.bfs}}px; line-height: 1.55; color: {{nd.bodyc}}"><sc-for list="{{nd.segs}}" as="sg" hint-placeholder-count="2"><span style="font-weight: {{sg.fw}}; font-family: {{sg.ff}}; font-size: {{sg.fs}}; padding: {{sg.pad}}; border-radius: 4px; background: {{sg.bg}}; color: {{sg.col}}">{{sg.t}}</span></sc-for></p>
+        </sc-if>
+        <sc-if value="{{nd.editBody}}" hint-placeholder-val="{{false}}">
+          <textarea ref="{{nd.bodyRef}}" class="te-field" rows="{{nd.bodyRows}}" placeholder="正文（可留空，支持 **加粗** 和 `代码`）" onChange="{{nd.setBody}}" onKeyDown="{{nd.keys}}" aria-label="正文" value="{{nd.body}}" style="font-size: {{nd.bfs}}px; line-height: 1.55; color: {{nd.bodyc}}"></textarea>
+        </sc-if>
+
+        <!-- 列表 -->
+        <sc-if value="{{nd.hasItems}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; flex-direction: column; gap: 10px; font-size: {{nd.bfs}}px; line-height: 1.5; color: {{nd.bodyc}}">
+            <sc-for list="{{nd.items}}" as="it" hint-placeholder-count="3">
+              <div style="position: relative; display: flex; align-items: baseline; gap: 12px; padding-left: {{it.padL}}px; opacity: {{it.op}}; transform: translateY({{it.ty}}px); transition: {{it.trans}}">
+                <sc-if value="{{it.gutter}}" hint-placeholder-val="{{false}}">
+                  <span style="position: absolute; left: 0; top: 2px; width: 22px; height: 22px; border-radius: 50%; background: {{it.gbg}}; color: {{it.gfg}}; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center">{{it.gnum}}</span>
+                  <button aria-label="{{it.dotLabel}}" aria-pressed="{{it.dotOn}}" onClick="{{it.toggle}}" style="position: absolute; left: -1px; top: -12px; width: 24px; height: 14px; padding: 0; border: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center">
+                    <span style="width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid #007AFF; background: {{it.dotBg}}; display: block"></span>
+                  </button>
+                </sc-if>
+                <span style="font-size: 14px; font-weight: 600; color: #a9583e; width: 14px; flex: 0 0 auto">{{it.num}}</span>
+                <sc-if value="{{it.view}}" hint-placeholder-val="{{true}}">
+                  <span><sc-for list="{{it.segs}}" as="sg" hint-placeholder-count="1"><span style="font-weight: {{sg.fw}}; font-family: {{sg.ff}}; font-size: {{sg.fs}}; padding: {{sg.pad}}; border-radius: 4px; background: {{sg.bg}}; color: {{sg.col}}">{{sg.t}}</span></sc-for></span>
+                </sc-if>
+                <sc-if value="{{it.edit}}" hint-placeholder-val="{{false}}">
+                  <input ref="{{it.fref}}" class="te-field" value="{{it.text}}" placeholder="列表项" onChange="{{it.setText}}" onKeyDown="{{it.keys}}" aria-label="{{it.aria}}">
+                </sc-if>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{nd.hasChips}}" hint-placeholder-val="{{false}}">
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+            <sc-for list="{{nd.chips}}" as="cp" hint-placeholder-count="4">
+              <span style="height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 8px; background: #f5f0e8; color: #141413; font-size: 16px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 50%; background: #cc785c; display: block"></span>{{cp.t}}</span>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <!-- 图片 -->
+        <sc-if value="{{nd.isImage}}" hint-placeholder-val="{{false}}">
+          <div style="height: 236px; border-radius: 8px; background: #e8e0d2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #6c6a64">
+            <svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"></rect><circle cx="8.5" cy="10" r="1.8"></circle><path d="M21 16l-5-5-8 8.5"></path></svg>
+            <span style="font-size: 14px; font-weight: 500">[ 你的截图 ]</span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 4px; padding: 0 6px 4px">
+            <sc-if value="{{nd.viewCap}}" hint-placeholder-val="{{true}}">
+              <span style="font-size: 18px; font-weight: 500">{{nd.caption}}</span>
+              <span style="font-size: 14px; color: #6c6a64">{{nd.sub}}</span>
+            </sc-if>
+            <sc-if value="{{nd.editCap}}" hint-placeholder-val="{{false}}">
+              <input ref="{{nd.titleRef}}" class="te-field" value="{{nd.caption}}" placeholder="图片标题" onChange="{{nd.setCaption}}" onKeyDown="{{nd.keys}}" aria-label="图片标题" style="font-size: 18px; font-weight: 500">
+              <input ref="{{nd.bodyRef}}" class="te-field" value="{{nd.sub}}" placeholder="补充说明（可留空）" onChange="{{nd.setSub}}" onKeyDown="{{nd.keys}}" aria-label="补充说明" style="font-size: 14px; color: #6c6a64">
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <!-- 代码 -->
+        <sc-if value="{{nd.isCode}}" hint-placeholder-val="{{false}}">
+          <div style="height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid #2c2a26">
+            <sc-if value="{{nd.viewCodeHead}}" hint-placeholder-val="{{true}}">
+              <span style="font-size: 14px; font-weight: 500">{{nd.cTitle}}</span>
+              <span style="font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 13px; color: #a09d96">{{nd.cFile}}</span>
+            </sc-if>
+            <sc-if value="{{nd.editCodeHead}}" hint-placeholder-val="{{false}}">
+              <input ref="{{nd.titleRef}}" class="te-field" value="{{nd.cTitle}}" placeholder="标题" onChange="{{nd.setCTitle}}" onKeyDown="{{nd.keys}}" aria-label="代码标题" style="font-size: 14px; font-weight: 500; width: 180px; background: rgba(10,132,255,0.18)">
+              <input class="te-field" value="{{nd.cFile}}" placeholder="文件名" onChange="{{nd.setFile}}" onKeyDown="{{nd.keys}}" aria-label="文件名" style="font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 13px; color: #a09d96; width: 120px; background: rgba(10,132,255,0.18)">
+            </sc-if>
+            <span style="flex: 1"></span>
+            <span style="font-size: 12px; color: #8e8b82">{{nd.langLabel}}</span>
+          </div>
+          <div style="margin: 14px; padding: 16px 20px; border-radius: 8px; background: #1f1e1b; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 16px; line-height: 1.7; color: #faf9f5">
+            <sc-if value="{{nd.viewCode}}" hint-placeholder-val="{{true}}">
+              <div style="display: flex; flex-direction: column; gap: 2px">
+                <sc-for list="{{nd.lines}}" as="ln" hint-placeholder-count="5">
+                  <div style="position: relative; display: flex; padding-left: {{ln.padL}}px; white-space: pre; opacity: {{ln.op}}; transform: translateY({{ln.ty}}px); transition: {{ln.trans}}">
+                    <sc-if value="{{ln.gutter}}" hint-placeholder-val="{{false}}">
+                      <span style="position: absolute; left: 0; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: {{ln.gbg}}; color: {{ln.gfg}}; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; font-weight: 600; display: flex; align-items: center; justify-content: center">{{ln.gnum}}</span>
+                      <button aria-label="{{ln.dotLabel}}" aria-pressed="{{ln.dotOn}}" onClick="{{ln.toggle}}" style="position: absolute; left: -2px; top: -9px; width: 24px; height: 12px; padding: 0; border: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center">
+                        <span style="width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid #0A84FF; background: {{ln.dotBg}}; display: block"></span>
+                      </button>
+                    </sc-if>
+                    <sc-if value="{{nd.lineNo}}" hint-placeholder-val="{{true}}">
+                      <span style="width: 28px; flex: 0 0 auto; color: #8e8b82">{{ln.no}}</span>
+                    </sc-if>
+                    <span><sc-for list="{{ln.toks}}" as="tk" hint-placeholder-count="3"><span style="color: {{tk.c}}">{{tk.t}}</span></sc-for></span>
+                  </div>
+                </sc-for>
+              </div>
+            </sc-if>
+            <sc-if value="{{nd.editCode}}" hint-placeholder-val="{{false}}">
+              <textarea ref="{{nd.bodyRef}}" class="te-field" rows="{{nd.codeRows}}" spellcheck="false" onChange="{{nd.setCode}}" onKeyDown="{{nd.codeKeys}}" aria-label="代码" value="{{nd.code}}" style="font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 16px; line-height: 1.7; white-space: pre; color: #faf9f5; background: rgba(10,132,255,0.14); overflow-x: auto"></textarea>
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <!-- 循环（自定义组合卡） -->
+        <sc-if value="{{nd.isLoop}}" hint-placeholder-val="{{false}}">
+          <div style="display: flex; align-items: center; gap: 10px">
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 18px; border-radius: 10px; background: #252320"><span style="font-weight: 600; font-size: 28px">思考</span><span style="font-size: 14px; color: #a09d96">下一步做什么</span></div>
+            <svg aria-hidden="true" width="28" height="16" viewBox="0 0 28 16" fill="none" stroke="#cc785c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h22M18 2l6 6-6 6"></path></svg>
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 18px; border-radius: 10px; background: #252320"><span style="font-weight: 600; font-size: 28px">行动</span><span style="font-size: 14px; color: #a09d96">调用一个工具</span></div>
+            <svg aria-hidden="true" width="28" height="16" viewBox="0 0 28 16" fill="none" stroke="#cc785c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h22M18 2l6 6-6 6"></path></svg>
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 18px; border-radius: 10px; background: #252320"><span style="font-weight: 600; font-size: 28px">观察</span><span style="font-size: 14px; color: #a09d96">看结果对不对</span></div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 12px">
+            <svg aria-hidden="true" width="34" height="24" viewBox="0 0 34 24" fill="none" stroke="#5db8a6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M30 3v7a7 7 0 01-7 7H5M10 12l-5 5 5 5"></path></svg>
+            <span style="font-size: 16px">一直转，直到目标完成</span>
+          </div>
+        </sc-if>
+      </section>
+    </sc-for>
+
+    <!-- 播放顺序编号（编辑时） -->
+    <sc-for list="{{badges}}" as="bg" hint-placeholder-count="11">
+      <span style="position: absolute; left: {{bg.x}}px; top: {{bg.y}}px; width: {{bg.d}}px; height: {{bg.d}}px; border-radius: 50%; background: {{bg.bgc}}; color: #ffffff; font-size: {{bg.fs}}px; font-weight: 600; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 {{bg.ring}}px #ffffff; pointer-events: none">{{bg.n}}</span>
+    </sc-for>
+
+    <!-- 连接点 -->
+    <sc-for list="{{handles}}" as="hd" hint-placeholder-count="4">
+      <span style="position: absolute; left: {{hd.x}}px; top: {{hd.y}}px; width: {{hd.d}}px; height: {{hd.d}}px; box-sizing: border-box; border-radius: 50%; background: {{hd.bg}}; border: {{hd.bw}}px solid #007AFF; pointer-events: none"></span>
+    </sc-for>
+  </div>
+
+  <!-- ============ 编辑界面 ============ -->
+  <sc-if value="{{isEdit}}" hint-placeholder-val="{{true}}">
+
+    <!-- 标题栏 -->
+    <div style="position: absolute; left: 0; right: 0; top: 0; height: 52px; display: flex; align-items: center; gap: 14px; padding: 0 14px 0 16px; box-sizing: border-box; pointer-events: none">
+      <div aria-hidden="true" style="display: flex; gap: 8px">
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #febc2e; display: block"></span>
+        <span style="width: 12px; height: 12px; border-radius: 50%; background: #28c840; display: block"></span>
+      </div>
+      <span style="font-size: 13px; font-weight: 500; color: #6e6e73">{{docTitle}}</span>
+      <span style="flex: 1"></span>
+      <a href="Settings.dc.html" aria-label="设置" title="设置  ⌘," style="pointer-events: auto; width: 38px; height: 38px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); color: #1d1d1f"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 00-2-1.2L14 3h-4l-.5 2.6a7 7 0 00-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 005 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 002 1.2L10 21h4l.5-2.6a7 7 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"></path></svg></a>
+      <div style="pointer-events: auto; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1)">
+        <button onClick="{{undo}}" aria-label="撤销" title="撤销  ⌘Z" disabled="{{noUndo}}" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #1d1d1f; opacity: {{undoOp}}; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg></button>
+        <button onClick="{{redo}}" aria-label="重做" title="重做  ⇧⌘Z" disabled="{{noRedo}}" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #1d1d1f; opacity: {{redoOp}}; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"></path><path d="M20 9H10a6 6 0 000 12h3"></path></svg></button>
+      </div>
+      <div style="pointer-events: auto; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1)">
+        <button onClick="{{zoomOut}}" aria-label="缩小" title="缩小  ⌘−" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #1d1d1f; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"></path></svg></button>
+        <button onClick="{{fit}}" title="适合窗口  ⇧1" style="min-width: 54px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #1d1d1f; cursor: pointer; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; font-weight: 500">{{zoom}}%</button>
+        <button onClick="{{zoomIn}}" aria-label="放大" title="放大  ⌘+" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #1d1d1f; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14M12 5v14"></path></svg></button>
+      </div>
+      <button onClick="{{playStart}}" aria-label="播放" title="{{playTitle}}" style="pointer-events: auto; opacity: {{playOp}}; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: #007AFF; cursor: pointer; padding: 0">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 10 10"><path d="M2.2 1v8l6.8-4z" fill="#ffffff"></path></svg>
+      </button>
+    </div>
+
+    <!-- 空画布提示 -->
+    <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+      <div style="position: absolute; left: {{emptyX}}; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 16px; pointer-events: none; text-align: center">
+        <span style="font-size: 16px; font-weight: 500; color: #6e6e73">双击任意位置，新建一张卡片</span>
+        <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; font-size: 12px; color: #8e8e93">
+          <span><kbd style="font-family: inherit; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.06); color: #1d1d1f">T</kbd> 文本卡</span>
+          <span><kbd style="font-family: inherit; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.06); color: #1d1d1f">I</kbd> 图片</span>
+          <span><kbd style="font-family: inherit; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.06); color: #1d1d1f">C</kbd> 代码</span>
+          <span><kbd style="font-family: inherit; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.06); color: #1d1d1f">S</kbd> 便签</span>
+          <span><kbd style="font-family: inherit; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.06); color: #1d1d1f">⌘V</kbd> 粘贴截图</span>
+        </div>
+      </div>
+    </sc-if>
+
+    <!-- 播放顺序面板 -->
+    <sc-if value="{{panelOpen}}" hint-placeholder-val="{{true}}">
+      <aside aria-label="播放顺序" style="position: absolute; left: 12px; top: 60px; bottom: 16px; width: 248px; display: flex; flex-direction: column; border-radius: 12px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 8px 24px rgba(0,0,0,0.05); overflow: hidden">
+        <div style="height: 48px; flex: 0 0 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 16px; border-bottom: 1px solid rgba(0,0,0,0.08)">
+          <span style="font-size: 13px; font-weight: 600; color: #1d1d1f">播放顺序</span>
+          <button onClick="{{togglePanel}}" aria-label="收起播放顺序" title="收起  ⌘\" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #6e6e73; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><path d="M9.5 4.5v15"></path></svg></button>
+        </div>
+        <div ref="{{panelRef}}" style="position: relative; flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px">
+          <sc-for list="{{steps}}" as="sp" hint-placeholder-count="8">
+            <div data-row="{{sp.i}}" onPointerDown="{{sp.rowDown}}" style="display: flex; align-items: flex-start; gap: 10px; padding: 8px; border-radius: 8px; background: {{sp.bg}}; box-shadow: {{sp.line}}; opacity: {{sp.op}}; cursor: grab; touch-action: none">
+              <button onClick="{{sp.pick}}" aria-label="{{sp.aria}}" style="width: 26px; height: 26px; flex: 0 0 auto; border: 0; border-radius: 50%; background: {{sp.nbg}}; color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer; padding: 0">{{sp.n}}</button>
+              <div style="flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; padding-top: 1px">
+                <sc-for list="{{sp.chips}}" as="ch" hint-placeholder-count="1">
+                  <span data-si="{{sp.i}}" data-ci="{{ch.ci}}" onPointerDown="{{ch.down}}" title="拖动：调整组内先后，拖到两行之间单独成为一步，拖到别的行里合成一组" style="max-width: 100%; padding: 3px 9px; border-radius: 6px; background: {{ch.bg}}; border: 1px solid {{ch.bd}}; font-size: 13px; color: #1d1d1f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; opacity: {{ch.op}}; touch-action: none">{{ch.name}}</span>
+                </sc-for>
+              </div>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#c7c7cc" style="flex: 0 0 auto; margin-top: 6px"><circle cx="9" cy="6" r="1.6"></circle><circle cx="15" cy="6" r="1.6"></circle><circle cx="9" cy="12" r="1.6"></circle><circle cx="15" cy="12" r="1.6"></circle><circle cx="9" cy="18" r="1.6"></circle><circle cx="15" cy="18" r="1.6"></circle></svg>
+            </div>
+          </sc-for>
+          <sc-if value="{{noSteps}}" hint-placeholder-val="{{false}}">
+            <span style="padding: 14px 10px; font-size: 12px; line-height: 1.55; color: #8e8e93">放下第一个节点后，这里会按播放顺序列出来。</span>
+          </sc-if>
+          <div data-row-end="1" style="min-height: 44px; flex: 1 0 44px"></div>
+          <sc-if value="{{pIndOn}}" hint-placeholder-val="{{false}}">
+            <span style="position: absolute; left: {{pInd.x}}px; top: {{pInd.y}}px; width: {{pInd.w}}px; height: {{pInd.h}}px; border-radius: 2px; background: #007AFF; pointer-events: none"></span>
+          </sc-if>
+        </div>
+        <div style="padding: 10px 16px; border-top: 1px solid rgba(0,0,0,0.08); font-size: 12px; line-height: 1.5; color: #6e6e73">拖动整行调顺序。拖动节点名：在组内左右调先后，放到两行之间单独成为一步，放进别的行合成一组。</div>
+      </aside>
+    </sc-if>
+    <sc-if value="{{panelClosed}}" hint-placeholder-val="{{false}}">
+      <button onClick="{{togglePanel}}" aria-label="展开播放顺序" title="播放顺序  ⌘\" style="position: absolute; left: 12px; top: 60px; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.1); background: #ffffff; color: #1d1d1f; font-size: 13px; font-weight: 500; cursor: pointer">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><path d="M9.5 4.5v15"></path></svg>播放顺序
+      </button>
+    </sc-if>
+
+    <!-- 工具条 -->
+    <nav aria-label="工具" style="position: absolute; left: {{toolX}}px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 8px 24px rgba(0,0,0,0.05); transition: left 200ms ease">
+      <sc-for list="{{tools}}" as="tl" hint-placeholder-count="8">
+        <sc-if value="{{tl.sep}}" hint-placeholder-val="{{false}}">
+          <span aria-hidden="true" style="height: 1px; margin: 4px 8px; background: rgba(0,0,0,0.1); display: block"></span>
+        </sc-if>
+        <button onClick="{{tl.pick}}" aria-label="{{tl.label}}" aria-pressed="{{tl.on}}" title="{{tl.title}}" style="width: 40px; height: 40px; border: 0; border-radius: 8px; background: {{tl.bg}}; color: {{tl.fg}}; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{{tl.dash}}"><path d="{{tl.icon}}"></path></svg>
+        </button>
+      </sc-for>
+    </nav>
+
+    <!-- 选中时的浮动工具条 -->
+    <sc-if value="{{hasCtx}}" hint-placeholder-val="{{false}}">
+      <div role="toolbar" aria-label="设置" style="position: absolute; left: {{ctx.x}}px; top: {{ctx.y}}px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 10px; background: #1d1d1f; color: #ffffff; box-shadow: 0 8px 24px rgba(0,0,0,0.2); white-space: nowrap">
+        <sc-if value="{{ctx.showStyles}}" hint-placeholder-val="{{true}}">
+          <sc-for list="{{ctx.swatches}}" as="sw" hint-placeholder-count="5">
+            <button onClick="{{sw.pick}}" aria-label="{{sw.label}}" aria-pressed="{{sw.on}}" title="{{sw.label}}" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0">
+              <span style="width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; background: {{sw.c}}; border: 1px solid {{sw.b}}; box-shadow: {{sw.ring}}; display: block"></span>
+            </button>
+          </sc-for>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.showSize}}" hint-placeholder-val="{{true}}">
+          <sc-for list="{{ctx.sizes}}" as="sz" hint-placeholder-count="3">
+            <button onClick="{{sz.pick}}" aria-pressed="{{sz.on}}" style="min-width: 32px; height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: {{sz.bg}}; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">{{sz.label}}</button>
+          </sc-for>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.showCode}}" hint-placeholder-val="{{false}}">
+          <label style="display: flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 12px; color: #98989d">语言
+            <select value="{{ctx.lang}}" onChange="{{ctx.setLang}}" style="height: 28px; border-radius: 6px; border: 1px solid #3a3a3c; background: #2c2c2e; color: #ffffff; font-size: 13px; padding: 0 6px">
+              <option value="python">Python</option>
+              <option value="typescript">TypeScript</option>
+              <option value="javascript">JavaScript</option>
+              <option value="rust">Rust</option>
+              <option value="shell">Shell</option>
+              <option value="json">JSON</option>
+            </select>
+          </label>
+          <button onClick="{{ctx.toggleLineNo}}" aria-pressed="{{ctx.lineNo}}" style="height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: {{ctx.lineNoBg}}; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">行号</button>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.showReveal}}" hint-placeholder-val="{{false}}">
+          <button onClick="{{ctx.toggleReveal}}" aria-pressed="{{ctx.revealOn}}" title="设置内容怎么一步步出现" style="height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: 7px; background: {{ctx.revealBg}}; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 6h14M5 12h9M5 18h5"></path></svg>揭示
+          </button>
+          <sc-if value="{{ctx.revealOn}}" hint-placeholder-val="{{false}}">
+            <div role="group" aria-label="揭示方式" style="display: flex; padding: 2px; border-radius: 8px; background: #2c2c2e">
+              <sc-for list="{{ctx.presets}}" as="pr" hint-placeholder-count="3">
+                <button onClick="{{pr.pick}}" aria-pressed="{{pr.on}}" style="height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: {{pr.bg}}; color: {{pr.fg}}; font-size: 12px; font-weight: 500; cursor: pointer">{{pr.label}}</button>
+              </sc-for>
+            </div>
+          </sc-if>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.isEdge}}" hint-placeholder-val="{{false}}">
+          <label style="display: flex; align-items: center; gap: 6px; padding: 0 4px 0 8px; font-size: 12px; color: #98989d">起点
+            <select value="{{ctx.from}}" onChange="{{ctx.setFrom}}" style="height: 28px; border-radius: 6px; border: 1px solid #3a3a3c; background: #2c2c2e; color: #ffffff; font-size: 13px; padding: 0 6px">
+              <option value="">自动</option><option value="t">上边</option><option value="r">右边</option><option value="b">下边</option><option value="l">左边</option>
+            </select>
+          </label>
+          <label style="display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 12px; color: #98989d">终点
+            <select value="{{ctx.to}}" onChange="{{ctx.setTo}}" style="height: 28px; border-radius: 6px; border: 1px solid #3a3a3c; background: #2c2c2e; color: #ffffff; font-size: 13px; padding: 0 6px">
+              <option value="">自动</option><option value="t">上边</option><option value="r">右边</option><option value="b">下边</option><option value="l">左边</option>
+            </select>
+          </label>
+          <button onClick="{{ctx.editLabel}}" title="双击连线也可以编辑标签" style="height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">{{ctx.labelBtn}}</button>
+          <button onClick="{{ctx.flip}}" title="反转方向" aria-label="反转方向" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #ffffff; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3-3M20 16H6l3 3"></path></svg></button>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.multi}}" hint-placeholder-val="{{false}}">
+          <span style="padding: 0 8px; font-size: 12px; color: #98989d">已选 {{ctx.count}} 个</span>
+          <button onClick="{{ctx.connect}}" title="按选择顺序连线  L" style="height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18C10 18 9 6 15 6h4M16 3l3 3-3 3"></path></svg>连线
+          </button>
+          <button onClick="{{ctx.group}}" title="合成一步，同时出现  G" style="height: 32px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer">合成一步</button>
+          <span aria-hidden="true" style="width: 1px; height: 20px; background: #3a3a3c; margin: 0 4px"></span>
+        </sc-if>
+        <sc-if value="{{ctx.canPlay}}" hint-placeholder-val="{{false}}">
+          <button onClick="{{playFromSel}}" aria-label="从这里开始播放" title="从这里开始播放  ⌥⌘⏎" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 10 10"><path d="M2.2 1v8l6.8-4z" fill="#ffffff"></path></svg></button>
+        </sc-if>
+        <button onClick="{{ctx.remove}}" aria-label="删除" title="删除  ⌫" style="width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #ffffff; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"></path></svg>
+        </button>
+      </div>
+    </sc-if>
+
+    <!-- 菜单 -->
+    <sc-if value="{{hasMenu}}" hint-placeholder-val="{{false}}">
+      <div role="menu" aria-label="{{menu.title}}" style="position: absolute; left: {{menu.x}}px; top: {{menu.y}}px; min-width: 200px; padding: 6px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 12px 32px rgba(0,0,0,0.14); display: flex; flex-direction: column; gap: 1px">
+        <span style="padding: 6px 10px 4px; font-size: 12px; font-weight: 500; color: #6e6e73">{{menu.title}}</span>
+        <sc-for list="{{menu.items}}" as="mi" hint-placeholder-count="4">
+          <sc-if value="{{mi.sep}}" hint-placeholder-val="{{false}}">
+            <span aria-hidden="true" style="height: 1px; margin: 4px 6px; background: rgba(0,0,0,0.08); display: block"></span>
+          </sc-if>
+          <button role="menuitem" onClick="{{mi.pick}}" disabled="{{mi.disabled}}" style="height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: {{mi.fg}}; font-size: 14px; text-align: left; cursor: pointer">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{{mi.dash}}"><path d="{{mi.icon}}"></path></svg>
+            <span style="flex: 1">{{mi.label}}</span>
+            <span style="font-size: 12px; color: #8e8e93">{{mi.key}}</span>
+          </button>
+        </sc-for>
+      </div>
+    </sc-if>
+
+    <!-- 署名预览 -->
+    <button onClick="{{toggleSigPop}}" aria-label="署名设置" aria-expanded="{{sigPop}}" title="署名（播放时显示）：点开调整这张画布" style="position: absolute; left: {{sg.l}}; right: {{sg.r}}; top: {{sg.t}}; bottom: {{sg.b}}; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 8px 10px; margin: -8px -10px; border-radius: 10px; border: 1px dashed {{sg.bd}}; background: transparent; opacity: {{sg.op}}; cursor: pointer; text-align: left">
+      <span style="display: flex; align-items: center; gap: 10px">
+        <span style="width: 32px; height: 22px; border-radius: 6px; background: #141413; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 10 10"><path d="M2.5 1.5v7l6-3.5z" fill="#faf9f5"></path></svg></span>
+        <span style="font-size: 17px; font-weight: 500; color: #141413">李行之</span>
+      </span>
+      <span style="display: flex; align-items: center; gap: 10px">
+        <span style="width: 32px; height: 22px; border-radius: 6px; background: #141413; color: #faf9f5; display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1">𝕏</span>
+        <span style="font-size: 17px; font-weight: 500; color: #141413">李行之</span>
+        <span style="font-size: 15px; color: #6c6a64">@lxz2677</span>
+      </span>
+      <sc-if value="{{sg.off}}" hint-placeholder-val="{{false}}">
+        <span style="font-size: 12px; font-weight: 500; color: #1d1d1f">这张画布不显示</span>
+      </sc-if>
+    </button>
+    <sc-if value="{{sigPop}}" hint-placeholder-val="{{false}}">
+      <div role="dialog" aria-label="署名" style="position: absolute; left: {{sp.l}}; right: {{sp.r}}; top: {{sp.t}}; bottom: {{sp.b}}; width: 300px; box-sizing: border-box; padding: 14px; border-radius: 12px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 12px 32px rgba(0,0,0,0.14); display: flex; flex-direction: column; gap: 14px; color: #1d1d1f">
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <span style="font-size: 14px; font-weight: 600">署名</span>
+          <span style="font-size: 12px; color: #6e6e73">播放时固定显示在画面上，不跟着画布移动</span>
+        </div>
+        <button onClick="{{sigToggle}}" aria-pressed="{{sigOn}}" style="display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0; border: 0; background: transparent; color: #1d1d1f; font-size: 13px; cursor: pointer">
+          <span>在这张画布显示</span>
+          <span style="width: 34px; height: 20px; border-radius: 9999px; background: {{sw.track}}; position: relative; display: block"><span style="position: absolute; top: 2px; left: {{sw.knob}}px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,0.25); display: block"></span></span>
+        </button>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 12px; color: #6e6e73">位置</span>
+          <div role="group" aria-label="署名位置" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.05)">
+            <sc-for list="{{sigPosOpts}}" as="po" hint-placeholder-count="4">
+              <button onClick="{{po.pick}}" aria-pressed="{{po.on}}" style="height: 28px; border: 0; border-radius: 6px; background: {{po.bg}}; box-shadow: {{po.sh}}; color: #1d1d1f; font-size: 12px; font-weight: 500; cursor: pointer">{{po.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 12px; color: #6e6e73">内容 · 来自设置，所有画布共用</span>
+          <div style="display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.04); font-size: 13px">
+            <span style="display: flex; align-items: center; gap: 8px"><span style="width: 22px; height: 16px; border-radius: 4px; background: #1d1d1f; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 10 10"><path d="M2.5 1.5v7l6-3.5z" fill="#ffffff"></path></svg></span>李行之</span>
+            <span style="display: flex; align-items: center; gap: 8px"><span style="width: 22px; height: 16px; border-radius: 4px; background: #1d1d1f; color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 10px">𝕏</span>李行之 <span style="color: #6e6e73">@lxz2677</span></span>
+          </div>
+          <button onClick="{{sigAdd}}" style="height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 4px; border: 0; background: transparent; color: #007AFF; font-size: 13px; cursor: pointer"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>只给这张画布加一条</button>
+        </div>
+        <span aria-hidden="true" style="height: 1px; background: rgba(0,0,0,0.08); display: block"></span>
+        <a href="Settings.dc.html" style="height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 4px; color: #1d1d1f; font-size: 13px; text-decoration: none"><span>编辑署名内容…</span><span style="font-size: 12px; color: #8e8e93">⌘,</span></a>
+      </div>
+    </sc-if>
+  </sc-if>
+
+  <!-- ============ 播放界面 ============ -->
+  <sc-if value="{{isPlay}}" hint-placeholder-val="{{false}}">
+    <sc-if value="{{sigOn}}" hint-placeholder-val="{{true}}">
+      <div style="position: absolute; left: {{psg.l}}; right: {{psg.r}}; top: {{psg.t}}; bottom: {{psg.b}}; display: flex; flex-direction: column; gap: 10px; pointer-events: none">
+        <div style="display: flex; align-items: center; gap: 10px">
+          <span style="width: 32px; height: 22px; border-radius: 6px; background: #141413; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 10 10"><path d="M2.5 1.5v7l6-3.5z" fill="#faf9f5"></path></svg></span>
+          <span style="font-size: 17px; font-weight: 500; color: #141413">李行之</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px">
+          <span style="width: 32px; height: 22px; border-radius: 6px; background: #141413; color: #faf9f5; display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1">𝕏</span>
+          <span style="font-size: 17px; font-weight: 500; color: #141413">李行之</span>
+          <span style="font-size: 15px; color: #6c6a64">@lxz2677</span>
+        </div>
+      </div>
+    </sc-if>
+
+    <nav aria-label="播放控制" onMouseEnter="{{holdHud}}" onMouseLeave="{{releaseHud}}" style="opacity: {{hudOp}}; pointer-events: {{hudPe}}; transition: opacity 300ms ease; position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 12px; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 8px 24px rgba(0,0,0,0.08)">
+      <button onClick="{{prev}}" aria-label="上一个" title="上一个  ←" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: transparent; color: #1d1d1f; cursor: pointer; opacity: {{prevOp}}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button>
+      <div style="display: flex; align-items: center; gap: 4px; padding: 0 6px" aria-hidden="true">
+        <sc-for list="{{dots}}" as="d" hint-placeholder-count="8">
+          <span style="width: {{d.w}}px; height: 6px; border-radius: 9999px; background: {{d.bg}}; display: block; transition: width 400ms ease, background 400ms ease"></span>
+        </sc-for>
+      </div>
+      <span style="min-width: 58px; text-align: center; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 13px; font-weight: 500; color: #1d1d1f">{{stepNum}}<span style="color: #8e8e93"> / {{total}}</span></span>
+      <button onClick="{{next}}" aria-label="下一个" title="下一个  → / 空格" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: transparent; color: #1d1d1f; cursor: pointer"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"></path></svg></button>
+      <span aria-hidden="true" style="width: 1px; height: 22px; background: rgba(0,0,0,0.1); margin: 0 4px"></span>
+      <button onClick="{{toggleOverview}}" aria-label="全景" title="全景  F（按住看全部）" aria-pressed="{{overview}}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 8px; background: {{ovBg}}; color: #1d1d1f; cursor: pointer"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="7" height="5" rx="1.2"></rect><rect x="14.5" y="2.5" width="7" height="5" rx="1.2"></rect><rect x="9" y="16" width="7" height="5" rx="1.2"></rect><path d="M9.5 6.5c2.5 0 2.5-1.5 5-1.5M6 9v3.5c0 2 1.5 3.5 3 3.5M18 7.5v3c0 3-2 5.5-2 5.5"></path></svg></button>
+      <button onClick="{{exitPlay}}" aria-label="回到编辑" title="回到编辑  Esc" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: #1d1d1f; cursor: pointer"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13 7l4 4"></path></svg></button>
+    </nav>
+    <span style="opacity: {{hudOp}}; transition: opacity 300ms ease; position: absolute; right: 20px; bottom: 34px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; color: #6e6e73">{{zoom}}%</span>
+  </sc-if>
+
+  <sc-if value="{{pGhostOn}}" hint-placeholder-val="{{false}}">
+    <span style="position: absolute; left: {{pGhost.x}}px; top: {{pGhost.y}}px; padding: 4px 10px; border-radius: 6px; background: #ffffff; border: 1px solid #007AFF; box-shadow: 0 6px 16px rgba(0,0,0,0.16); font-size: 13px; color: #1d1d1f; white-space: nowrap; pointer-events: none; transform: rotate(-2deg)">{{pGhost.name}}</span>
+  </sc-if>
+
+  <!-- 提示 -->
+  <sc-if value="{{hasToast}}" hint-placeholder-val="{{false}}">
+    <div role="status" style="position: absolute; left: 50%; bottom: {{toastB}}px; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px; background: #1d1d1f; color: #ffffff; font-size: 13px; font-weight: 500; box-shadow: 0 8px 24px rgba(0,0,0,0.2); pointer-events: none">{{toast}}</div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"empty":{"editor":"boolean","default":false,"section":"预览"},"$preview":{"width":1440,"height":900}}'>
+// ================= 模板「米黄」：五个样式槽位 =================
+var STYLES = {
+  default: { label: '白底', c: '#ffffff', bg: '#ffffff', bd: '1px solid #e6dfd8', fg: '#141413', tag: '#6c6a64', body: '#3d3d3a', r: 12 },
+  soft:    { label: '米色', c: '#efe9de', bg: '#efe9de', bd: '1px solid #efe9de', fg: '#141413', tag: '#6c6a64', body: '#3d3d3a', r: 16 },
+  dark:    { label: '深色', c: '#181715', bg: '#181715', bd: '1px solid #181715', fg: '#faf9f5', tag: '#a09d96', body: '#d9d6cf', r: 16 },
+  accent:  { label: '强调', c: '#cc785c', bg: '#cc785c', bd: '1px solid #cc785c', fg: '#ffffff', tag: '#141413', body: '#141413', r: 16 },
+  sticky:  { label: '便签', c: '#f6e6c6', bg: '#f6e6c6', bd: '1px solid #f6e6c6', fg: '#141413', tag: '#6b5a3a', body: '#141413', r: 6 }
+};
+var STYLE_KEYS = ['default', 'soft', 'dark', 'accent', 'sticky'];
+var TSIZE = { s: 24, m: 32, l: 52 }, BSIZE = { s: 15, m: 18, l: 20 };
+var ACCENT = '#007AFF'; // 界面强调色：正式版读取 macOS 系统强调色
+var LANGS = { python: 'Python', typescript: 'TypeScript', javascript: 'JavaScript', rust: 'Rust', shell: 'Shell', json: 'JSON' };
+
+// ================= 代码高亮（按语言自动） =================
+var KW = {
+  python: 'def return if elif else while for in not and or is True False None import from class with as try except lambda yield await async pass break continue',
+  typescript: 'const let var function return if else for while of in import from export type interface class new async await true false null undefined',
+  javascript: 'const let var function return if else for while of in import from export class new async await true false null undefined',
+  rust: 'fn let mut pub struct impl enum match if else for while loop return use mod true false Self self',
+  shell: 'if then fi for do done echo export cd',
+  json: 'true false null'
+};
+var HC = { kw: '#e8a55a', str: '#5db8a6', cm: '#8e8b82', fn: '#e8b4a0', pr: '#5db8a6', bul: '#e8a55a', d: '#faf9f5' };
+function hl(lang, line) {
+  var kws = (KW[lang] || '').split(' '), cm = (lang === 'python' || lang === 'shell') ? '#' : (lang === 'json' ? null : '//');
+  var out = [], i = 0, buf = '';
+  var flush = function () { if (buf) { out.push({ t: buf, c: HC.d }); buf = ''; } };
+  if (lang === 'shell') {
+    var m0 = line.match(/^(\s*)(\$|●|✓)(\s?)/);
+    if (m0) { buf = m0[1]; flush(); out.push({ t: m0[2] + m0[3], c: m0[2] === '$' ? HC.pr : HC.bul }); i = m0[0].length; }
+  }
+  while (i < line.length) {
+    var ch = line[i], rest = line.slice(i);
+    if (cm && rest.indexOf(cm) === 0) { flush(); out.push({ t: rest, c: HC.cm }); break; }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      var j = i + 1; while (j < line.length && line[j] !== ch) { if (line[j] === '\\') j++; j++; }
+      flush(); out.push({ t: line.slice(i, j + 1), c: HC.str }); i = j + 1; continue;
+    }
+    var w = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (w) {
+      var word = w[0], after = line.slice(i + word.length);
+      flush();
+      if (kws.indexOf(word) >= 0) out.push({ t: word, c: HC.kw });
+      else if (/^\s*\(/.test(after)) out.push({ t: word, c: HC.fn });
+      else out.push({ t: word, c: HC.d });
+      i += word.length; continue;
+    }
+    buf += ch; i++;
+  }
+  flush();
+  if (!out.length) out.push({ t: ' ', c: HC.d });
+  return out;
+}
+// 正文：**加粗**、`行内代码`
+function md(str) {
+  var out = [], re = /\*\*([^*]+)\*\*|`([^`]+)`/g, last = 0, m;
+  while ((m = re.exec(str || ''))) { if (m.index > last) out.push({ t: str.slice(last, m.index) }); out.push(m[1] ? { t: m[1], b: true } : { t: m[2], c: true }); last = re.lastIndex; }
+  if (last < (str || '').length) out.push({ t: str.slice(last) });
+  return out;
+}
+
+// ================= 画布内容 =================
+var INIT = {
+  nodes: [
+    { id: 0, type: 'text', name: '主题', x: -200, y: -120, w: 560, h: 260, style: 'soft', size: 'l', tag: '', title: 'AI Agent\n是怎么工作的？', body: '从一个问题开始，拆成三块，再拼回去。' },
+    { id: 1, type: 'sticky', name: '问题', x: -140, y: 400, w: 340, h: 210, style: 'sticky', size: 'm', rot: -2.5, tag: '先问一个问题', title: '聊天机器人只会回答，Agent 为什么能把事做完？' },
+    { id: 2, type: 'text', name: '大脑', x: 530, y: 390, w: 400, h: 250, style: 'default', size: 'm', tag: '大脑', title: '大模型负责「想」', items: ['**理解**你的目标', '把大任务拆成小步骤', '决定下一步用哪个工具'], breaks: [1, 2] },
+    { id: 3, type: 'text', name: '手脚', x: 520, y: 60, w: 420, h: 290, style: 'default', size: 'm', tag: '手脚', title: '工具负责「做」', body: '模型通过 `tool_use` 调用外部能力：', chips: ['搜索网页', '读写文件', '运行代码', '调用 API'] },
+    { id: 4, type: 'text', name: '记忆', x: 540, y: 680, w: 380, h: 210, style: 'default', size: 's', tag: '记忆', title: '上下文负责「记」', body: '把每一步的**结果**记下来，下一轮还能接着用。' },
+    { id: 5, type: 'loop', name: '循环', x: 1560, y: 440, w: 600, h: 300, style: 'dark', tag: '核心 · 循环' },
+    { id: 6, type: 'image', name: '截图：修 bug', x: 1720, y: -330, w: 460, h: 340, style: 'default', caption: '举个例子：让它修一个 bug', sub: '读报错 → 改代码 → 跑测试 → 再看结果' },
+    { id: 7, type: 'code', name: 'agent.py', x: 2400, y: 20, w: 560, h: 340, lang: 'python', lineNo: true, cTitle: '写成代码，就这么几行', file: 'agent.py', code: 'def run_agent(goal):\n    memory = []\n    while True:\n        step = model.think(goal, memory)  # 思考\n        if step.finished:\n            return step.answer\n        result = tools.run(step.action)   # 行动\n        memory.append(result)             # 观察' },
+    { id: 8, type: 'code', name: '终端', x: 2400, y: 540, w: 520, h: 230, lang: 'shell', lineNo: false, cTitle: '终端', file: 'zsh', breaks: [1, 2, 3], code: '$ agent run "修复登录页的报错"\n● 读取 src/login.ts\n● 修改第 42 行：补上空值判断\n✓ 运行测试　12 passed' },
+    { id: 9, type: 'code', name: 'tools.ts', x: 1080, y: -380, w: 440, h: 290, lang: 'typescript', lineNo: false, cTitle: '一个工具长这样', file: 'tools.ts', code: 'const tools = [\n  {\n    name: "search_web",\n    description: "搜索网页",\n    input: { query: "string" },\n  },\n];' },
+    { id: 10, type: 'text', name: '总结', x: 3080, y: 270, w: 460, h: 230, style: 'accent', size: 'm', rot: 1.5, tag: '一句话总结', title: 'Agent =\n模型 + 工具 + 循环' }
+  ],
+  frees: [
+    { id: 100, type: 'frame', x: 480, y: 20, w: 500, h: 910, text: 'Agent 的三块拼图' },
+    { id: 101, type: 'label', x: 1562, y: 368, w: 110, h: 44, text: '拼回去' },
+    { id: 102, type: 'shape', x: 1866, y: -268, w: 210, h: 120 }
+  ],
+  edges: [[0, 1, ''], [1, 3, ''], [1, 2, ''], [1, 4, ''], [3, 9, '长这样'], [3, 5, ''], [2, 5, ''], [4, 5, ''],
+    [5, 6, '举个例子'], [5, 7, '写成代码', 'r', 'l'], [7, 8, '跑起来'], [7, 10, ''], [8, 10, '所以']]
+    .map(function (e, i) { return { id: 'e' + i, a: e[0], b: e[1], label: e[2], from: e[3] || '', to: e[4] || '' }; }),
+  steps: [[0], [1], [3, 2, 4], [9], [5], [6, 7], [8], [10]]
+};
+INIT.nodes.forEach(function (n) { n.minH = n.h; });
+
+var NEW_NODE = {
+  text:   function () { return { type: 'text', name: '新卡片', w: 400, h: 150, minH: 0, style: 'default', size: 'm', tag: '', title: '新的要点', body: '' }; },
+  image:  function () { return { type: 'image', name: '图片', w: 420, h: 330, minH: 0, style: 'default', caption: '图片说明', sub: '' }; },
+  code:   function () { return { type: 'code', name: '代码', w: 460, h: 180, minH: 0, lang: 'python', lineNo: true, cTitle: '代码', file: 'main.py', code: 'print("hello")' }; },
+  sticky: function () { return { type: 'sticky', name: '便签', w: 300, h: 150, minH: 0, style: 'sticky', size: 'm', rot: -2, tag: '', title: '写点什么…' }; }
+};
+var NEW_FREE = {
+  label: function () { return { type: 'label', w: 120, h: 44, text: '纯文字' }; },
+  frame: function () { return { type: 'frame', w: 520, h: 360, text: '分组' }; },
+  shape: function () { return { type: 'shape', w: 200, h: 120 }; }
+};
+var ICONS = {
+  select: 'M5 3l13 8.5-5.5 1.2L9.8 18z', text: 'M5 6V4.5h14V6M12 4.5v15M9 19.5h6', image: 'M4 5h16v14H4zM8.5 10.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3zM20 15l-5-5-9 9',
+  code: 'M8 8l-4 4 4 4M16 8l4 4-4 4', sticky: 'M5 4h14v10l-5 5H5zM14 19v-5h5', label: 'M6 18L11 6h2l5 12M8.2 13.5h7.6', frame: 'M4 5h16v14H4z', shape: 'M12 4a8 7 0 100 16 8 7 0 100-16z'
+};
+
+// ================= 几何 =================
+function bez(p0, p1, p2, p3, t) { var u = 1 - t; return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3; }
+function autoSides(A, B) {
+  var dx = (B.x + B.w / 2) - (A.x + A.w / 2), dy = (B.y + B.h / 2) - (A.y + A.h / 2);
+  if (Math.abs(dx) / (A.w + B.w) >= Math.abs(dy) / (A.h + B.h)) return dx > 0 ? ['r', 'l'] : ['l', 'r'];
+  return dy > 0 ? ['b', 't'] : ['t', 'b'];
+}
+function sideAt(N, sd, t) {
+  if (sd === 'r') return { x: N.x + N.w, y: N.y + N.h * t, nx: 1, ny: 0 };
+  if (sd === 'l') return { x: N.x, y: N.y + N.h * t, nx: -1, ny: 0 };
+  if (sd === 'b') return { x: N.x + N.w * t, y: N.y + N.h, nx: 0, ny: 1 };
+  return { x: N.x + N.w * t, y: N.y, nx: 0, ny: -1 };
+}
+function curve(sx, sy, snx, sny, ex, ey, enx, eny) {
+  var dist = Math.hypot(ex - sx, ey - sy), k = Math.max(70, dist * 0.42);
+  return [sx, sy, sx + snx * k, sy + sny * k, ex + enx * k, ey + eny * k, ex, ey];
+}
+function f1(v) { return (+v).toFixed(1); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function cntLE(brk, i) { var c = 0; for (var k = 0; k < brk.length; k++) if (brk[k] <= i) c++; return c; }
+function partsOf(n) { return n.type === 'code' ? (n.code || '').split('\n') : (n.items || []); }
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    var d = props && props.empty ? { nodes: [], frees: [], edges: [], steps: [] } : clone(INIT);
+    this.state = {
+      nodes: d.nodes, frees: d.frees, edges: d.edges, steps: d.steps,
+      sel: [], selEdge: null, hover: null, tool: 'select', reveal: null, panel: true,
+      cam: { tx: 0, ty: 0, s: 0.4 }, anim: false, vw: 1440, vh: 900,
+      drag: null, guides: [], menu: null, toast: '', dropOver: null, nextId: 200,
+      editing: null, labelEdit: null, undo: [], redo: [],
+      sigOn: true, sigPos: 'bl', sigPop: false,
+      pdrag: null, mode: 'edit', step: 0, sub: 0, overview: false, peek: null, all: false, hud: true, curHide: false
+    };
+    this.refs = {}; this.refFns = {}; this.fieldEls = {};
+    var self = this;
+    this.rootRef = function (el) { self.rootEl = el; };
+
+    // ---------- 撤销 ----------
+    this.snap = function () { var st = self.state; return clone({ nodes: st.nodes, frees: st.frees, edges: st.edges, steps: st.steps }); };
+    this.commit = function () { var u = self.state.undo.concat([self.snap()]); if (u.length > 80) u.shift(); self.setState({ undo: u, redo: [] }); };
+    this.undo = function () {
+      var st = self.state; if (!st.undo.length) return;
+      var prev = st.undo[st.undo.length - 1];
+      self.setState(Object.assign({ undo: st.undo.slice(0, -1), redo: st.redo.concat([self.snap()]), editing: null, labelEdit: null, selEdge: null }, prev));
+      self.say('已撤销');
+    };
+    this.redo = function () {
+      var st = self.state; if (!st.redo.length) return;
+      var nx = st.redo[st.redo.length - 1];
+      self.setState(Object.assign({ redo: st.redo.slice(0, -1), undo: st.undo.concat([self.snap()]), editing: null, labelEdit: null, selEdge: null }, nx));
+      self.say('已重做');
+    };
+
+    // ---------- 工具函数 ----------
+    this.world = function (e) {
+      var r = self.rootEl.getBoundingClientRect(), c = self.camNow || self.state.cam;
+      return { sx: e.clientX - r.left, sy: e.clientY - r.top, x: (e.clientX - r.left - c.tx) / c.s, y: (e.clientY - r.top - c.ty) / c.s };
+    };
+    this.find = function (id) { return self.state.nodes.filter(function (n) { return n.id === id; })[0] || self.state.frees.filter(function (n) { return n.id === id; })[0]; };
+    this.isFree = function (id) { return self.state.frees.some(function (f) { return f.id === id; }); };
+    this.hitNode = function (p, includeHidden) {
+      var st = self.state, ns = st.nodes, hit = null;
+      for (var i = 0; i < ns.length; i++) {
+        var n = ns[i];
+        if (st.mode === 'play' && !includeHidden && self.rankOf(n.id) > st.step) continue;
+        if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) hit = n.id;
+      }
+      if (hit !== null || st.mode === 'play') return hit;
+      var fs = st.frees, s = st.cam.s;
+      for (var j = fs.length - 1; j >= 0; j--) {
+        var f = fs[j];
+        if (f.type === 'frame') {
+          var band = 14 / s, inX = p.x >= f.x && p.x <= f.x + f.w, inY = p.y >= f.y && p.y <= f.y + f.h;
+          var onEdge = inX && inY && (p.x - f.x < band || f.x + f.w - p.x < band || p.y - f.y < band || f.y + f.h - p.y < band);
+          var onLabel = p.x >= f.x + 20 && p.x <= f.x + 260 && p.y >= f.y - 22 && p.y <= f.y + 20;
+          if (onEdge || onLabel) return f.id;
+        } else if (p.x >= f.x && p.x <= f.x + f.w && p.y >= f.y && p.y <= f.y + f.h) return f.id;
+      }
+      return null;
+    };
+    this.hitEdge = function (p) {
+      var g = self.edgeGeo || [], r = 9 / self.state.cam.s, best = null, bd = r;
+      g.forEach(function (eg) { eg.pts.forEach(function (q) { var dd = Math.hypot(p.x - q[0], p.y - q[1]); if (dd < bd) { bd = dd; best = eg.id; } }); });
+      return best;
+    };
+    this.handlePts = function (n) { return [['t', n.x + n.w / 2, n.y], ['r', n.x + n.w, n.y + n.h / 2], ['b', n.x + n.w / 2, n.y + n.h], ['l', n.x, n.y + n.h / 2]]; };
+    this.hitHandle = function (p) {
+      var st = self.state, ids = [st.hover].concat(st.sel), r = 13 / st.cam.s;
+      for (var i = 0; i < ids.length; i++) {
+        var n = st.nodes.filter(function (m) { return m.id === ids[i]; })[0];
+        if (!n) continue;
+        var hs = self.handlePts(n);
+        for (var j = 0; j < 4; j++) if (Math.hypot(p.x - hs[j][1], p.y - hs[j][2]) < r) return { id: n.id, side: hs[j][0], x: hs[j][1], y: hs[j][2] };
+      }
+      return null;
+    };
+    this.say = function (msg) { clearTimeout(self.toastT); self.setState({ toast: msg }); self.toastT = setTimeout(function () { self.setState({ toast: '' }); }, 1900); };
+    this.stepOf = function (id) { var s = self.state.steps; for (var i = 0; i < s.length; i++) if (s[i].indexOf(id) >= 0) return i; return -1; };
+    this.rankOf = function (id) { var r = self.stepOf(id); return r < 0 ? 1e9 : r; };
+    this.updNode = function (id, patch, noCommit) {
+      if (!noCommit) self.commit();
+      self.setState({ nodes: self.state.nodes.map(function (n) { return n.id === id ? Object.assign({}, n, patch) : n; }) });
+    };
+    this.updFree = function (id, patch) { self.setState({ frees: self.state.frees.map(function (n) { return n.id === id ? Object.assign({}, n, patch) : n; }) }); };
+    this.updEdge = function (id, patch, noCommit) {
+      if (!noCommit) self.commit();
+      self.setState({ edges: self.state.edges.map(function (e) { return e.id === id ? Object.assign({}, e, patch) : e; }) });
+    };
+
+    // ---------- 新建 / 删除 / 连线 / 合组 ----------
+    this.create = function (kind, wx, wy, connectFrom) {
+      self.commit();
+      var st = self.state, id = st.nextId, isFree = !!NEW_FREE[kind];
+      var base = isFree ? NEW_FREE[kind]() : NEW_NODE[kind]();
+      var n = Object.assign(base, { id: id, x: Math.round(wx - base.w / 2), y: Math.round(wy - (connectFrom !== undefined ? 30 : base.h / 2)) });
+      var patch = { nextId: id + 1, sel: [id], selEdge: null, menu: null, tool: 'select', reveal: null };
+      if (isFree) patch.frees = st.frees.concat([n]);
+      else {
+        patch.nodes = st.nodes.concat([n]);
+        patch.steps = st.steps.concat([[id]]);
+        if (connectFrom !== undefined) patch.edges = st.edges.concat([{ id: 'e' + id, a: connectFrom, b: id, label: '', from: '', to: '' }]);
+      }
+      if (kind !== 'shape' && kind !== 'image') { patch.editing = id; self.pendingFocus = kind === 'code' ? 'body:' + id : 'title:' + id; }
+      self.setState(patch);
+      if (kind === 'image') self.say('原型里没有真的导入：正式版可以拖入图片或 ⌘V 粘贴');
+    };
+    this.removeSel = function () {
+      var st = self.state;
+      if (st.selEdge) { self.commit(); self.setState({ edges: st.edges.filter(function (e) { return e.id !== st.selEdge; }), selEdge: null }); return; }
+      var ids = st.sel; if (!ids.length) return;
+      self.commit();
+      self.setState({
+        nodes: st.nodes.filter(function (n) { return ids.indexOf(n.id) < 0; }),
+        frees: st.frees.filter(function (n) { return ids.indexOf(n.id) < 0; }),
+        edges: st.edges.filter(function (e) { return ids.indexOf(e.a) < 0 && ids.indexOf(e.b) < 0; }),
+        steps: st.steps.map(function (g) { return g.filter(function (id) { return ids.indexOf(id) < 0; }); }).filter(function (g) { return g.length; }),
+        sel: [], reveal: null, hover: null, editing: null
+      });
+    };
+    this.connectSel = function () {
+      var st = self.state, ids = st.sel.filter(function (id) { return !self.isFree(id); });
+      if (ids.length < 2) { self.say('先按住 ⇧ 选中两个节点，再按 L'); return; }
+      var add = [];
+      for (var i = 0; i < ids.length - 1; i++) {
+        var a = ids[i], b = ids[i + 1];
+        if (!st.edges.some(function (e) { return (e.a === a && e.b === b) || (e.a === b && e.b === a); })) add.push({ id: 'e' + a + '-' + b + '-' + Date.now(), a: a, b: b, label: '', from: '', to: '' });
+      }
+      if (add.length) { self.commit(); self.setState({ edges: st.edges.concat(add) }); }
+      self.say(add.length ? '已按选择顺序连好 ' + add.length + ' 条线' : '这些节点已经连过了');
+    };
+    this.groupSel = function () {
+      var st = self.state, ids = st.sel.filter(function (id) { return !self.isFree(id); });
+      if (ids.length < 2) return;
+      self.commit();
+      var first = Math.min.apply(null, ids.map(self.stepOf));
+  var steps = st.steps.map(function (g, i) { return i === first ? g.slice() : g.filter(function (id) { return ids.indexOf(id) < 0; }); });
+      ids.forEach(function (id) { if (steps[first].indexOf(id) < 0) steps[first].push(id); });
+      self.setState({ steps: steps.filter(function (g) { return g.length; }) });
+      self.say('已合成一步，播放时会同时出现');
+    };
+
+    // ---------- 文字编辑 ----------
+    this.startEdit = function (id) {
+      var n = self.find(id); if (!n) return;
+      if (n.type === 'loop') { self.say('这是一张组合卡，第一版只能整体移动和连线'); return; }
+      if (n.type === 'shape') return;
+      self.commit();
+      self.pendingFocus = (n.type === 'code' ? 'body:' : 'title:') + id;
+      self.setState({ editing: id, sel: [id], selEdge: null, menu: null, reveal: null });
+    };
+    this.stopEdit = function () {
+      var st = self.state, id = st.editing; if (id === null) return;
+      var n = st.nodes.filter(function (m) { return m.id === id; })[0];
+      if (n && n.type === 'text' && n.items) {
+        var items = n.items.filter(function (t) { return t.trim(); });
+        if (items.length !== n.items.length) self.updNode(id, { items: items, breaks: (n.breaks || []).filter(function (b) { return b < items.length; }) }, true);
+      }
+      self.setState({ editing: null });
+      if (self.rootEl) self.rootEl.focus({ preventScroll: true });
+    };
+    this.fieldRef = function (key) {
+      return function (el) { if (el) self.fieldEls[key] = el; else delete self.fieldEls[key]; };
+    };
+
+    // ---------- 相机 ----------
+    this.fit = function () {
+      var st = self.state, all = st.nodes.concat(st.frees);
+      if (!all.length) { self.setState({ cam: { s: 1, tx: st.vw / 2, ty: st.vh / 2 } }); return; }
+      var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      all.forEach(function (n) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y - 30); x1 = Math.max(x1, n.x + n.w); y1 = Math.max(y1, n.y + n.h); });
+      var left = st.panel ? 330 : 80, availW = st.vw - left - 40, availH = st.vh - 110;
+      var s = Math.min(availW / (x1 - x0), availH / (y1 - y0), 1);
+      self.setState({ anim: true, cam: { s: s, tx: left + (availW - (x1 - x0) * s) / 2 - x0 * s, ty: 70 + (availH - (y1 - y0) * s) / 2 - y0 * s } });
+      self.animOff();
+    };
+    this.animOff = function () { clearTimeout(self.animT); self.animT = setTimeout(function () { self.setState({ anim: false }); }, 1100); };
+    this.zoomBy = function (k, cx, cy) {
+      var c = self.state.cam, s = Math.max(0.1, Math.min(3, c.s * k)), btn = cx === undefined;
+      if (btn) { cx = self.state.vw / 2; cy = self.state.vh / 2; }
+      self.setState({ anim: btn, cam: { s: s, tx: cx - (cx - c.tx) * (s / c.s), ty: cy - (cy - c.ty) * (s / c.s) } });
+      if (btn) self.animOff();
+    };
+    this.zoomIn = function () { self.zoomBy(1.25); };
+    this.zoomOut = function () { self.zoomBy(0.8); };
+    this.focusIds = function (ids) {
+      var st = self.state, ns = st.nodes.filter(function (n) { return ids.indexOf(n.id) >= 0; });
+      if (!ns.length) return;
+      var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      ns.forEach(function (n) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x + n.w); y1 = Math.max(y1, n.y + n.h); });
+      var left = st.panel ? 300 : 60, availW = st.vw - left - 40, availH = st.vh - 100;
+      var s = Math.min(availW * 0.6 / (x1 - x0), availH * 0.6 / (y1 - y0), 1);
+      self.setState({ anim: true, sel: ids.slice(), selEdge: null, cam: { s: s, tx: left + availW / 2 - (x0 + x1) / 2 * s, ty: 60 + availH / 2 - (y0 + y1) / 2 * s } });
+      self.animOff();
+    };
+
+    // ---------- 播放 ----------
+    this.stepSubs = function (si) { var g = self.state.steps[si] || []; return g.reduce(function (a, id) { var n = self.find(id); return a + (n && n.breaks ? n.breaks.length : 0); }, 0); };
+    this.enterPlay = function (fromStep) {
+      if (!self.state.steps.length) { self.say('还没有可以播放的节点'); return; }
+      self.stopEdit();
+      clearTimeout(self.hudT);
+      self.setState({ mode: 'play', step: Math.max(0, Math.min(fromStep, self.state.steps.length - 1)), sub: 0, overview: false, peek: null, all: false, hud: true, curHide: false, menu: null, sigPop: false, reveal: null, hover: null, drag: null });
+      self.hudT = setTimeout(function () { if (!self.hudHold) self.setState({ hud: false }); }, 2500);
+    };
+    this.playStart = function () { self.enterPlay(0); };
+    this.playFromSel = function () {
+      var st = self.state, ids = st.sel.filter(function (id) { return !self.isFree(id); });
+      if (!ids.length) { self.enterPlay(0); return; }
+      self.enterPlay(Math.min.apply(null, ids.map(self.rankOf)));
+    };
+    this.exitPlay = function () { self.setState({ mode: 'edit', anim: true, overview: false, all: false, peek: null }); self.animOff(); };
+    this.go = function (i, sub) { if (i < 0 || i > self.state.steps.length - 1) return; self.setState({ step: i, sub: sub || 0, overview: false, peek: null }); };
+    this.advance = function (fromPeek) {
+      var st = self.state;
+      if (st.sub < self.stepSubs(st.step)) { self.setState({ sub: st.sub + 1, peek: null }); return; }
+      if (st.step < st.steps.length - 1) { self.go(st.step + 1, 0); return; }
+      if (fromPeek) self.setState({ peek: null }); else self.setState({ overview: true });
+    };
+    this.next = function () {
+      var st = self.state;
+      if (st.peek !== null && !st.overview) { self.advance(true); return; }
+      if (st.overview) { self.setState({ overview: false }); return; }
+      self.advance(false);
+    };
+    this.prev = function () {
+      var st = self.state;
+      if (st.overview) { self.setState({ overview: false }); return; }
+      if (st.peek !== null) { self.setState({ peek: null }); return; }
+      if (st.sub > 0) { self.setState({ sub: st.sub - 1 }); return; }
+      if (st.step > 0) self.go(st.step - 1, self.stepSubs(st.step - 1));
+    };
+    this.toggleOverview = function () { self.setState({ overview: !self.state.overview, all: false }); };
+    this.holdHud = function () { self.hudHold = true; if (!self.state.hud) self.setState({ hud: true }); };
+    this.releaseHud = function () { self.hudHold = false; };
+
+    // ---------- 指针 ----------
+    this.isUi = function (e) { return e.target && e.target.closest && e.target.closest('button, nav, aside, a, select, label, input, textarea, [role="menu"], [role="toolbar"], [role="dialog"]'); };
+    this.onDown = function (e) {
+      if (e.button !== 0 || self.isUi(e) || !self.rootEl) return;
+      if (document.activeElement !== self.rootEl) self.rootEl.focus({ preventScroll: true });
+      var st = self.state, p = self.world(e);
+      if (st.mode === 'play') {
+        var hit = self.hitNode(p, st.all);
+        if (st.all) { if (hit !== null) { self.jumped = true; clearTimeout(self.fTimer); self.setState({ step: self.rankOf(hit), sub: 0, all: false, overview: false, peek: null }); } return; }
+        if (hit === null) { if (st.peek !== null) self.setState({ peek: null }); return; }
+        self.setState({ overview: false, peek: self.rankOf(hit) === st.step ? null : hit });
+        return;
+      }
+      if (st.editing !== null || st.labelEdit !== null) { self.stopEdit(); self.setState({ labelEdit: null }); return; }
+      if (st.menu || st.sigPop) { self.setState({ menu: null, sigPop: false }); return; }
+      if (st.tool !== 'select') { self.create(st.tool, p.x, p.y); return; }
+      var h = self.hitHandle(p);
+      if (h) { self.setState({ drag: { kind: 'connect', from: h.id, side: h.side, x0: h.x, y0: h.y, x: p.x, y: p.y, moved: false }, anim: false }); self.capture(e); return; }
+      var id = self.hitNode(p);
+      if (id !== null) {
+        var sel = st.sel;
+        if (e.shiftKey) sel = sel.indexOf(id) >= 0 ? sel.filter(function (x) { return x !== id; }) : sel.concat([id]);
+        else if (sel.indexOf(id) < 0) sel = [id];
+        var orig = {};
+        sel.forEach(function (sid) { var n = self.find(sid); if (n) orig[sid] = { x: n.x, y: n.y, w: n.w, h: n.h }; });
+        self.setState({ sel: sel, selEdge: null, reveal: st.reveal !== null && sel.indexOf(st.reveal) >= 0 ? st.reveal : null, drag: { kind: 'move', px: p.x, py: p.y, orig: orig, moved: false, snapshot: self.snap() }, anim: false });
+        self.capture(e);
+        return;
+      }
+      var eid = self.hitEdge(p);
+      if (eid) { self.setState({ selEdge: eid, sel: [], reveal: null }); return; }
+      self.setState({ sel: e.shiftKey ? st.sel : [], selEdge: null, reveal: null, drag: { kind: 'pan', sx: p.sx, sy: p.sy, tx: st.cam.tx, ty: st.cam.ty }, anim: false });
+      self.capture(e);
+    };
+    this.capture = function (e) { try { self.rootEl.setPointerCapture(e.pointerId); } catch (err) {} };
+    this.onMove = function (e) {
+      var st = self.state, d = st.drag;
+      if (!self.rootEl) return;
+      if (st.mode === 'play') {
+        var patch = {};
+        if (st.curHide) patch.curHide = false;
+        var r = self.rootEl.getBoundingClientRect(), hud = self.hudHold || (e.clientY - r.top) > r.height - 90;
+        if (hud !== st.hud) patch.hud = hud;
+        if (Object.keys(patch).length) self.setState(patch);
+        return;
+      }
+      if (self.pdMove(e)) return;
+      var p = self.world(e);
+      if (!d) {
+        var hov = self.isUi(e) ? null : self.hitNode(p);
+        if (hov !== null && self.isFree(hov)) hov = null;
+        var hh = hov === null ? self.hitHandle(p) : null;
+        if (hh) hov = hh.id;
+        var onHandle = !!self.hitHandle(p), onEdge = hov === null && !onHandle && !!self.hitEdge(p);
+        if (hov !== st.hover || onHandle !== self.onHandle || onEdge !== self.onEdge) { self.onHandle = onHandle; self.onEdge = onEdge; self.setState({ hover: hov }); }
+        return;
+      }
+      if (d.kind === 'pan') {
+        self.setState({ cam: { s: st.cam.s, tx: d.tx + (p.sx - d.sx), ty: d.ty + (p.sy - d.sy) } });
+      } else if (d.kind === 'move') {
+        var dx = p.x - d.px, dy = p.y - d.py, guides = [];
+        // 对齐吸附：跟其他节点的边缘和中线对齐；按住 ⌘ 暂时关闭
+        if (!e.metaKey) {
+          var ids = Object.keys(d.orig).map(Number), bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
+          ids.forEach(function (id) { var o = d.orig[id]; bx0 = Math.min(bx0, o.x); by0 = Math.min(by0, o.y); bx1 = Math.max(bx1, o.x + o.w); by1 = Math.max(by1, o.y + o.h); });
+          var mx = [bx0 + dx, (bx0 + bx1) / 2 + dx, bx1 + dx], my = [by0 + dy, (by0 + by1) / 2 + dy, by1 + dy];
+          var th = 6 / st.cam.s, bestX = null, bestY = null;
+          st.nodes.concat(st.frees.filter(function (f) { return f.type !== 'shape'; })).forEach(function (o) {
+            if (d.orig[o.id]) return;
+            [o.x, o.x + o.w / 2, o.x + o.w].forEach(function (tx) { mx.forEach(function (m) { var dd = tx - m; if (Math.abs(dd) < th && (!bestX || Math.abs(dd) < Math.abs(bestX.d))) bestX = { d: dd, x: tx, o: o }; }); });
+            [o.y, o.y + o.h / 2, o.y + o.h].forEach(function (ty) { my.forEach(function (m) { var dd = ty - m; if (Math.abs(dd) < th && (!bestY || Math.abs(dd) < Math.abs(bestY.d))) bestY = { d: dd, y: ty, o: o }; }); });
+          });
+          var lw = 1 / st.cam.s;
+          if (bestX) { dx += bestX.d; var y0 = Math.min(by0 + dy, bestX.o.y) - 20, y1 = Math.max(by1 + dy, bestX.o.y + bestX.o.h) + 20; guides.push({ x: f1(bestX.x - lw / 2), y: f1(y0), w: f1(lw), h: f1(y1 - y0) }); }
+          if (bestY) { dy += bestY.d; var x0 = Math.min(bx0 + dx, bestY.o.x) - 20, x1 = Math.max(bx1 + dx, bestY.o.x + bestY.o.w) + 20; guides.push({ x: f1(x0), y: f1(bestY.y - lw / 2), w: f1(x1 - x0), h: f1(lw) }); }
+        }
+        var upd = function (n) { var o = d.orig[n.id]; return o ? Object.assign({}, n, { x: Math.round(o.x + dx), y: Math.round(o.y + dy) }) : n; };
+        var moved = d.moved || Math.hypot(dx, dy) > 2;
+        if (moved && !d.moved) { var u = st.undo.concat([d.snapshot]); self.setState({ undo: u, redo: [] }); }
+        self.setState({ nodes: st.nodes.map(upd), frees: st.frees.map(upd), guides: guides, drag: Object.assign({}, d, { moved: moved }) });
+      } else if (d.kind === 'connect') {
+        var tgt = self.hitNode(p);
+        if (tgt !== null && (self.isFree(tgt) || tgt === d.from)) tgt = null;
+        self.setState({ hover: tgt, drag: Object.assign({}, d, { x: p.x, y: p.y, target: tgt, moved: d.moved || Math.hypot(p.x - d.x0, p.y - d.y0) > 6 / st.cam.s }) });
+      }
+    };
+    this.onUp = function (e) {
+      if (self.pdEnd()) return;
+      var st = self.state, d = st.drag;
+      if (!d) return;
+      if (d.kind === 'connect' && d.moved) {
+        if (d.target !== undefined && d.target !== null) {
+          var exists = st.edges.some(function (x) { return x.a === d.from && x.b === d.target; });
+          if (!exists) self.commit();
+          self.setState({ drag: null, hover: null, edges: exists ? st.edges : st.edges.concat([{ id: 'e' + Date.now(), a: d.from, b: d.target, label: '', from: '', to: '' }]) });
+          if (!exists) self.say('已连线');
+          return;
+        }
+        var p = self.world(e);
+        self.setState({ drag: null, menu: { kind: 'picker', x: p.sx + 8, y: p.sy - 20, wx: p.x, wy: p.y, from: d.from } });
+        return;
+      }
+      self.setState({ drag: null, guides: [] });
+    };
+    this.onLeave = function () { if (self.state.mode === 'play') { self.hudHold = false; self.setState({ hud: false }); } };
+    this.onDbl = function (e) {
+      if (self.isUi(e) || self.state.mode === 'play') return;
+      var p = self.world(e), id = self.hitNode(p);
+      if (id !== null) { self.startEdit(id); return; }
+      var eid = self.hitEdge(p);
+      if (eid) { self.commit(); self.setState({ selEdge: eid, labelEdit: eid }); self.pendingFocus = 'label:' + eid; return; }
+      self.create('text', p.x, p.y);
+    };
+    this.onCtx = function (e) {
+      e.preventDefault();
+      if (self.isUi(e) || self.state.mode === 'play') return;
+      var p = self.world(e), id = self.hitNode(p);
+      if (id !== null) self.setState({ sel: self.state.sel.indexOf(id) >= 0 ? self.state.sel : [id], selEdge: null, menu: { kind: 'node', x: p.sx, y: p.sy } });
+      else self.setState({ sel: [], selEdge: null, menu: { kind: 'canvas', x: p.sx, y: p.sy, wx: p.x, wy: p.y } });
+    };
+    this.onWheel = function (e) {
+      if (self.state.mode === 'play') { e.preventDefault(); return; }
+      if (e.target && e.target.closest && e.target.closest('aside, textarea')) return;
+      e.preventDefault();
+      var r = self.rootEl.getBoundingClientRect(), c = self.state.cam;
+      if (e.ctrlKey || e.metaKey) self.zoomBy(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+      else self.setState({ anim: false, cam: { s: c.s, tx: c.tx - e.deltaX, ty: c.ty - e.deltaY } });
+    };
+
+    // ---------- 键盘 ----------
+    this.onKey = function (e) {
+      var st = self.state, k = e.key, meta = e.metaKey || e.ctrlKey, tag = e.target && e.target.tagName;
+      if (st.mode === 'play') {
+        if (tag === 'BUTTON' && (k === ' ' || k === 'Enter')) return;
+        if (k === 'Escape') { if (st.overview) self.setState({ overview: false, all: false }); else if (st.peek !== null) self.setState({ peek: null }); else self.exitPlay(); return; }
+        if (k === 'ArrowRight' || k === 'ArrowDown' || k === ' ' || k === 'PageDown' || k === 'Enter') { e.preventDefault(); self.setState({ curHide: true }); self.next(); }
+        else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || k === 'Backspace') { e.preventDefault(); self.setState({ curHide: true }); self.prev(); }
+        else if ((k === 'f' || k === 'F') && !meta) {
+          if (e.repeat) return;
+          self.fWasOverview = st.overview; self.jumped = false;
+          clearTimeout(self.fTimer);
+          self.fTimer = setTimeout(function () { self.setState({ all: true, overview: true }); }, 450);
+        }
+        else if (k === 'Home') self.go(0, 0);
+        else if (k === 'End') self.go(st.steps.length - 1, self.stepSubs(st.steps.length - 1));
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (meta && k === 'Enter') { e.preventDefault(); if (e.altKey) self.playFromSel(); else self.playStart(); return; }
+      if (meta && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) self.redo(); else self.undo(); return; }
+      if (meta && k === '\\') { e.preventDefault(); self.togglePanel(); return; }
+      if (meta && (k === '=' || k === '+')) { e.preventDefault(); self.zoomIn(); return; }
+      if (meta && k === '-') { e.preventDefault(); self.zoomOut(); return; }
+      if (meta) return;
+      if (k === 'Escape') { self.setState({ menu: null, sigPop: false, sel: [], selEdge: null, reveal: null, tool: 'select' }); return; }
+      if (k === 'Enter' && st.sel.length === 1) { e.preventDefault(); self.startEdit(st.sel[0]); return; }
+      if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); self.removeSel(); return; }
+      if (k === '!' || (e.shiftKey && k === '1')) { self.fit(); return; }
+      var map = { v: 'select', t: 'text', i: 'image', c: 'code', s: 'sticky' }, lk = k.toLowerCase();
+      if (lk === 'l') { self.connectSel(); return; }
+      if (lk === 'g' && st.sel.length > 1) { self.groupSel(); return; }
+      if (map[lk]) self.setState({ tool: map[lk], menu: null });
+    };
+    this.onKeyUp = function (e) {
+      if (self.state.mode !== 'play') return;
+      var k = e.key;
+      if (k !== 'f' && k !== 'F') return;
+      clearTimeout(self.fTimer);
+      if (self.jumped) { self.jumped = false; return; }
+      if (self.state.all) { self.setState({ all: false, overview: self.fWasOverview }); return; }
+      self.setState({ overview: !self.fWasOverview });
+    };
+    this.togglePanel = function () { self.setState({ panel: !self.state.panel }); };
+
+    // ---------- 署名 ----------
+    this.toggleSigPop = function () { self.setState({ sigPop: !self.state.sigPop, menu: null }); };
+    this.sigToggle = function () { self.setState({ sigOn: !self.state.sigOn }); };
+    this.sigAdd = function () { self.say('正式版：在这里加一条只属于这张画布的署名，比如合作者的账号'); };
+    this.sigEdit = function () { self.setState({ sigPop: false }); self.say('正式版会打开「设置 › 署名」'); };
+
+    // ---------- 播放顺序面板拖拽（指针事件实现） ----------
+    this.panelRef = function (el) { self.panelEl = el; };
+    this.pdBegin = function (e, info) {
+      if (e.button !== 0 || self.state.mode !== 'edit') return;
+      self.pd = Object.assign({ sx: e.clientX, sy: e.clientY, active: false, pointerId: e.pointerId }, info);
+    };
+    this.pdTarget = function (px, py) {
+      var list = self.panelEl, pd = self.pd; if (!list || !pd) return null;
+      var rows = Array.prototype.slice.call(list.querySelectorAll('[data-row]'));
+      if (!rows.length) return { type: 'new', si: 0, y: list.getBoundingClientRect().top + 8 };
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i].getBoundingClientRect();
+        if (py >= r.top && py <= r.bottom) {
+          var si = +rows[i].getAttribute('data-row'), rel = (py - r.top) / r.height;
+          if (pd.kind === 'step') return rel < 0.5 ? { type: 'before', si: si, y: r.top - 2 } : { type: 'before', si: si + 1, y: r.bottom + 2 };
+          if (rel < 0.28) return { type: 'new', si: si, y: r.top - 2 };
+          if (rel > 0.72) return { type: 'new', si: si + 1, y: r.bottom + 2 };
+          var chips = Array.prototype.slice.call(rows[i].querySelectorAll('[data-ci]')), ci = chips.length, cx = null, cy = null, chh = null;
+          for (var j = 0; j < chips.length; j++) {
+            var c = chips[j].getBoundingClientRect(), sameLine = py >= c.top - 4 && py <= c.bottom + 4;
+            if ((sameLine && px < c.left + c.width / 2) || py < c.top - 4) { ci = j; cx = c.left - 3; cy = c.top; chh = c.height; break; }
+          }
+          if (cx === null && chips.length) { var lc = chips[chips.length - 1].getBoundingClientRect(); cx = lc.right + 1; cy = lc.top; chh = lc.height; }
+          return { type: 'join', si: si, ci: ci, x: cx, y: cy, h: chh };
+        }
+      }
+      for (var k = 0; k < rows.length; k++) { var rr = rows[k].getBoundingClientRect(); if (py < rr.top) return { type: pd.kind === 'step' ? 'before' : 'new', si: k, y: rr.top - 2 }; }
+      var lb = rows[rows.length - 1].getBoundingClientRect();
+      return { type: pd.kind === 'step' ? 'before' : 'new', si: rows.length, y: lb.bottom + 2 };
+    };
+    this.pdMove = function (e) {
+      var pd = self.pd; if (!pd) return false;
+      if (!pd.active) {
+        if (Math.hypot(e.clientX - pd.sx, e.clientY - pd.sy) < 4) return true;
+        pd.active = true;
+        try { self.rootEl.setPointerCapture(pd.pointerId); } catch (err) {}
+      }
+      var t = self.pdTarget(e.clientX, e.clientY), list = self.panelEl, rr = self.rootEl.getBoundingClientRect(), ind = null;
+      if (t && list) {
+        var lr = list.getBoundingClientRect(), ox = -lr.left + list.scrollLeft, oy = -lr.top + list.scrollTop;
+        if (t.type === 'join') ind = { x: t.x + ox, y: t.y + oy, w: 2, h: t.h };
+        else ind = { x: 8, y: t.y + oy - 1, w: list.clientWidth - 16, h: 2 };
+      }
+      pd.target = t;
+      self.setState({ pdrag: { name: pd.name, id: pd.id, si: pd.si, kind: pd.kind, gx: e.clientX - rr.left + 12, gy: e.clientY - rr.top + 8, ind: ind } });
+      return true;
+    };
+    this.pdEnd = function () {
+      var pd = self.pd; self.pd = null;
+      if (!pd) return false;
+      if (pd.active) {
+        if (pd.target) self.pdApply(pd, pd.target);
+        self.setState({ pdrag: null });
+        return true;
+      }
+      return false;
+    };
+    this.pdApply = function (pd, t) {
+      var old = self.state.steps, steps = old.map(function (g) { return g.slice(); }), i;
+      if (pd.kind === 'step') {
+        var k = t.si; if (k === pd.si || k === pd.si + 1) return;
+        var mv = steps.splice(pd.si, 1)[0]; steps.splice(k > pd.si ? k - 1 : k, 0, mv);
+      } else if (t.type === 'new') {
+        var out = [];
+        for (i = 0; i <= steps.length; i++) { if (i === t.si) out.push([pd.id]); if (i < steps.length) out.push(steps[i].filter(function (x) { return x !== pd.id; })); }
+        steps = out.filter(function (g) { return g.length; });
+      } else if (t.type === 'join') {
+        var ci = t.ci;
+        if (t.si === pd.si) { var tg = steps[t.si], at = tg.indexOf(pd.id); tg.splice(at, 1); if (at < ci) ci--; tg.splice(ci, 0, pd.id); }
+        else { steps = steps.map(function (g, j) { return j === t.si ? g : g.filter(function (x) { return x !== pd.id; }); }); steps[t.si].splice(ci, 0, pd.id); }
+        steps = steps.filter(function (g) { return g.length; });
+      }
+      if (JSON.stringify(steps) === JSON.stringify(old)) return;
+      self.commit();
+      self.setState({ steps: steps });
+      self.say(pd.kind === 'step' ? '已调整顺序' : t.type === 'new' ? '已单独成为一步' : t.si === pd.si ? '已调整组内先后' : '已合进这一组，播放时同时出现');
+    };
+    this.splitStep = function (si) {
+      var g = self.state.steps[si]; if (!g || g.length < 2) return;
+      self.commit();
+      var steps = self.state.steps.slice(0, si).concat(g.map(function (id) { return [id]; }), self.state.steps.slice(si + 1));
+      self.setState({ steps: steps });
+      self.say('已拆开，' + g.length + ' 个节点会一个一个出现');
+    };
+  }
+
+  componentDidMount() {
+    var self = this;
+    var measure = function () { if (self.rootEl) self.setState({ vw: self.rootEl.clientWidth, vh: self.rootEl.clientHeight }); };
+    measure();
+    if (window.ResizeObserver) { this.ro = new ResizeObserver(measure); this.ro.observe(this.rootEl); }
+    this.rootEl.addEventListener('wheel', this.onWheel, { passive: false });
+    this.measureHeights();
+    setTimeout(function () { self.measureHeights(); self.fit(); }, 60);
+    this.rootEl.focus({ preventScroll: true });
+  }
+  componentDidUpdate() {
+    this.measureHeights();
+    if (this.pendingFocus) {
+      var el = this.fieldEls[this.pendingFocus];
+      if (el) {
+        el.focus({ preventScroll: true });
+        try { var L = (el.value || '').length; el.setSelectionRange(L, L); } catch (err) {}
+        this.pendingFocus = null;
+      }
+    }
+  }
+  componentWillUnmount() {
+    if (this.ro) this.ro.disconnect();
+    if (this.rootEl) this.rootEl.removeEventListener('wheel', this.onWheel);
+    clearTimeout(this.toastT); clearTimeout(this.fTimer); clearTimeout(this.hudT); clearTimeout(this.animT);
+  }
+  measureHeights() {
+    var self = this, changed = false;
+    var nodes = this.state.nodes.map(function (n) {
+      var el = self.refs[n.id]; if (!el) return n;
+      var h = el.offsetHeight;
+      if (h && Math.abs(h - n.h) > 1) { changed = true; return Object.assign({}, n, { h: h }); }
+      return n;
+    });
+    if (changed) this.setState({ nodes: nodes });
+  }
+  refFor(id) {
+    var self = this;
+    if (!this.refFns[id]) this.refFns[id] = function (el) { if (el) self.refs[id] = el; else delete self.refs[id]; };
+    return this.refFns[id];
+  }
+
+  renderVals() {
+    var self = this, st = this.state, play = st.mode === 'play';
+    var byId = {}; st.nodes.forEach(function (n) { byId[n.id] = n; });
+    var rank = {}, pos = {};
+    st.steps.forEach(function (g, i) { g.forEach(function (id, j) { rank[id] = i; pos[id] = j; }); });
+    var R = function (id) { return rank[id] === undefined ? 1e9 : rank[id]; };
+    var shownP = function (id) { return R(id) <= st.step; };
+    var curSet = play ? (st.steps[st.step] || []) : [];
+    var focusSet = play && st.peek !== null ? [st.peek] : curSet;
+    var stag = function (id) { return play && R(id) === st.step ? (pos[id] || 0) * 140 : 0; };
+
+    // 自由元素跟随离它最近的节点出现
+    var nearest = function (f) {
+      var cx = f.x + f.w / 2, cy = f.y + f.h / 2, best = null, bd = 1e18;
+      st.nodes.forEach(function (n) { var dd = Math.pow(n.x + n.w / 2 - cx, 2) + Math.pow(n.y + n.h / 2 - cy, 2); if (dd < bd) { bd = dd; best = n.id; } });
+      return best;
+    };
+
+    // ---------- 相机 ----------
+    var c = st.cam;
+    if (play) {
+      var bbox = function (rects) { var b = [1e9, 1e9, -1e9, -1e9]; rects.forEach(function (n) { b[0] = Math.min(b[0], n.x); b[1] = Math.min(b[1], n.y); b[2] = Math.max(b[2], n.x + n.w); b[3] = Math.max(b[3], n.y + n.h); }); return b; };
+      var vw = st.vw, vh = st.vh, s0, cx0, cy0;
+      if (st.overview) {
+        var rects = st.nodes.filter(function (n) { return st.all || shownP(n.id); });
+        st.frees.forEach(function (f) { var nn = nearest(f); if (st.all || (nn !== null && shownP(nn))) rects.push(f); });
+        var bb = bbox(rects.length ? rects : st.nodes);
+        s0 = Math.min(vw * 0.86 / (bb[2] - bb[0]), (vh - 140) * 0.9 / (bb[3] - bb[1]), 1.2);
+        cx0 = (bb[0] + bb[2]) / 2; cy0 = (bb[1] + bb[3]) / 2;
+      } else {
+        var fb = bbox(focusSet.map(function (id) { return byId[id]; }).filter(Boolean)), g = focusSet.length > 1 ? 0.3 : 0;
+        s0 = Math.min(vw * (0.45 + g) / (fb[2] - fb[0]), vh * (0.55 + g) / (fb[3] - fb[1]), 1.6);
+        cx0 = (fb[0] + fb[2]) / 2; cy0 = (fb[1] + fb[3]) / 2;
+      }
+      c = { s: s0, tx: vw / 2 - cx0 * s0, ty: (vh / 2 - 10) - cy0 * s0 };
+    }
+    this.camNow = c;
+    var s = c.s;
+    var TR_N = function (d) { return 'opacity 450ms ease ' + d + 'ms, transform 550ms cubic-bezier(.2,.8,.2,1) ' + d + 'ms, box-shadow 400ms ease'; };
+
+    // ---------- 节点 ----------
+    var nodes = st.nodes.map(function (n) {
+      var S = STYLES[n.style || 'default'] || STYLES.default;
+      var isCode = n.type === 'code', isLoop = n.type === 'loop', isImage = n.type === 'image', dark = isCode || isLoop;
+      var sel = !play && st.sel.indexOf(n.id) >= 0, tgt = !play && st.drag && st.drag.kind === 'connect' && st.drag.target === n.id;
+      var editing = !play && st.editing === n.id;
+      var size = n.size || 'm', brk = n.breaks || [], revealOn = !play && st.reveal === n.id;
+      // 播放状态
+      var shown = !play || shownP(n.id), cur = play && curSet.indexOf(n.id) >= 0 && !st.overview;
+      var peeking = play && st.peek !== null && !st.overview, isPeek = peeking && n.id === st.peek;
+      var subBase = 0;
+      if (play && R(n.id) === st.step) { var gg = st.steps[st.step]; for (var q = 0; q < gg.length && gg[q] !== n.id; q++) { var nq = byId[gg[q]]; subBase += nq && nq.breaks ? nq.breaks.length : 0; } }
+      var revealedPresses = !play ? 1e9 : R(n.id) < st.step ? 1e9 : Math.max(0, st.sub - subBase);
+      var partState = function (i) {
+        var vis = cntLE(brk, i) <= revealedPresses;
+        return { op: vis ? 1 : (play && st.all ? 0.35 : 0), ty: vis ? 0 : 8, trans: play ? 'opacity 350ms ease 60ms, transform 400ms cubic-bezier(.2,.8,.2,1) 60ms' : 'none' };
+      };
+      var groupNo = function (i) { var g = 1; for (var j = 1; j <= i; j++) if (brk.indexOf(j) >= 0) g++; return g; };
+      var mkToggle = function (i) {
+        return function () {
+          var b = (self.find(n.id).breaks || []).slice(), at = b.indexOf(i);
+          if (at >= 0) b.splice(at, 1); else b.push(i);
+          self.updNode(n.id, { breaks: b.sort(function (x, y) { return x - y; }) });
+        };
+      };
+      var gut = function (i) {
+        var on = brk.indexOf(i) >= 0, gn = groupNo(i);
+        return {
+          gutter: revealOn, padL: revealOn ? 32 : 0, gnum: gn, dotOn: on, toggle: mkToggle(i),
+          dotLabel: i === 0 ? '节点出现后先停一下' : on ? '取消这里的停顿' : '在这里停顿',
+          dotBg: on ? (isCode ? '#0A84FF' : ACCENT) : 'transparent',
+          gbg: gn % 2 ? (isCode ? 'rgba(10,132,255,0.38)' : 'rgba(0,122,255,0.14)') : (isCode ? 'rgba(142,142,147,0.38)' : 'rgba(142,142,147,0.22)'),
+          gfg: isCode ? '#ffffff' : '#1d1d1f'
+        };
+      };
+      var segOf = function (sg) {
+        return { t: sg.t, fw: sg.b ? 600 : 400, ff: sg.c ? "ui-monospace, 'SF Mono', Menlo, monospace" : 'inherit', fs: sg.c ? '0.88em' : 'inherit', pad: sg.c ? '1px 6px' : '0', bg: sg.c ? 'rgba(20,20,19,0.06)' : 'transparent', col: sg.c ? '#a9583e' : (sg.b ? S.fg : 'inherit') };
+      };
+      var items = (n.items || []).map(function (t, i) {
+        var it = Object.assign({ text: t, num: i + 1, segs: md(t).map(segOf), view: !editing, edit: editing, aria: '第 ' + (i + 1) + ' 项', fref: self.fieldRef('item:' + n.id + ':' + i),
+          setText: function (e) { var arr = self.find(n.id).items.slice(); arr[i] = e.target.value; self.updNode(n.id, { items: arr }, true); },
+          keys: function (e) {
+            if (e.key === 'Escape') { e.preventDefault(); self.stopEdit(); return; }
+            var cur = self.find(n.id), arr = cur.items.slice(), b = (cur.breaks || []).slice();
+            if (e.key === 'Enter' && !(e.nativeEvent || e).isComposing) {
+              e.preventDefault();
+              arr.splice(i + 1, 0, '');
+              b = b.map(function (x) { return x > i ? x + 1 : x; }); if (b.length && b.length === arr.length - 2 && b.indexOf(0) < 0) b.push(i + 1);
+              self.updNode(n.id, { items: arr, breaks: b.sort(function (x, y) { return x - y; }) }, true);
+              self.pendingFocus = 'item:' + n.id + ':' + (i + 1);
+            } else if (e.key === 'Backspace' && !e.target.value && arr.length > 1) {
+              e.preventDefault();
+              arr.splice(i, 1);
+              b = b.filter(function (x) { return x !== i; }).map(function (x) { return x > i ? x - 1 : x; });
+              self.updNode(n.id, { items: arr, breaks: b }, true);
+              self.pendingFocus = 'item:' + n.id + ':' + Math.max(0, i - 1);
+            }
+          } }, gut(i), partState(i));
+        return it;
+      });
+      var codeLines = isCode ? (n.code || '').split('\n') : [];
+      var lines = codeLines.map(function (l, i) { return Object.assign({ no: i + 1, toks: hl(n.lang, l) }, gut(i), partState(i)); });
+      var keys = function (e) { if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); self.stopEdit(); } };
+      // 外观
+      var ol = '0 solid transparent', shadow = 'none';
+      if (sel) ol = (2 / s).toFixed(2) + 'px solid ' + ACCENT;
+      else if (tgt) ol = (2 / s).toFixed(2) + 'px dashed ' + ACCENT;
+      else if (isPeek) ol = '2px dashed #cc785c';
+      else if (play && st.all && !shown) ol = '2px dashed #6c6a64';
+      if (cur) shadow = peeking ? '0 0 0 3px #faf9f5, 0 0 0 5px rgba(204,120,92,0.35)' : '0 0 0 3px #faf9f5, 0 0 0 5px #cc785c, 0 12px 32px rgba(20,20,19,0.10)';
+      else if (isPeek) shadow = '0 12px 32px rgba(20,20,19,0.10)';
+      else if (sel && st.drag && st.drag.kind === 'move' && st.drag.moved) shadow = '0 18px 40px rgba(20,20,19,0.16)';
+      return {
+        ref: self.refFor(n.id),
+        x: n.x, y: n.y, w: n.w, minH: n.minH || 0, rot: n.rot || 0,
+        op: !shown ? (play && st.all ? 0.32 : 0) : 1, sc: shown || (play && st.all) ? 1 : 0.94,
+        trans: play ? TR_N(shown ? 520 + stag(n.id) : 0) : 'none',
+        cur: play ? (st.curHide ? 'none' : (shown || st.all) ? 'pointer' : 'default') : 'inherit',
+        pad: isCode ? '0' : isImage ? '14px' : isLoop ? '36px' : (n.type === 'sticky' ? '28px' : size === 'l' ? '40px' : size === 's' ? '28px' : '32px'),
+        gap: isCode ? 0 : isLoop ? 22 : 14,
+        radius: isCode ? 12 : isLoop ? 16 : S.r,
+        bg: dark ? '#181715' : S.bg, bd: dark ? '1px solid #181715' : S.bd, fg: dark ? '#faf9f5' : S.fg,
+        tagc: dark ? '#a09d96' : S.tag, bodyc: dark ? '#d9d6cf' : S.body,
+        ol: ol, olo: sel || tgt ? (5 / s).toFixed(1) : 6, shadow: shadow,
+        keys: keys,
+        tag: n.tag || '', showTag: !!n.tag && !isCode && !editing, editTag: editing && !isCode && !isImage && !isLoop,
+        setTag: function (e) { self.updNode(n.id, { tag: e.target.value }, true); }, tagRef: self.fieldRef('tag:' + n.id),
+        title: n.title || '', showTitle: !!n.title && !isCode && !isImage && !editing, editTitle: editing && (n.type === 'text' || n.type === 'sticky'),
+        titleRows: Math.max(1, (n.title || '').split('\n').length), titleRef: self.fieldRef('title:' + n.id),
+        setTitle: function (e) { self.updNode(n.id, { title: e.target.value }, true); },
+        tfs: n.type === 'sticky' ? 26 : TSIZE[size], tfw: n.type === 'sticky' ? 500 : 600, tls: size === 'l' ? -1 : -0.5,
+        body: n.body || '', showBody: !!n.body && n.type === 'text' && !editing, editBody: editing && n.type === 'text' && !(n.items && n.items.length),
+        bodyRows: Math.max(1, (n.body || '').split('\n').length), bodyRef: self.fieldRef('body:' + n.id),
+        setBody: function (e) { self.updNode(n.id, { body: e.target.value }, true); },
+        segs: md(n.body).map(segOf), bfs: BSIZE[size],
+        hasItems: items.length > 0, items: items,
+        hasChips: !!(n.chips && n.chips.length), chips: (n.chips || []).map(function (t) { return { t: t }; }),
+        isImage: isImage, caption: n.caption || '', sub: n.sub || '', viewCap: !editing, editCap: editing,
+        setCaption: function (e) { self.updNode(n.id, { caption: e.target.value }, true); }, setSub: function (e) { self.updNode(n.id, { sub: e.target.value }, true); },
+        isCode: isCode, cTitle: n.cTitle || '', cFile: n.file || '', langLabel: LANGS[n.lang] || '', lineNo: !!n.lineNo, lines: lines,
+        viewCodeHead: !editing, editCodeHead: editing, viewCode: !editing, editCode: editing,
+        code: n.code || '', codeRows: Math.max(1, codeLines.length),
+        setCTitle: function (e) { self.updNode(n.id, { cTitle: e.target.value }, true); }, setFile: function (e) { self.updNode(n.id, { file: e.target.value }, true); },
+        setCode: function (e) { var v = e.target.value, cnt = v.split('\n').length; self.updNode(n.id, { code: v, breaks: (self.find(n.id).breaks || []).filter(function (b) { return b < cnt; }) }, true); },
+        codeKeys: function (e) {
+          if (e.key === 'Escape') { e.preventDefault(); self.stopEdit(); return; }
+          if (e.key === 'Tab') { e.preventDefault(); var t = e.target, a = t.selectionStart, b = t.selectionEnd, v = t.value; var nv = v.slice(0, a) + '    ' + v.slice(b); self.updNode(n.id, { code: nv }, true); setTimeout(function () { t.setSelectionRange(a + 4, a + 4); }, 0); }
+        },
+        isLoop: isLoop
+      };
+    });
+
+    var frees = st.frees.map(function (f) {
+      var sel = !play && st.sel.indexOf(f.id) >= 0, editing = !play && st.editing === f.id;
+      var nn = nearest(f), vis = !play || (nn !== null && shownP(nn));
+      return { x: f.x, y: f.y, w: f.w, h: f.h, text: f.text || '', isFrame: f.type === 'frame', isShape: f.type === 'shape', isLabel: f.type === 'label',
+        sel: sel ? (2 / s).toFixed(2) + 'px solid ' + ACCENT : '0 solid transparent',
+        op: vis ? 1 : (play && st.all ? 0.4 : 0), trans: play ? 'opacity 450ms ease ' + (vis ? 400 + stag(nn) : 0) + 'ms' : 'none',
+        viewText: !editing, editing: editing, fref: self.fieldRef('title:' + f.id),
+        setText: function (e) { self.updFree(f.id, { text: e.target.value }); },
+        keys: function (e) { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); self.stopEdit(); } } };
+    });
+
+    // ---------- 连线 ----------
+    var ends = st.edges.filter(function (e) { return byId[e.a] && byId[e.b]; }).map(function (e) { var au = autoSides(byId[e.a], byId[e.b]); return { e: e, sa: e.from || au[0], sb: e.to || au[1], ta: 0.5, tb: 0.5 }; });
+    var groups = {};
+    ends.forEach(function (q, i) {
+      [['a', q.e.a, q.e.b, q.sa], ['b', q.e.b, q.e.a, q.sb]].forEach(function (r) {
+        var key = r[1] + ':' + r[3], O = byId[r[2]], vs = r[3] === 'l' || r[3] === 'r';
+        (groups[key] = groups[key] || []).push({ i: i, end: r[0], k: vs ? O.y + O.h / 2 : O.x + O.w / 2 });
+      });
+    });
+    Object.keys(groups).forEach(function (key) {
+      var g = groups[key].sort(function (m, o) { return m.k - o.k; });
+      g.forEach(function (m, j) { var t = g.length === 1 ? 0.5 : 0.25 + 0.5 * j / (g.length - 1); if (m.end === 'a') ends[m.i].ta = t; else ends[m.i].tb = t; });
+    });
+    var edges = [], labels = [], geo = [], edgeMid = {};
+    ends.forEach(function (q) {
+      var A = byId[q.e.a], B = byId[q.e.b];
+      var P = sideAt(A, q.sa, q.ta), Q = sideAt(B, q.sb, q.tb);
+      var tipx = Q.x + Q.nx * 8, tipy = Q.y + Q.ny * 8;
+      var pts = curve(P.x + P.nx * 10, P.y + P.ny * 10, P.nx, P.ny, tipx + Q.nx * 10, tipy + Q.ny * 10, Q.nx, Q.ny);
+      var xs = [pts[0], pts[2], pts[4], pts[6], tipx], ys = [pts[1], pts[3], pts[5], pts[7], tipy];
+      var minx = Math.min.apply(null, xs) - 20, miny = Math.min.apply(null, ys) - 20, maxx = Math.max.apply(null, xs) + 20, maxy = Math.max.apply(null, ys) + 20;
+      var p = pts.map(function (v, i) { return i % 2 ? v - miny : v - minx; });
+      var samp = [], len = 0, px = pts[0], py = pts[1];
+      for (var t = 0; t <= 40; t++) { var qx = bez(pts[0], pts[2], pts[4], pts[6], t / 40), qy = bez(pts[1], pts[3], pts[5], pts[7], t / 40); samp.push([qx, qy]); len += Math.hypot(qx - px, qy - py); px = qx; py = qy; }
+      len = Math.ceil(len) + 2;
+      geo.push({ id: q.e.id, pts: samp });
+      var hx = tipx - minx, hy = tipy - miny, bx = hx + Q.nx * 14, by = hy + Q.ny * 14, pxn = -Q.ny * 7, pyn = Q.nx * 7;
+      var real = !play || (shownP(q.e.a) && shownP(q.e.b)), showE = real || (play && st.all);
+      var selE = !play && st.selEdge === q.e.id;
+      var hot = !play && (st.sel.indexOf(q.e.a) >= 0 || st.sel.indexOf(q.e.b) >= 0);
+      var into = play && focusSet.indexOf(q.e.b) >= 0 && !st.overview;
+      var sg = stag(q.e.b);
+      var mx = bez(pts[0], pts[2], pts[4], pts[6], 0.5), my = bez(pts[1], pts[3], pts[5], pts[7], 0.5);
+      edgeMid[q.e.id] = { x: mx, y: my };
+      edges.push({
+        bx: f1(minx), by: f1(miny), bw: f1(maxx - minx), bh: f1(maxy - miny), vb: '0 0 ' + f1(maxx - minx) + ' ' + f1(maxy - miny),
+        d: 'M' + f1(p[0]) + ' ' + f1(p[1]) + ' C' + f1(p[2]) + ' ' + f1(p[3]) + ' ' + f1(p[4]) + ' ' + f1(p[5]) + ' ' + f1(p[6]) + ' ' + f1(p[7]),
+        head: 'M' + f1(bx + pxn) + ' ' + f1(by + pyn) + ' L' + f1(hx) + ' ' + f1(hy) + ' L' + f1(bx - pxn) + ' ' + f1(by - pyn) + ' Z',
+        color: selE || hot ? ACCENT : into ? '#cc785c' : real ? '#8e8b82' : '#d4cabb',
+        sw: selE ? 3 : 2.5, halo: f1(Math.max(10, 12 / s)), selected: selE,
+        len: play ? len : 'none', off: play && !showE ? len : 0, op: showE ? 1 : 0,
+        trans: play ? 'stroke-dashoffset 650ms cubic-bezier(.4,0,.2,1) ' + (real ? 180 + sg : 0) + 'ms, stroke 400ms ease' : 'none',
+        htrans: play ? 'opacity 200ms ease ' + (real ? 760 + sg : 0) + 'ms' : 'none'
+      });
+      var labelEditing = !play && st.labelEdit === q.e.id;
+      if (q.e.label || labelEditing) labels.push({
+        text: q.e.label || '', x: f1(mx), y: f1(my), view: !labelEditing, editing: labelEditing, bd: selE ? ACCENT : '#e6dfd8',
+        op: real ? 1 : (play && st.all ? 0.45 : 0), trans: play ? 'opacity 300ms ease ' + (real ? 600 + sg : 0) + 'ms' : 'none',
+        fref: self.fieldRef('label:' + q.e.id),
+        setText: function (e) { self.updEdge(q.e.id, { label: e.target.value }, true); },
+        keys: function (e) { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); self.setState({ labelEdit: null }); if (self.rootEl) self.rootEl.focus({ preventScroll: true }); } }
+      });
+    });
+    this.edgeGeo = geo;
+
+    // ---------- 编辑辅助 ----------
+    var tmp = null, d = st.drag;
+    if (!play && d && d.kind === 'connect' && d.moved) {
+      var nx = { t: 0, r: 1, b: 0, l: -1 }[d.side], ny = { t: -1, r: 0, b: 1, l: 0 }[d.side];
+      var tp = curve(d.x0, d.y0, nx, ny, d.x, d.y, 0, 0);
+      var txs = [tp[0], tp[2], tp[4], tp[6]], tys = [tp[1], tp[3], tp[5], tp[7]];
+      var mnx = Math.min.apply(null, txs) - 20, mny = Math.min.apply(null, tys) - 20;
+      var bw = Math.max.apply(null, txs) + 20 - mnx, bh = Math.max.apply(null, tys) + 20 - mny;
+      var tq = tp.map(function (v, i) { return i % 2 ? v - mny : v - mnx; });
+      tmp = { bx: f1(mnx), by: f1(mny), bw: f1(bw), bh: f1(bh), vb: '0 0 ' + f1(bw) + ' ' + f1(bh), sw: (2.5 / s).toFixed(2), dash: (8 / s).toFixed(1) + ' ' + (6 / s).toFixed(1), r: (5 / s).toFixed(1),
+        d: 'M' + f1(tq[0]) + ' ' + f1(tq[1]) + ' C' + f1(tq[2]) + ' ' + f1(tq[3]) + ' ' + f1(tq[4]) + ' ' + f1(tq[5]) + ' ' + f1(tq[6]) + ' ' + f1(tq[7]), ex: f1(tq[6]), ey: f1(tq[7]) };
+    }
+    var bScreen = Math.max(16, Math.min(28, 36 * s)), bdd = bScreen / s;
+    var badges = play ? [] : st.nodes.filter(function (n) { return rank[n.id] !== undefined; }).map(function (n) {
+      var on = st.sel.indexOf(n.id) >= 0;
+      return { x: f1(n.x - bdd * 0.45), y: f1(n.y - bdd * 0.45), d: f1(bdd), fs: (bScreen * 0.46 / s).toFixed(1), ring: (Math.max(1.5, bScreen / 14) / s).toFixed(1), n: rank[n.id] + 1, bgc: on ? ACCENT : '#48484a' };
+    });
+    var hIds = [];
+    if (!play && st.editing === null) {
+      if (st.hover !== null && !self.isFree(st.hover)) hIds.push(st.hover);
+      if (st.sel.length === 1 && !self.isFree(st.sel[0]) && hIds.indexOf(st.sel[0]) < 0) hIds.push(st.sel[0]);
+      if (d && d.kind === 'move' && d.moved) hIds = [];
+      if (d && d.kind === 'connect') hIds = [d.from];
+    }
+    var hd = 12 / s, handles = [];
+    hIds.forEach(function (id) {
+      var n = byId[id]; if (!n) return;
+      self.handlePts(n).forEach(function (h) { handles.push({ x: f1(h[1] - hd / 2), y: f1(h[2] - hd / 2), d: f1(hd), bw: (2 / s).toFixed(2), bg: d && d.kind === 'connect' && d.side === h[0] ? ACCENT : '#ffffff' }); });
+    });
+
+    // ---------- 工具条 ----------
+    var toolDefs = [['select', '选择', 'V'], ['text', '文本卡', 'T'], ['image', '图片', 'I'], ['code', '代码', 'C'], ['sticky', '便签', 'S'], ['label', '纯文字', ''], ['frame', '分组框', ''], ['shape', '形状', '']];
+    var tools = toolDefs.map(function (t, i) {
+      var on = st.tool === t[0];
+      return { sep: i === 1 || i === 5, label: t[1], title: t[1] + (t[2] ? '  ' + t[2] : ''), on: on, icon: ICONS[t[0]], dash: t[0] === 'frame' ? '3 2.5' : 'none',
+        bg: on ? 'rgba(0,122,255,0.12)' : 'transparent', fg: on ? ACCENT : '#1d1d1f', pick: function () { self.setState({ tool: t[0], menu: null }); if (t[0] !== 'select') self.say('在画布上点一下放置' + t[1]); } };
+    });
+
+    // ---------- 浮动工具条 ----------
+    var ctx = null, selNodes = st.sel.map(function (id) { return self.find(id); }).filter(Boolean);
+    var busy = (d && d.kind === 'move' && d.moved) || (d && d.kind === 'connect') || st.menu || st.editing !== null;
+    if (!play && !busy && st.selEdge && edgeMid[st.selEdge]) {
+      var E = st.edges.filter(function (e) { return e.id === st.selEdge; })[0], M = edgeMid[st.selEdge];
+      ctx = { x: f1(Math.max(240, Math.min(st.vw - 240, c.tx + M.x * s))), y: f1(Math.max(60, c.ty + M.y * s - 70)), isEdge: true, from: E.from || '', to: E.to || '',
+        setFrom: function (e) { self.updEdge(E.id, { from: e.target.value }); }, setTo: function (e) { self.updEdge(E.id, { to: e.target.value }); },
+        labelBtn: E.label ? '改标签' : '加标签',
+        editLabel: function () { self.commit(); self.pendingFocus = 'label:' + E.id; self.setState({ labelEdit: E.id }); },
+        flip: function () { self.updEdge(E.id, { a: E.b, b: E.a, from: E.to, to: E.from }); },
+        remove: self.removeSel, swatches: [], sizes: [], presets: [] };
+    } else if (!play && !busy && selNodes.length) {
+      var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      selNodes.forEach(function (n) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x + n.w); y1 = Math.max(y1, n.y + n.h); });
+      var cxs = c.tx + (x0 + x1) / 2 * s, cys = c.ty + y0 * s - 66;
+      if (cys < 60) cys = c.ty + y1 * s + 16;
+      var one = selNodes.length === 1 ? selNodes[0] : null, freeOne = one && self.isFree(one.id);
+      var styled = one && !freeOne && (one.type === 'text' || one.type === 'sticky' || one.type === 'image');
+      var cnt = one && !freeOne ? partsOf(one).length : 0, brk = one ? (one.breaks || []) : [];
+      var hasRev = one && !freeOne && cnt > 1;
+      var mode = !brk.length ? 'all' : (brk.length === cnt - 1 && brk.indexOf(0) < 0) ? 'each' : 'custom';
+      ctx = {
+        x: f1(Math.max(240, Math.min(st.vw - 240, cxs))), y: f1(cys), isEdge: false,
+        showStyles: !!styled,
+        swatches: STYLE_KEYS.map(function (k) { var S = STYLES[k], on = one && one.style === k; return { label: S.label, c: S.c, b: k === 'default' ? '#d9d1c4' : S.c, on: !!on, ring: on ? '0 0 0 2px #1d1d1f, 0 0 0 4px #ffffff' : 'none', pick: function () { self.updNode(one.id, { style: k }); } }; }),
+        showSize: !!(one && !freeOne && one.type === 'text'),
+        sizes: [['s', '小'], ['m', '中'], ['l', '大']].map(function (z) { var on = one && one.size === z[0]; return { label: z[1], on: !!on, bg: on ? '#3a3a3c' : 'transparent', pick: function () { self.updNode(one.id, { size: z[0] }); } }; }),
+        showCode: !!(one && one.type === 'code'), lang: one ? one.lang : '', lineNo: !!(one && one.lineNo), lineNoBg: one && one.lineNo ? '#3a3a3c' : 'transparent',
+        setLang: function (e) { self.updNode(one.id, { lang: e.target.value }); },
+        toggleLineNo: function () { self.updNode(one.id, { lineNo: !one.lineNo }); },
+        showReveal: !!hasRev, revealOn: !!(one && st.reveal === one.id), revealBg: one && st.reveal === one.id ? '#3a3a3c' : 'transparent',
+        toggleReveal: function () { self.setState({ reveal: st.reveal === one.id ? null : one.id }); },
+        presets: [['all', '一次全部'], ['each', '逐行'], ['custom', '自定义']].map(function (pr) {
+          var on = mode === pr[0];
+          return { label: pr[1], on: on, bg: on ? '#ffffff' : 'transparent', fg: on ? '#1d1d1f' : (pr[0] === 'custom' ? '#98989d' : '#ffffff'),
+            pick: function () { if (pr[0] === 'all') self.updNode(one.id, { breaks: [] }); else if (pr[0] === 'each') { var b = []; for (var i = 1; i < cnt; i++) b.push(i); self.updNode(one.id, { breaks: b }); } else self.say('点卡片左边的小圆点，自由设置在哪里停顿'); } };
+        }),
+        multi: selNodes.length > 1, count: selNodes.length, connect: self.connectSel, group: self.groupSel, remove: self.removeSel,
+        canPlay: !freeOne && selNodes.length >= 1
+      };
+    }
+
+    // ---------- 菜单 ----------
+    var menu = null, m = st.menu;
+    var nodeKinds = [['text', '文本卡', 'T'], ['image', '图片', 'I'], ['code', '代码', 'C'], ['sticky', '便签', 'S']];
+    if (!play && m) {
+      var mitems = [];
+      if (m.kind === 'picker' || m.kind === 'canvas') nodeKinds.forEach(function (t) { mitems.push({ label: t[1], key: t[2], icon: ICONS[t[0]], dash: 'none', pick: function () { self.create(t[0], m.wx, m.wy, m.kind === 'picker' ? m.from : undefined); } }); });
+      if (m.kind === 'canvas') {
+        [['label', '纯文字'], ['frame', '分组框'], ['shape', '形状']].forEach(function (t, i) { mitems.push({ sep: i === 0, label: t[1], key: '', icon: ICONS[t[0]], dash: t[0] === 'frame' ? '3 2.5' : 'none', pick: function () { self.create(t[0], m.wx, m.wy); } }); });
+        mitems.push({ sep: true, label: '粘贴', key: '⌘V', icon: 'M8 4h8v3H8zM6 6H5v14h14V6h-1', dash: 'none', disabled: true, pick: function () {} });
+        mitems.push({ label: '适合窗口', key: '⇧1', icon: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', dash: 'none', pick: function () { self.setState({ menu: null }); self.fit(); } });
+      }
+      if (m.kind === 'node') {
+        var ids = st.sel.filter(function (id) { return !self.isFree(id); });
+        if (st.sel.length === 1) mitems.push({ label: '编辑文字', key: '⏎', icon: 'M4 20h4L19 9l-4-4L4 16z', dash: 'none', pick: function () { self.startEdit(st.sel[0]); } });
+        if (ids.length) mitems.push({ label: '从这里开始播放', key: '⌥⌘⏎', icon: 'M7 5v14l11-7z', dash: 'none', pick: function () { self.playFromSel(); } });
+        if (ids.length > 1) {
+          mitems.push({ sep: true, label: '按选择顺序连线', key: 'L', icon: 'M4 18C10 18 9 6 15 6h4M16 3l3 3-3 3', dash: 'none', pick: function () { self.setState({ menu: null }); self.connectSel(); } });
+          mitems.push({ label: '合成一步', key: 'G', icon: 'M4 5h7v7H4zM13 12h7v7h-7z', dash: 'none', pick: function () { self.setState({ menu: null }); self.groupSel(); } });
+        } else if (ids.length === 1) {
+          mitems.push({ sep: true, label: '单独成为一步', key: '', icon: 'M5 12h14', dash: 'none', pick: function () {
+            self.commit();
+            var id = ids[0], steps = self.state.steps.map(function (g) { return g.filter(function (x) { return x !== id; }); }).filter(function (g) { return g.length; });
+            var at = self.stepOf(id); steps.splice(Math.min(at + 1, steps.length), 0, [id]); self.setState({ steps: steps, menu: null });
+          } });
+        }
+        mitems.push({ sep: true, label: '删除', key: '⌫', icon: 'M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12', dash: 'none', pick: function () { self.setState({ menu: null }); self.removeSel(); } });
+      }
+      menu = { title: m.kind === 'picker' ? '新建并连上' : m.kind === 'canvas' ? '新建' : '节点', items: mitems.map(function (it) { return Object.assign({ sep: false, disabled: false, fg: it.disabled ? '#aeaeb2' : '#1d1d1f' }, it); }),
+        x: f1(Math.min(m.x, st.vw - 220)), y: f1(Math.max(56, Math.min(m.y, st.vh - 40 - mitems.length * 36))) };
+    }
+
+    // ---------- 播放顺序面板 ----------
+    var pdg = st.pdrag;
+    var steps = st.steps.map(function (g, i) {
+      var selHere = g.some(function (id) { return st.sel.indexOf(id) >= 0; });
+      var joinHere = pdg && pdg.kind === 'node' && self.pd && self.pd.target && self.pd.target.type === 'join' && self.pd.target.si === i;
+      return {
+        i: i, n: i + 1, aria: '第 ' + (i + 1) + ' 步，选中并定位', nbg: selHere ? ACCENT : '#48484a',
+        bg: joinHere ? 'rgba(0,122,255,0.10)' : selHere ? 'rgba(0,122,255,0.08)' : 'transparent',
+        line: joinHere ? 'inset 0 0 0 1.5px ' + ACCENT : 'none',
+        op: pdg && pdg.kind === 'step' && pdg.si === i ? 0.4 : 1,
+        pick: function () { self.focusIds(g); },
+        rowDown: function (e) { var n0 = byId[g[0]]; self.pdBegin(e, { kind: 'step', si: i, name: '第 ' + (i + 1) + ' 步 · ' + g.map(function (id) { return byId[id] ? byId[id].name : '?'; }).join('、') }); },
+        chips: g.map(function (id, ci) {
+          var n = byId[id], on = st.sel.indexOf(id) >= 0;
+          return { ci: ci, name: n ? n.name : '?', bg: on ? '#ffffff' : 'rgba(0,0,0,0.05)', bd: on ? ACCENT : 'transparent',
+            op: pdg && pdg.kind === 'node' && pdg.id === id ? 0.35 : 1,
+            down: function (e) { e.stopPropagation(); self.pdBegin(e, { kind: 'node', id: id, si: i, ci: ci, name: n ? n.name : '?' }); } };
+        })
+      };
+    });
+
+    // ---------- 署名 ----------
+    var base = st.panel ? 276 : 24, top = st.sigPos[0] === 't', right = st.sigPos[1] === 'r';
+    var sg = { l: right ? 'auto' : base + 'px', r: right ? '24px' : 'auto', t: top ? '64px' : 'auto', b: top ? 'auto' : '28px',
+      op: st.sigOn ? (st.sigPop ? 0.85 : 0.45) : 0.25, bd: st.sigPop ? ACCENT : 'transparent', off: !st.sigOn };
+    var sp = { l: sg.l, r: sg.r, t: top ? '150px' : 'auto', b: top ? 'auto' : '118px' };
+    var psg = { l: right ? 'auto' : '24px', r: right ? '24px' : 'auto', t: top ? '24px' : 'auto', b: top ? 'auto' : '28px' };
+    var sigPosOpts = [['bl', '左下'], ['br', '右下'], ['tl', '左上'], ['tr', '右上']].map(function (o) {
+      var on = st.sigPos === o[0];
+      return { label: o[1], on: on, bg: on ? '#ffffff' : 'transparent', sh: on ? '0 1px 2px rgba(0,0,0,0.15)' : 'none', pick: function () { self.setState({ sigPos: o[0] }); } };
+    });
+
+    var dots = st.steps.map(function (_, k) { var cur = k === st.step; return { w: cur ? 18 : 6, bg: cur ? ACCENT : k < st.step ? '#8e8e93' : '#d1d1d6' }; });
+    var gs = 28 * s; while (gs < 14) gs *= 2;
+    var animOn = play || st.anim;
+    var camTr = play ? 'transform 1000ms cubic-bezier(.65,0,.35,1)' : 'transform 600ms cubic-bezier(.65,0,.35,1)';
+    var cursor = play ? (st.curHide ? 'none' : 'default') : st.drag ? (st.drag.kind === 'pan' ? 'grabbing' : st.drag.kind === 'connect' ? 'crosshair' : 'move') : st.tool !== 'select' ? 'crosshair' : this.onHandle ? 'crosshair' : st.hover !== null ? 'move' : this.onEdge ? 'pointer' : 'default';
+    var nTotal = st.steps.length;
+
+    return {
+      rootRef: this.rootRef, onKey: this.onKey, onKeyUp: this.onKeyUp, onDown: this.onDown, onMove: this.onMove, onUp: this.onUp, onLeave: this.onLeave, onDbl: this.onDbl, onCtx: this.onCtx,
+      isEdit: !play, isPlay: play, cursor: cursor,
+      docTitle: this.props.empty ? '未命名' : 'AI Agent 是怎么工作的',
+      isEmpty: !st.nodes.length && !st.frees.length, emptyX: st.panel ? 'calc(50% + 130px)' : '50%', noSteps: !st.steps.length,
+      playOp: st.steps.length ? 1 : 0.4, playTitle: st.steps.length ? '从第一步播放  ⌘⏎ · 从选中处播放  ⌥⌘⏎' : '还没有可以播放的节点',
+      world: 'translate(' + f1(c.tx) + 'px, ' + f1(c.ty) + 'px) scale(' + s.toFixed(4) + ')',
+      camTrans: animOn ? camTr : 'none',
+      bgTrans: animOn ? camTr.replace('transform', 'background-size') + ', ' + camTr.replace('transform', 'background-position') : 'none',
+      gs: gs.toFixed(2), gx: f1(c.tx), gy: f1(c.ty),
+      nodes: nodes, frees: frees, edges: edges, labels: labels, badges: badges, handles: handles, guides: play ? [] : st.guides,
+      hasTemp: !!tmp, tmp: tmp || { bx: 0, by: 0, bw: 0, bh: 0, vb: '0 0 0 0', d: '', ex: 0, ey: 0, r: 0, sw: 0, dash: '' },
+      zoom: Math.round(s * 100), zoomIn: this.zoomIn, zoomOut: this.zoomOut, fit: this.fit,
+      undo: this.undo, redo: this.redo, noUndo: !st.undo.length, noRedo: !st.redo.length, undoOp: st.undo.length ? 1 : 0.35, redoOp: st.redo.length ? 1 : 0.35,
+      panelOpen: st.panel, panelClosed: !st.panel, togglePanel: this.togglePanel, toolX: st.panel ? 272 : 12,
+      steps: steps, panelRef: this.panelRef, pIndOn: !!(pdg && pdg.ind), pInd: pdg && pdg.ind ? { x: f1(pdg.ind.x), y: f1(pdg.ind.y), w: f1(pdg.ind.w), h: f1(pdg.ind.h) } : { x: 0, y: 0, w: 0, h: 0 },
+      pGhostOn: !!pdg, pGhost: pdg ? { x: f1(pdg.gx), y: f1(pdg.gy), name: pdg.name } : { x: 0, y: 0, name: '' },
+      tools: tools,
+      hasCtx: !!ctx, ctx: ctx || { swatches: [], sizes: [], presets: [] },
+      hasMenu: !!menu, menu: menu || { items: [], title: '' },
+      hasToast: !!st.toast, toast: st.toast, toastB: play ? 96 : 28,
+      sg: sg, sp: sp, psg: psg, sigPop: st.sigPop, sigOn: st.sigOn, sigPosOpts: sigPosOpts,
+      sw: { track: st.sigOn ? '#34C759' : 'rgba(0,0,0,0.15)', knob: st.sigOn ? 16 : 2 },
+      toggleSigPop: this.toggleSigPop, sigToggle: this.sigToggle, sigAdd: this.sigAdd, sigEdit: this.sigEdit,
+      playStart: this.playStart, playFromSel: this.playFromSel, exitPlay: this.exitPlay,
+      next: this.next, prev: this.prev, toggleOverview: this.toggleOverview, holdHud: this.holdHud, releaseHud: this.releaseHud,
+      overview: st.overview, ovBg: st.overview ? 'rgba(0,0,0,0.07)' : 'transparent',
+      prevOp: st.step === 0 && st.sub === 0 && !st.overview ? 0.35 : 1,
+      stepNum: (st.step + 1 < 10 ? '0' : '') + (st.step + 1), total: (nTotal < 10 ? '0' : '') + nTotal, dots: dots,
+      hudOp: st.hud ? 1 : 0, hudPe: st.hud ? 'auto' : 'none'
+    };
+  }
+}
+</script>
+</body>
+</html>
