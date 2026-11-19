@@ -1,0 +1,146 @@
+//! Shared value types used across board, theme, syntax highlighting, and global settings.
+
+use serde::{Deserialize, Serialize};
+
+/// Board template identifier. Chosen at creation time and immutable afterward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateId {
+    /// The sole v1 template ("beige").
+    #[default]
+    Beige,
+}
+
+/// Dynamic card style identifier.
+///
+/// Cards store a style ID string rather than fixed colors; the active template resolves it
+/// against its own palette (falling back to the template's primary style if unknown).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StyleId(pub String);
+
+impl StyleId {
+    pub const DEFAULT_ID: &'static str = "default";
+    pub const SOFT_ID: &'static str = "soft";
+    pub const DARK_ID: &'static str = "dark";
+    pub const ACCENT_ID: &'static str = "accent";
+    pub const STICKY_ID: &'static str = "sticky";
+
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn default_slot() -> Self {
+        Self::new(Self::DEFAULT_ID)
+    }
+
+    pub fn soft() -> Self {
+        Self::new(Self::SOFT_ID)
+    }
+
+    pub fn dark() -> Self {
+        Self::new(Self::DARK_ID)
+    }
+
+    pub fn accent() -> Self {
+        Self::new(Self::ACCENT_ID)
+    }
+
+    pub fn sticky() -> Self {
+        Self::new(Self::STICKY_ID)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for StyleId {
+    fn default() -> Self {
+        Self::default_slot()
+    }
+}
+
+impl From<&str> for StyleId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+/// Typography size preset for text cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    S,
+    #[default]
+    M,
+    L,
+}
+
+/// Supported languages for code blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeLang {
+    #[default]
+    Python,
+    TypeScript,
+    JavaScript,
+    Rust,
+    Shell,
+    Json,
+}
+
+impl CodeLang {
+    /// Human-readable language label shown in the UI.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Python => "Python",
+            Self::TypeScript => "TypeScript",
+            Self::JavaScript => "JavaScript",
+            Self::Rust => "Rust",
+            Self::Shell => "Shell",
+            Self::Json => "JSON",
+        }
+    }
+}
+
+/// Edge attachment side on a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Automatically choose the side from the relative positions of both endpoints.
+    #[default]
+    Auto,
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// Screen corner for the signature overlay (shared by per-board overrides and global settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    #[default]
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight,
+}
+
+/// Free-element geometric shape kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    #[default]
+    Ellipse,
+}
+
+/// Normalized image crop rectangle (all components in `0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CropRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}

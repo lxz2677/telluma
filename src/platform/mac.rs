@@ -1,0 +1,682 @@
+//! macOS native CoreText + CoreGraphics unified card & text surface baker.
+//!
+//! Renders world-space (`s = 1.0`) cards and labels once at Retina density (`2.0x` / `4.0x`)
+//! into straight-alpha BGRA [`RenderImage`] textures so GPUI scales every card as a single
+//! hardware-filtered Metal quad at 120 FPS with zero dual-renderer switching, zero glyph-atlas
+//! thrashing, and zero subpixel flexbox jitter.
+
+use std::sync::Arc;
+
+use core_foundation::attributed_string::CFMutableAttributedString;
+use core_foundation::base::{CFRange, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
+use core_graphics::base::kCGImageAlphaPremultipliedLast;
+use core_graphics::color::CGColor;
+use core_graphics::color_space::CGColorSpace;
+use core_graphics::context::{CGContext, CGTextDrawingMode};
+use core_graphics::geometry::{CGAffineTransform, CGPoint, CGRect, CGSize};
+use core_graphics::path::CGPath;
+use core_text::font::{
+    self as ct_font, CTFont, kCTFontEmphasizedSystemFontType, kCTFontSystemFontType,
+    kCTFontUserFixedPitchFontType,
+};
+use core_text::font_descriptor::{kCTFontTraitsAttribute, kCTFontWeightTrait};
+use core_text::framesetter::CTFramesetter;
+use core_text::line::CTLine;
+use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorAttributeName};
+use gpui::RenderImage;
+use image::{Frame, RgbaImage};
+
+use super::{BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle};
+
+/// Maximum pixel dimension allowed for a single baked GPU texture (safely within Metal limits).
+const MAX_TEXTURE_DIM: usize = 4096;
+/// Quarter-circle cubic-Bezier constant `4 * (sqrt(2) - 1) / 3` for smooth rounded rectangles.
+const KAPPA: f64 = 0.552_284_749_8;
+
+struct LaidOutText {
+    base_font: CTFont,
+    lines: Vec<CTLine>,
+    bg_ranges: Vec<(isize, isize, [f32; 4])>,
+    world_w: f32,
+    world_h: f32,
+    line_height: f32,
+}
+
+/// Measure exact world-space `(width, height)` of a styled text block using CoreText.
+pub fn measure_text_block(spec: &TextRasterSpec<'_>) -> (f32, f32) {
+    let font_size = spec.font_size.max(1.0);
+    let line_height = spec.line_height.max(font_size);
+
+    if spec.text.is_empty() || spec.text.chars().all(|c| c == ' ' || c == '\t') {
+        let w = spec.max_width.unwrap_or(font_size * 0.5).max(1.0);
+        return (w, line_height.ceil().max(1.0));
+    }
+
+    match layout_text(
+        spec.text,
+        spec.mono,
+        font_size,
+        spec.font_weight,
+        line_height,
+        spec.color,
+        spec.max_width,
+        spec.spans,
+    ) {
+        Some(laid) => (laid.world_w, laid.world_h),
+        None => (spec.max_width.unwrap_or(1.0), line_height.ceil().max(1.0)),
+    }
+}
+
+/// Bake a standalone world-space (`s = 1.0`) styled text block into a GPU-ready [`RenderImage`].
+pub fn rasterize_text_block(spec: &TextRasterSpec<'_>) -> Option<RasterizedText> {
+    let font_size = spec.font_size.max(1.0);
+    let line_height = spec.line_height.max(font_size);
+    let scale = spec.scale.clamp(1.0, 4.0);
+
+    if spec.text.is_empty() || spec.text.chars().all(|c| c == ' ' || c == '\t') {
+        let w = spec.max_width.unwrap_or(font_size * 0.5).max(2.0);
+        let h = line_height.ceil().max(1.0);
+        return Some(RasterizedText {
+            world_w: w,
+            world_h: h,
+            image: empty_render_image(2, 2),
+        });
+    }
+
+    let laid = layout_text(
+        spec.text,
+        spec.mono,
+        font_size,
+        spec.font_weight,
+        line_height,
+        spec.color,
+        spec.max_width,
+        spec.spans,
+    )?;
+
+    let (px_w, px_h, bytes) = render_bitmap(laid.world_w, laid.world_h, scale, |ctx| {
+        draw_laid_out_text(ctx, &laid, 0.0, 0.0, laid.world_h, None, None);
+    });
+
+    let img = RgbaImage::from_raw(px_w as u32, px_h as u32, bytes)?;
+    Some(RasterizedText {
+        world_w: laid.world_w,
+        world_h: laid.world_h,
+        image: Arc::new(RenderImage::new(vec![Frame::new(img)])),
+    })
+}
+
+/// Bake a list of [`DrawOp`]s into a single GPU-ready straight-alpha BGRA [`BakedSurface`].
+pub fn rasterize_surface(
+    world_w: f32,
+    world_h: f32,
+    rotation_deg: f32,
+    scale: f32,
+    ops: &[DrawOp],
+) -> Option<BakedSurface> {
+    let world_w = world_w.max(1.0);
+    let world_h = world_h.max(1.0);
+    let scale = scale.clamp(1.0, 4.0);
+
+    let (pad_x, pad_y) = if rotation_deg.abs() > 0.01 {
+        let rad = rotation_deg.to_radians();
+        let cos = rad.cos().abs();
+        let sin = rad.sin().abs();
+        let rot_w = world_w * cos + world_h * sin;
+        let rot_h = world_w * sin + world_h * cos;
+        (
+            ((rot_w - world_w) * 0.5).ceil() + 2.0,
+            ((rot_h - world_h) * 0.5).ceil() + 2.0,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+
+    let tex_w = world_w + pad_x * 2.0;
+    let tex_h = world_h + pad_y * 2.0;
+
+    let (px_w, px_h, bytes) = render_bitmap(tex_w, tex_h, scale, |ctx| {
+        ctx.save();
+        if rotation_deg.abs() > 0.01 {
+            // CoreGraphics is y-up, so clockwise screen rotation `rotation_deg` is `-rad` in CG.
+            ctx.translate((tex_w * 0.5) as f64, (tex_h * 0.5) as f64);
+            ctx.rotate(-(rotation_deg as f64).to_radians());
+            ctx.translate(-(world_w * 0.5) as f64, -(world_h * 0.5) as f64);
+        }
+
+        for op in ops {
+            match op {
+                DrawOp::RoundedRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radius,
+                    fill,
+                    stroke,
+                } => {
+                    let cg_y = world_h - y - h;
+                    if let Some(rgba) = fill {
+                        ctx.set_rgb_fill_color(
+                            rgba[0] as f64,
+                            rgba[1] as f64,
+                            rgba[2] as f64,
+                            rgba[3] as f64,
+                        );
+                        trace_rounded_rect(
+                            ctx,
+                            *x as f64,
+                            cg_y as f64,
+                            *w as f64,
+                            *h as f64,
+                            *radius as f64,
+                        );
+                        ctx.fill_path();
+                    }
+                    if let Some((rgba, line_w)) = stroke {
+                        let inset = (*line_w * 0.5) as f64;
+                        let sw = (*w as f64 - inset * 2.0).max(0.5);
+                        let sh = (*h as f64 - inset * 2.0).max(0.5);
+                        let sr = (*radius as f64 - inset).max(0.0);
+                        ctx.set_rgb_stroke_color(
+                            rgba[0] as f64,
+                            rgba[1] as f64,
+                            rgba[2] as f64,
+                            rgba[3] as f64,
+                        );
+                        ctx.set_line_width(*line_w as f64);
+                        trace_rounded_rect(ctx, *x as f64 + inset, cg_y as f64 + inset, sw, sh, sr);
+                        ctx.stroke_path();
+                    }
+                }
+                DrawOp::HLine {
+                    x1,
+                    x2,
+                    y,
+                    color,
+                    width,
+                } => {
+                    let cg_y = (world_h - y) as f64;
+                    ctx.set_rgb_stroke_color(
+                        color[0] as f64,
+                        color[1] as f64,
+                        color[2] as f64,
+                        color[3] as f64,
+                    );
+                    ctx.set_line_width(*width as f64);
+                    ctx.begin_path();
+                    ctx.move_to_point(*x1 as f64, cg_y);
+                    ctx.add_line_to_point(*x2 as f64, cg_y);
+                    ctx.stroke_path();
+                }
+                DrawOp::Text {
+                    x,
+                    y,
+                    max_width,
+                    clip_width,
+                    align_right_to,
+                    text,
+                    mono,
+                    font_size,
+                    font_weight,
+                    line_height,
+                    color,
+                    spans,
+                } => {
+                    if text.is_empty() || text.chars().all(|c| c == ' ' || c == '\t') {
+                        continue;
+                    }
+                    if let Some(laid) = layout_text(
+                        text,
+                        *mono,
+                        (*font_size).max(1.0),
+                        *font_weight,
+                        (*line_height).max(*font_size),
+                        *color,
+                        *max_width,
+                        spans,
+                    ) {
+                        draw_laid_out_text(
+                            ctx,
+                            &laid,
+                            *x,
+                            *y,
+                            world_h,
+                            *clip_width,
+                            *align_right_to,
+                        );
+                    }
+                }
+            }
+        }
+        ctx.restore();
+    });
+
+    let img = RgbaImage::from_raw(px_w as u32, px_h as u32, bytes)?;
+    Some(BakedSurface {
+        pad_x,
+        pad_y,
+        tex_w,
+        tex_h,
+        image: Arc::new(RenderImage::new(vec![Frame::new(img)])),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_text(
+    text: &str,
+    mono: bool,
+    font_size: f32,
+    font_weight: f32,
+    line_height: f32,
+    color: [f32; 4],
+    max_width: Option<f32>,
+    spans: &[TextSpanStyle],
+) -> Option<LaidOutText> {
+    let base_font = build_ct_font(mono, font_size as f64, font_weight);
+    let bold_font = if spans.iter().any(|s| s.bold) {
+        Some(build_ct_font(
+            mono,
+            font_size as f64,
+            font_weight.max(600.0),
+        ))
+    } else {
+        None
+    };
+
+    let mut attr_str = CFMutableAttributedString::new();
+    let cf_text = CFString::new(text);
+    attr_str.replace_str(&cf_text, CFRange::init(0, 0));
+    let total_utf16 = attr_str.char_len();
+    if total_utf16 <= 0 {
+        return None;
+    }
+
+    let full_range = CFRange::init(0, total_utf16);
+    let base_color = cg_color(color);
+    unsafe {
+        attr_str.set_attribute(full_range, kCTFontAttributeName, &base_font);
+        attr_str.set_attribute(full_range, kCTForegroundColorAttributeName, &base_color);
+    }
+
+    let mut bg_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
+    for span in spans {
+        let start_b = span.byte_range.start.min(text.len());
+        let end_b = span.byte_range.end.min(text.len());
+        if start_b >= end_b || !text.is_char_boundary(start_b) || !text.is_char_boundary(end_b) {
+            continue;
+        }
+        let u16_start = utf8_to_utf16_offset(text, start_b);
+        let u16_end = utf8_to_utf16_offset(text, end_b);
+        let u16_len = (u16_end - u16_start).max(0);
+        if u16_len == 0 {
+            continue;
+        }
+        let range = CFRange::init(u16_start, u16_len);
+
+        if span.bold
+            && let Some(bf) = &bold_font
+        {
+            unsafe {
+                attr_str.set_attribute(range, kCTFontAttributeName, bf);
+            }
+        }
+        if let Some(c) = span.color {
+            let cg = cg_color(c);
+            unsafe {
+                attr_str.set_attribute(range, kCTForegroundColorAttributeName, &cg);
+            }
+        }
+        if let Some(bg) = span.background {
+            bg_ranges.push((u16_start, u16_end, bg));
+        }
+    }
+
+    let lines: Vec<CTLine> = match max_width {
+        Some(max_w) => {
+            let framesetter =
+                CTFramesetter::new_with_attributed_string(attr_str.as_concrete_TypeRef() as _);
+            let frame_rect = CGRect::new(
+                &CGPoint::new(0.0, 0.0),
+                &CGSize::new(max_w.max(8.0) as f64, 100_000.0),
+            );
+            let path = CGPath::from_rect(frame_rect, None);
+            let frame = framesetter.create_frame(CFRange::init(0, 0), &path);
+            frame.get_lines()
+        }
+        None => vec![CTLine::new_with_attributed_string(
+            attr_str.as_concrete_TypeRef() as _,
+        )],
+    };
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    let max_line_w = lines
+        .iter()
+        .map(|l| l.get_typographic_bounds().width as f32)
+        .fold(0.0_f32, f32::max);
+
+    let world_w = match max_width {
+        Some(max_w) if lines.len() > 1 => max_w.max(max_line_w).ceil().max(1.0),
+        Some(max_w) => max_line_w.min(max_w).ceil().max(1.0) + 1.0,
+        None => (max_line_w + 2.0).ceil().max(1.0),
+    };
+    let world_h = (lines.len() as f32 * line_height).ceil().max(line_height);
+
+    Some(LaidOutText {
+        base_font,
+        lines,
+        bg_ranges,
+        world_w,
+        world_h,
+        line_height,
+    })
+}
+
+fn draw_laid_out_text(
+    ctx: &CGContext,
+    laid: &LaidOutText,
+    x: f32,
+    y_top: f32,
+    surface_h: f32,
+    clip_width: Option<f32>,
+    align_right_to: Option<f32>,
+) {
+    let clipped = clip_width.is_some();
+    if let Some(cw) = clip_width {
+        ctx.save();
+        let cg_bottom = (surface_h - y_top - laid.world_h - 4.0) as f64;
+        ctx.clip_to_rect(CGRect::new(
+            &CGPoint::new(x as f64, cg_bottom),
+            &CGSize::new(cw.max(1.0) as f64, (laid.world_h + 8.0) as f64),
+        ));
+    }
+
+    let ascent = laid.base_font.ascent() as f32;
+    let descent = laid.base_font.descent() as f32;
+    let half_leading = (laid.line_height - (ascent + descent)) * 0.5;
+
+    for (idx, line) in laid.lines.iter().enumerate() {
+        let baseline_from_top = y_top + idx as f32 * laid.line_height + half_leading + ascent;
+        let baseline_y = (surface_h - baseline_from_top) as f64;
+
+        let line_x = match align_right_to {
+            Some(right_x) => {
+                let lw = line.get_typographic_bounds().width as f32;
+                (right_x - lw) as f64
+            }
+            None => x as f64,
+        };
+
+        if !laid.bg_ranges.is_empty() {
+            let line_range = line.get_string_range();
+            let line_start = line_range.location;
+            let line_end = line_range.location + line_range.length;
+            for &(bg_start, bg_end, bg_rgba) in &laid.bg_ranges {
+                let s = bg_start.max(line_start);
+                let e = bg_end.min(line_end);
+                if s < e {
+                    let x0 = line_x + line.get_string_offset_for_string_index(s);
+                    let x1 = line_x + line.get_string_offset_for_string_index(e);
+                    if x1 > x0 {
+                        ctx.set_rgb_fill_color(
+                            bg_rgba[0] as f64,
+                            bg_rgba[1] as f64,
+                            bg_rgba[2] as f64,
+                            bg_rgba[3] as f64,
+                        );
+                        trace_rounded_rect(
+                            ctx,
+                            x0 - 2.0,
+                            baseline_y - descent as f64 - 1.0,
+                            (x1 - x0) + 4.0,
+                            (ascent + descent + 2.0) as f64,
+                            3.0,
+                        );
+                        ctx.fill_path();
+                    }
+                }
+            }
+        }
+
+        ctx.set_text_position(line_x, baseline_y);
+        line.draw(ctx);
+    }
+
+    if clipped {
+        ctx.restore();
+    }
+}
+
+fn render_bitmap(
+    world_w: f32,
+    world_h: f32,
+    scale: f32,
+    draw_fn: impl FnOnce(&CGContext),
+) -> (usize, usize, Vec<u8>) {
+    // Clamp texture size proportionally if huge so aspect ratio stays exact.
+    let raw_w = (world_w * scale).ceil().max(1.0);
+    let raw_h = (world_h * scale).ceil().max(1.0);
+    let clamp_ratio = (MAX_TEXTURE_DIM as f32 / raw_w.max(raw_h)).min(1.0);
+    let px_w = ((raw_w * clamp_ratio).round() as usize).clamp(1, MAX_TEXTURE_DIM);
+    let px_h = ((raw_h * clamp_ratio).round() as usize).clamp(1, MAX_TEXTURE_DIM);
+    let eff_scale_x = px_w as f64 / world_w as f64;
+    let eff_scale_y = px_h as f64 / world_h as f64;
+
+    let mut bytes = vec![0u8; px_w * px_h * 4];
+    {
+        let color_space = CGColorSpace::create_device_rgb();
+        let ctx = CGContext::create_bitmap_context(
+            Some(bytes.as_mut_ptr() as *mut _),
+            px_w,
+            px_h,
+            8,
+            px_w * 4,
+            &color_space,
+            kCGImageAlphaPremultipliedLast,
+        );
+
+        ctx.scale(eff_scale_x, eff_scale_y);
+        ctx.set_text_drawing_mode(CGTextDrawingMode::CGTextFill);
+        ctx.set_allows_antialiasing(true);
+        ctx.set_should_antialias(true);
+        ctx.set_allows_font_subpixel_positioning(true);
+        ctx.set_should_subpixel_position_fonts(true);
+        ctx.set_allows_font_subpixel_quantization(false);
+        ctx.set_should_subpixel_quantize_fonts(false);
+        // Disable LCD subpixel font smoothing on transparent/alpha-composited surfaces.
+        ctx.set_allows_font_smoothing(false);
+        ctx.set_should_smooth_fonts(false);
+        ctx.set_text_matrix(&CGAffineTransform::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
+
+        draw_fn(&ctx);
+    }
+
+    premultiplied_rgba_to_straight_bgra(&mut bytes);
+    (px_w, px_h, bytes)
+}
+
+/// Trace a rounded rectangle path in CoreGraphics coordinates (`(x, y)` is bottom-left).
+fn trace_rounded_rect(ctx: &CGContext, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.max(0.0).min(w * 0.5).min(h * 0.5);
+    let k = r * KAPPA;
+    let x2 = x + w;
+    let y2 = y + h;
+
+    ctx.begin_path();
+    ctx.move_to_point(x + r, y);
+    ctx.add_line_to_point(x2 - r, y);
+    if r > 0.0 {
+        ctx.add_curve_to_point(x2 - r + k, y, x2, y + r - k, x2, y + r);
+    }
+    ctx.add_line_to_point(x2, y2 - r);
+    if r > 0.0 {
+        ctx.add_curve_to_point(x2, y2 - r + k, x2 - r + k, y2, x2 - r, y2);
+    }
+    ctx.add_line_to_point(x + r, y2);
+    if r > 0.0 {
+        ctx.add_curve_to_point(x + r - k, y2, x, y2 - r + k, x, y2 - r);
+    }
+    ctx.add_line_to_point(x, y + r);
+    if r > 0.0 {
+        ctx.add_curve_to_point(x, y + r - k, x + r - k, y, x + r, y);
+    }
+    ctx.close_path();
+}
+
+fn build_ct_font(mono: bool, font_size: f64, weight: f32) -> CTFont {
+    if mono {
+        if let Ok(menlo) = ct_font::new_from_name("Menlo", font_size) {
+            return menlo;
+        }
+        return ct_font::new_ui_font_for_language(kCTFontUserFixedPitchFontType, font_size, None);
+    }
+
+    let base = ct_font::new_ui_font_for_language(kCTFontSystemFontType, font_size, None);
+    if weight < 450.0 {
+        return base;
+    }
+
+    let ct_weight: f64 = if weight >= 680.0 {
+        0.40
+    } else if weight >= 560.0 {
+        0.30
+    } else {
+        0.23
+    };
+
+    let traits_key = unsafe { CFString::wrap_under_get_rule(kCTFontWeightTrait) };
+    let traits_dict = CFDictionary::from_CFType_pairs(&[(traits_key, CFNumber::from(ct_weight))]);
+    let attrs_key = unsafe { CFString::wrap_under_get_rule(kCTFontTraitsAttribute) };
+    let attrs_dict = CFDictionary::from_CFType_pairs(&[(attrs_key, traits_dict.as_CFType())]);
+
+    if let Ok(weighted_desc) = base
+        .copy_descriptor()
+        .create_copy_with_attributes(attrs_dict.to_untyped())
+    {
+        return ct_font::new_from_descriptor(&weighted_desc, font_size);
+    }
+
+    ct_font::new_ui_font_for_language(kCTFontEmphasizedSystemFontType, font_size, None)
+}
+
+fn cg_color(rgba: [f32; 4]) -> CGColor {
+    CGColor::rgb(
+        rgba[0] as f64,
+        rgba[1] as f64,
+        rgba[2] as f64,
+        rgba[3] as f64,
+    )
+}
+
+fn utf8_to_utf16_offset(s: &str, byte_idx: usize) -> isize {
+    s[..byte_idx].encode_utf16().count() as isize
+}
+
+fn premultiplied_rgba_to_straight_bgra(bytes: &mut [u8]) {
+    for px in bytes.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else if a == 255 {
+            px.swap(0, 2);
+        } else {
+            let inv_a = 255.0 / a as f32;
+            let r = (px[0] as f32 * inv_a).round().min(255.0) as u8;
+            let g = (px[1] as f32 * inv_a).round().min(255.0) as u8;
+            let b = (px[2] as f32 * inv_a).round().min(255.0) as u8;
+            px[0] = b;
+            px[1] = g;
+            px[2] = r;
+        }
+    }
+}
+
+fn empty_render_image(w: u32, h: u32) -> Arc<RenderImage> {
+    let bytes = vec![0u8; (w * h * 4) as usize];
+    let img = RgbaImage::from_raw(w, h, bytes).expect("empty image dimensions match");
+    Arc::new(RenderImage::new(vec![Frame::new(img)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::TextSpanStyle;
+
+    #[test]
+    fn rasterizes_chinese_wrapped_text_and_matches_measure() {
+        let text = "AI Agent 是怎么工作的？\n从一个问题开始，拆成三块。";
+        let spans = [TextSpanStyle {
+            byte_range: 0..8,
+            color: Some([0.8, 0.4, 0.2, 1.0]),
+            background: Some([0.9, 0.9, 0.85, 1.0]),
+            bold: true,
+        }];
+        let spec = TextRasterSpec {
+            text,
+            mono: false,
+            font_size: 24.0,
+            font_weight: 600.0,
+            line_height: 30.0,
+            color: [0.1, 0.1, 0.1, 1.0],
+            max_width: Some(260.0),
+            spans: &spans,
+            scale: 2.0,
+        };
+        let (mw, mh) = measure_text_block(&spec);
+        let out = rasterize_text_block(&spec).expect("should rasterize Chinese wrapped text");
+
+        assert_eq!((mw, mh), (out.world_w, out.world_h));
+        assert!(out.world_h >= 60.0);
+        let raw = out.image.as_bytes(0).expect("frame 0 bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 200));
+    }
+
+    #[test]
+    fn rasterizes_upright_and_rotated_card_surfaces() {
+        let ops = vec![
+            DrawOp::RoundedRect {
+                x: 0.0,
+                y: 0.0,
+                w: 340.0,
+                h: 210.0,
+                radius: 14.0,
+                fill: Some([0.97, 0.95, 0.87, 1.0]),
+                stroke: Some(([0.88, 0.84, 0.72, 1.0], 1.0)),
+            },
+            DrawOp::Text {
+                x: 24.0,
+                y: 24.0,
+                max_width: Some(292.0),
+                clip_width: None,
+                align_right_to: None,
+                text: "聊天机器人只会回答，Agent 为什么能把事做完？".into(),
+                mono: false,
+                font_size: 20.0,
+                font_weight: 500.0,
+                line_height: 28.0,
+                color: [0.15, 0.15, 0.14, 1.0],
+                spans: Vec::new(),
+            },
+        ];
+
+        let upright = rasterize_surface(340.0, 210.0, 0.0, 2.0, &ops).expect("upright card");
+        assert_eq!(upright.pad_x, 0.0);
+        assert_eq!(upright.pad_y, 0.0);
+        assert_eq!(upright.tex_w, 340.0);
+        assert_eq!(upright.tex_h, 210.0);
+
+        let rotated = rasterize_surface(340.0, 210.0, -2.5, 2.0, &ops).expect("rotated sticky");
+        assert!(rotated.pad_x > 2.0 && rotated.pad_y > 2.0);
+        assert!(rotated.tex_w > 340.0 && rotated.tex_h > 210.0);
+        let raw = rotated.image.as_bytes(0).expect("rotated bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 240));
+    }
+}

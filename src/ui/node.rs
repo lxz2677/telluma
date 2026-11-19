@@ -1,0 +1,701 @@
+//! Pure GPU canvas rendering for board cards and free elements (shared by edit and play modes).
+//!
+//! Every card and label renders from a single unified world-space Retina texture source
+//! ([`CardTextureCache`]) directly inside GPUI `canvas` paint layers — eliminating dual-renderer
+//! popping, CoreText atlas thrashing, and Taffy flexbox subpixel jitter across all zoom levels.
+
+use gpui::{
+    AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Edges, FontWeight, Hsla, PaintQuad,
+    PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas, div, point, prelude::*, px, size,
+};
+
+use crate::engine::{Camera, NodePlayVisual};
+use crate::model::{FreeContent, FreeElement, ShapeKind};
+use crate::platform::{BakedSurface, RasterizedText};
+use crate::theme::Template;
+
+use super::card_cache::{BakedCard, BakedItem, CardTextureCache, RasterTier};
+
+/// Quarter-circle cubic-Bezier constant `4 * (sqrt(2) - 1) / 3`.
+const KAPPA: f32 = 0.552_284_8;
+
+/// Owned per-frame paint payload for one visible board card.
+pub struct PaintableCard {
+    pub world_x: f32,
+    pub world_y: f32,
+    pub opacity: f32,
+    pub play_visual: Option<NodePlayVisual>,
+    /// Smoothly animated focus-ring highlight intensity (`0.0` none, `0.35` dimmed, `1.0` current).
+    pub highlight_strength: f32,
+    pub baked: BakedCard,
+    /// Present only when this card is partially revealed or animating items line-by-line.
+    pub item_layers: Option<(BakedSurface, Vec<(BakedItem, f32, f32)>)>,
+}
+
+/// Render all visible cards using zero-layout `inset_0` GPU `canvas` layers.
+///
+/// Consecutive cards sharing the same opacity (including all revealed cards at `1.0` and all
+/// preview-all ghost cards at `0.32 * ghost`) batch into a single `canvas` layer for 120 FPS.
+pub fn render_cards_layer(
+    cards: Vec<PaintableCard>,
+    cam: Camera,
+    template: &Template,
+) -> AnyElement {
+    let canvas_bg = template.canvas_bg;
+    let highlight = template.highlight;
+    let card_shadow = template.card_shadow;
+
+    let mut container = div().absolute().inset_0();
+    let mut batch: Vec<PaintableCard> = Vec::with_capacity(cards.len());
+    let mut batch_opacity: Option<f32> = None;
+
+    let flush_batch =
+        |cards_buf: &mut Vec<PaintableCard>, op_slot: &mut Option<f32>, parent: gpui::Div| {
+            let Some(op) = op_slot.take() else {
+                return parent;
+            };
+            if cards_buf.is_empty() {
+                return parent;
+            }
+            let batch_cards = std::mem::take(cards_buf);
+            let mut layer = canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _cx| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    for card in &batch_cards {
+                        paint_card_chrome_and_base(
+                            ox,
+                            oy,
+                            cam,
+                            card,
+                            canvas_bg,
+                            highlight,
+                            card_shadow,
+                            window,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
+            if op < 0.999 {
+                layer = layer.opacity(op);
+            }
+            parent.child(layer)
+        };
+
+    for card in cards {
+        let card_op = card.opacity.clamp(0.0, 1.0);
+        if card.item_layers.is_none() {
+            if let Some(cur_op) = batch_opacity
+                && (cur_op - card_op).abs() < 0.002
+            {
+                batch.push(card);
+                continue;
+            }
+            container = flush_batch(&mut batch, &mut batch_opacity, container);
+            batch_opacity = Some(card_op);
+            batch.push(card);
+            continue;
+        }
+
+        // Preserve strict z-order by flushing preceding batched cards before a split-item card.
+        container = flush_batch(&mut batch, &mut batch_opacity, container);
+
+        let item_layers = card.item_layers.clone();
+        let world_x = card.world_x;
+        let world_y = card.world_y;
+
+        container = container.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _cx| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    paint_card_chrome_and_base(
+                        ox,
+                        oy,
+                        cam,
+                        &card,
+                        canvas_bg,
+                        highlight,
+                        card_shadow,
+                        window,
+                    );
+                },
+            )
+            .absolute()
+            .inset_0()
+            .opacity(card_op),
+        );
+
+        // Paint per-item reveal layers on top of the card base with individual GPUI opacities.
+        if let Some((_, items)) = item_layers {
+            for (item, item_op, item_offset_y) in items {
+                let eff_op = (card_op * item_op).clamp(0.0, 1.0);
+                if eff_op <= 0.005 {
+                    continue;
+                }
+                container = container.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _cx| {
+                            let ox = f32::from(bounds.origin.x);
+                            let oy = f32::from(bounds.origin.y);
+                            paint_surface(
+                                ox,
+                                oy,
+                                cam,
+                                world_x + item.x,
+                                world_y + item.y + item_offset_y,
+                                &item.surface,
+                                window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .opacity(eff_op),
+                );
+            }
+        }
+    }
+
+    container = flush_batch(&mut batch, &mut batch_opacity, container);
+    container.into_any_element()
+}
+
+/// Owned paint payload for one background `Frame` free element.
+struct PaintableFrame {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    opacity: f32,
+    title: Option<RasterizedText>,
+}
+
+/// Render all visible background `Frame` free elements in GPU `canvas` layers.
+pub fn render_frames_layer(
+    frees: &[(&FreeElement, f32)],
+    cam: Camera,
+    tier: RasterTier,
+    template: &Template,
+    cache: &mut CardTextureCache,
+) -> AnyElement {
+    let frames: Vec<PaintableFrame> = frees
+        .iter()
+        .filter_map(|(free, opacity)| {
+            if *opacity <= 0.005 {
+                return None;
+            }
+            let FreeContent::Frame { title } = &free.content else {
+                return None;
+            };
+            let title_tex = if title.is_empty() {
+                None
+            } else {
+                cache
+                    .get_or_bake_label(
+                        title,
+                        false,
+                        13.0,
+                        FontWeight::MEDIUM,
+                        1.35,
+                        template.frame_label_text,
+                        tier,
+                    )
+                    .cloned()
+            };
+            Some(PaintableFrame {
+                x: free.x,
+                y: free.y,
+                w: free.w,
+                h: free.h,
+                opacity: opacity.clamp(0.0, 1.0),
+                title: title_tex,
+            })
+        })
+        .collect();
+
+    let fill_color = template.frame_fill;
+    let border_color = template.frame_border;
+    let frame_radius = template.frame_radius;
+    let pill_bg = template.canvas_bg;
+    let pill_border = template.label_border;
+
+    let mut container = div().absolute().inset_0();
+    for frame in frames {
+        let op = frame.opacity;
+        container = container.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _cx| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    let s = cam.s;
+                    let sx = ox + frame.x * s + cam.tx;
+                    let sy = oy + frame.y * s + cam.ty;
+                    let sw = frame.w * s;
+                    let sh = frame.h * s;
+
+                    // 1. Dashed frame container painted first.
+                    let rect = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
+                    window.paint_quad(PaintQuad {
+                        bounds: rect,
+                        corner_radii: Corners::all(px(frame_radius * s)),
+                        background: fill_color.into(),
+                        border_widths: Edges::all(px((1.5 * s).max(1.0))),
+                        border_color,
+                        border_style: BorderStyle::Dashed,
+                    });
+
+                    // 2. Opaque title pill painted above the border so dashes never cut through.
+                    if let Some(title) = &frame.title {
+                        let pad_x = 12.0 * s;
+                        let pad_y = 4.0 * s;
+                        let tw = title.world_w * s;
+                        let th = title.world_h * s;
+                        let pill_w = tw + pad_x * 2.0;
+                        let pill_h = th + pad_y * 2.0;
+                        let pill_x = sx + 24.0 * s;
+                        let pill_y = sy - pill_h * 0.5;
+                        let pill_bounds = Bounds::new(
+                            point(px(pill_x), px(pill_y)),
+                            size(px(pill_w), px(pill_h)),
+                        );
+                        window.paint_quad(PaintQuad {
+                            bounds: pill_bounds,
+                            corner_radii: Corners::all(px(pill_h * 0.5)),
+                            background: pill_bg.into(),
+                            border_widths: Edges::all(px((1.0 * s).max(0.75))),
+                            border_color: pill_border,
+                            border_style: BorderStyle::Solid,
+                        });
+                        let text_bounds = Bounds::new(
+                            point(px(pill_x + pad_x), px(pill_y + pad_y)),
+                            size(px(tw), px(th)),
+                        );
+                        let _ = window.paint_image(
+                            text_bounds,
+                            text_bounds,
+                            Corners::default(),
+                            title.image.clone(),
+                            0,
+                            false,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .opacity(op),
+        );
+    }
+
+    container.into_any_element()
+}
+
+/// Owned paint payload for one foreground free element (`Label` or `Shape`).
+enum PaintableFgFree {
+    Label {
+        x: f32,
+        y: f32,
+        opacity: f32,
+        text: RasterizedText,
+    },
+    Ellipse {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        opacity: f32,
+    },
+}
+
+/// Render all visible foreground free elements (`Label` and `Shape`) in GPU `canvas` layers.
+pub fn render_fg_frees_layer(
+    frees: &[(&FreeElement, f32)],
+    cam: Camera,
+    tier: RasterTier,
+    template: &Template,
+    cache: &mut CardTextureCache,
+) -> AnyElement {
+    let items: Vec<PaintableFgFree> = frees
+        .iter()
+        .filter_map(|(free, opacity)| {
+            if *opacity <= 0.005 {
+                return None;
+            }
+            let op = opacity.clamp(0.0, 1.0);
+            match &free.content {
+                FreeContent::Frame { .. } => None,
+                FreeContent::Label { text } => {
+                    let baked = cache
+                        .get_or_bake_label(
+                            text,
+                            false,
+                            template.free_label_size,
+                            FontWeight::SEMIBOLD,
+                            1.3,
+                            template.free_label_text,
+                            tier,
+                        )?
+                        .clone();
+                    Some(PaintableFgFree::Label {
+                        x: free.x,
+                        y: free.y,
+                        opacity: op,
+                        text: baked,
+                    })
+                }
+                FreeContent::Shape {
+                    shape: ShapeKind::Ellipse,
+                } => Some(PaintableFgFree::Ellipse {
+                    x: free.x,
+                    y: free.y,
+                    w: free.w,
+                    h: free.h,
+                    opacity: op,
+                }),
+            }
+        })
+        .collect();
+
+    let shape_stroke = template.shape_stroke;
+    let shape_stroke_w = template.shape_stroke_width;
+
+    let mut container = div().absolute().inset_0();
+    for item in items {
+        match item {
+            PaintableFgFree::Label {
+                x,
+                y,
+                opacity,
+                text,
+            } => {
+                container = container.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _cx| {
+                            let ox = f32::from(bounds.origin.x);
+                            let oy = f32::from(bounds.origin.y);
+                            let s = cam.s;
+                            let rect = Bounds::new(
+                                point(px(ox + x * s + cam.tx), px(oy + y * s + cam.ty)),
+                                size(px(text.world_w * s), px(text.world_h * s)),
+                            );
+                            let _ = window.paint_image(
+                                rect,
+                                rect,
+                                Corners::default(),
+                                text.image.clone(),
+                                0,
+                                false,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity),
+                );
+            }
+            PaintableFgFree::Ellipse {
+                x,
+                y,
+                w,
+                h,
+                opacity,
+            } => {
+                container = container.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _cx| {
+                            let ox = f32::from(bounds.origin.x);
+                            let oy = f32::from(bounds.origin.y);
+                            let s = cam.s;
+                            let rect = Bounds::new(
+                                point(px(ox + x * s + cam.tx), px(oy + y * s + cam.ty)),
+                                size(px(w * s), px(h * s)),
+                            );
+                            let stroke_w = (shape_stroke_w * s).max(1.0);
+                            paint_ellipse(rect, stroke_w, shape_stroke.opacity(opacity), window);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            }
+        }
+    }
+
+    container.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_card_chrome_and_base(
+    ox: f32,
+    oy: f32,
+    cam: Camera,
+    card: &PaintableCard,
+    canvas_bg: Hsla,
+    highlight: Hsla,
+    card_shadow: Hsla,
+    window: &mut Window,
+) {
+    let s = cam.s;
+    let sx = ox + card.world_x * s + cam.tx;
+    let sy = oy + card.world_y * s + cam.ty;
+    let sw = card.baked.world_w * s;
+    let sh = card.baked.world_h * s;
+    let card_bounds = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
+    let radius = card.baked.corner_radius * s;
+    let is_rotated = card.baked.rotation.abs() > 0.01;
+
+    // 1. Focus ring and elevation shadow painted behind the card texture (smoothly crossfaded).
+    let hl = card.highlight_strength.clamp(0.0, 1.0);
+    let is_peeking = card.play_visual == Some(NodePlayVisual::Peeking);
+    if !is_rotated {
+        let mut shadows = Vec::with_capacity(3);
+        let shadow_alpha = if is_peeking {
+            1.0
+        } else {
+            // Drop shadow only appears on full active focus (> dimmed 0.35), scaling smoothly.
+            ((hl - 0.35) / 0.65).clamp(0.0, 1.0)
+        };
+        if shadow_alpha > 0.01 {
+            shadows.push(BoxShadow {
+                color: card_shadow.opacity(shadow_alpha),
+                offset: point(px(0.0), px(12.0 * s)),
+                blur_radius: px(32.0 * s),
+                spread_radius: px(0.0),
+                inset: false,
+            });
+        }
+        if hl > 0.01 {
+            shadows.push(BoxShadow {
+                color: highlight.opacity(hl),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(5.0 * s),
+                inset: false,
+            });
+            shadows.push(BoxShadow {
+                color: canvas_bg.opacity((hl * 2.5).clamp(0.0, 1.0)),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(3.0 * s),
+                inset: false,
+            });
+        }
+        if !shadows.is_empty() {
+            window.paint_drop_shadows(card_bounds, Corners::all(px(radius)), &shadows);
+        }
+    } else if hl > 0.01 {
+        // Rotated card (e.g. Sticky Note at -2.5 deg): stroke a matching tilted highlight halo.
+        paint_rotated_rounded_rect_stroke(
+            card_bounds,
+            radius,
+            card.baked.rotation,
+            4.0 * s,
+            (2.0 * s).max(1.5),
+            highlight.opacity(hl),
+            None,
+            window,
+        );
+    }
+
+    // 2. Unified card texture (`base` when items are animating individually, else `full`).
+    if let Some((base, _)) = &card.item_layers {
+        paint_surface(ox, oy, cam, card.world_x, card.world_y, base, window);
+    } else {
+        paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
+    }
+
+    // 3. Dashed outer outline reserved exclusively for peeking cards (unrevealed ghost cards
+    //    stay clean at 32% opacity without noisy outer frames).
+    let dashed_color = match card.play_visual {
+        Some(NodePlayVisual::Peeking) => Some(highlight),
+        _ => None,
+    };
+    if let Some(outline_color) = dashed_color {
+        let offset = 6.0 * s;
+        let stroke_w = (2.0 * s).max(1.5);
+        if !is_rotated {
+            let outline_bounds = Bounds::new(
+                point(px(sx - offset), px(sy - offset)),
+                size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: outline_bounds,
+                corner_radii: Corners::all(px(radius + offset)),
+                background: gpui::transparent_black().into(),
+                border_widths: Edges::all(px(stroke_w)),
+                border_color: outline_color,
+                border_style: BorderStyle::Dashed,
+            });
+        } else {
+            paint_rotated_rounded_rect_stroke(
+                card_bounds,
+                radius,
+                card.baked.rotation,
+                offset,
+                stroke_w,
+                outline_color,
+                Some([6.0 * s, 4.0 * s]),
+                window,
+            );
+        }
+    }
+}
+
+fn paint_surface(
+    ox: f32,
+    oy: f32,
+    cam: Camera,
+    world_x: f32,
+    world_y: f32,
+    surface: &BakedSurface,
+    window: &mut Window,
+) {
+    let s = cam.s;
+    let rect = Bounds::new(
+        point(
+            px(ox + (world_x - surface.pad_x) * s + cam.tx),
+            px(oy + (world_y - surface.pad_y) * s + cam.ty),
+        ),
+        size(px(surface.tex_w * s), px(surface.tex_h * s)),
+    );
+    let _ = window.paint_image(
+        rect,
+        rect,
+        Corners::default(),
+        surface.image.clone(),
+        0,
+        false,
+    );
+}
+
+/// Stroke a rounded rectangle rotated clockwise by `rotation_deg` around `bounds`' center.
+#[allow(clippy::too_many_arguments)]
+fn paint_rotated_rounded_rect_stroke(
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    rotation_deg: f32,
+    outset: f32,
+    stroke_width: f32,
+    color: Hsla,
+    dash: Option<[f32; 2]>,
+    window: &mut Window,
+) {
+    let bx = f32::from(bounds.origin.x);
+    let by = f32::from(bounds.origin.y);
+    let bw = f32::from(bounds.size.width);
+    let bh = f32::from(bounds.size.height);
+    let cx = bx + bw * 0.5;
+    let cy = by + bh * 0.5;
+    let hw = bw * 0.5 + outset;
+    let hh = bh * 0.5 + outset;
+    let r = (radius + outset).max(0.0).min(hw).min(hh);
+    let k = r * KAPPA;
+
+    let rad = rotation_deg.to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let rot = |lx: f32, ly: f32| -> gpui::Point<Pixels> {
+        point(
+            px(cx + lx * cos_a - ly * sin_a),
+            px(cy + lx * sin_a + ly * cos_a),
+        )
+    };
+
+    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: stroke_width,
+        ..Default::default()
+    }));
+    if let Some([d, g]) = dash {
+        builder = builder.dash_array(&[px(d.max(2.0)), px(g.max(2.0))]);
+    }
+
+    // Clockwise around local (-hw..hw, -hh..hh) with screen-space y-down.
+    builder.move_to(rot(-hw + r, -hh));
+    builder.line_to(rot(hw - r, -hh));
+    if r > 0.0 {
+        builder.cubic_bezier_to(
+            rot(hw, -hh + r),
+            rot(hw - r + k, -hh),
+            rot(hw, -hh + r - k),
+        );
+    }
+    builder.line_to(rot(hw, hh - r));
+    if r > 0.0 {
+        builder.cubic_bezier_to(rot(hw - r, hh), rot(hw, hh - r + k), rot(hw - r + k, hh));
+    }
+    builder.line_to(rot(-hw + r, hh));
+    if r > 0.0 {
+        builder.cubic_bezier_to(
+            rot(-hw, hh - r),
+            rot(-hw + r - k, hh),
+            rot(-hw, hh - r + k),
+        );
+    }
+    builder.line_to(rot(-hw, -hh + r));
+    if r > 0.0 {
+        builder.cubic_bezier_to(
+            rot(-hw + r, -hh),
+            rot(-hw, -hh + r - k),
+            rot(-hw + r - k, -hh),
+        );
+    }
+    builder.close();
+
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Paint a stroked ellipse inside `bounds` using 4 exact cubic-Bezier quadrants.
+fn paint_ellipse(bounds: Bounds<Pixels>, stroke_width: f32, color: Hsla, window: &mut Window) {
+    let ox = f32::from(bounds.origin.x);
+    let oy = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let cx = ox + w * 0.5;
+    let cy = oy + h * 0.5;
+    let rx = (w * 0.5 - stroke_width * 0.5).max(0.5);
+    let ry = (h * 0.5 - stroke_width * 0.5).max(0.5);
+    let kx = rx * KAPPA;
+    let ky = ry * KAPPA;
+
+    let mut builder = PathBuilder::stroke(px(stroke_width));
+    builder.move_to(point(px(cx), px(cy - ry)));
+    builder.cubic_bezier_to(
+        point(px(cx + rx), px(cy)),
+        point(px(cx + kx), px(cy - ry)),
+        point(px(cx + rx), px(cy - ky)),
+    );
+    builder.cubic_bezier_to(
+        point(px(cx), px(cy + ry)),
+        point(px(cx + rx), px(cy + ky)),
+        point(px(cx + kx), px(cy + ry)),
+    );
+    builder.cubic_bezier_to(
+        point(px(cx - rx), px(cy)),
+        point(px(cx - kx), px(cy + ry)),
+        point(px(cx - rx), px(cy + ky)),
+    );
+    builder.cubic_bezier_to(
+        point(px(cx), px(cy - ry)),
+        point(px(cx - rx), px(cy - ky)),
+        point(px(cx - kx), px(cy - ry)),
+    );
+    builder.close();
+
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
