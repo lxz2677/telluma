@@ -32,9 +32,12 @@ use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
     SignaturePlatform, StyleId, TemplateId, TextSize,
 };
+use crate::platform;
 use crate::theme::{Template, UiTheme};
 
-use super::app_state::{global_settings, open_settings_window};
+use super::app_state::{
+    ToggleShortcuts, current_ui_theme, global_settings, global_ui_theme, open_settings_window,
+};
 use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::edit_chrome::{
@@ -42,8 +45,8 @@ use super::edit_chrome::{
     render_floating_toolbar, render_popup_menu, render_tool_strip,
 };
 use super::icons::{
-    decode_icon_file, icon_minus, icon_platform, icon_play, icon_plus, icon_redo, icon_settings,
-    icon_undo, render_icon_image,
+    decode_icon_file, icon_close, icon_minus, icon_platform, icon_play, icon_plus, icon_redo,
+    icon_settings, icon_undo, render_icon_image,
 };
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
@@ -95,6 +98,7 @@ actions!(
         FitToWindow,
         PlayFromStart,
         PlayFromSelected,
+        ResizeMax16By9,
         ToggleFullscreen,
         EditUndo,
         EditRedo,
@@ -128,6 +132,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenBoard, Some("Canvas")),
         KeyBinding::new("cmd-s", SaveBoard, Some("Canvas")),
         KeyBinding::new("shift-cmd-s", SaveBoardAs, Some("Canvas")),
+        KeyBinding::new("alt-cmd-r", ResizeMax16By9, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
         // Edit mode
         KeyBinding::new("cmd-=", ZoomIn, Some("Edit")),
@@ -304,10 +309,16 @@ pub struct CanvasView {
     title_rename_field: Option<(Entity<TextField>, Vec<Subscription>)>,
     /// Whether the per-canvas signature settings popover is open (edit mode only).
     signature_popover_open: bool,
+    /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
+    shortcuts_modal_open: bool,
     /// Decoded custom logo textures referenced by global `AppSettings::signature`.
     signature_custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// Live subscription to global `SettingsStore` so signature edits reflect immediately.
     _settings_sub: Option<Subscription>,
+    /// Live subscription to OS accent-color [`UiThemeStore`].
+    _theme_sub: Option<Subscription>,
+    /// Window lifecycle observers (e.g. restore cursor when window deactivates in Play mode).
+    _window_subs: Vec<Subscription>,
     /// Present when playback mode is active.
     play: Option<PlayRuntime>,
 }
@@ -340,7 +351,7 @@ impl CanvasView {
             focus_handle: cx.focus_handle(),
             store,
             template,
-            ui_theme: UiTheme::default(),
+            ui_theme: current_ui_theme(cx),
             camera: CameraTransition::new(Camera::default()),
             epoch: Instant::now(),
             camera_initialized: false,
@@ -372,19 +383,133 @@ impl CanvasView {
             _toast_timer: None,
             title_rename_field: None,
             signature_popover_open: false,
+            shortcuts_modal_open: false,
             signature_custom_icons: HashMap::new(),
             _settings_sub: None,
+            _theme_sub: None,
+            _window_subs: Vec::new(),
             play: None,
         };
         if let Some(settings_store) = global_settings(cx) {
             let sub = cx.observe(&settings_store, |this, _, cx| {
                 this.sync_signature_custom_icons(cx);
+                if this.play.is_some() {
+                    let always_hide = global_settings(cx)
+                        .is_some_and(|s| s.read(cx).settings().playback.always_hide_cursor);
+                    platform::set_cursor_always_hidden(always_hide);
+                }
                 cx.notify();
             });
             view._settings_sub = Some(sub);
         }
+        if let Some(theme_store) = global_ui_theme(cx) {
+            let sub = cx.observe(&theme_store, |this, store, cx| {
+                this.ui_theme = store.read(cx).theme();
+                cx.notify();
+            });
+            view._theme_sub = Some(sub);
+        }
         view.sync_signature_custom_icons(cx);
         view
+    }
+
+    /// Toggle the centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键`).
+    pub fn toggle_shortcuts_modal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.active_menu = None;
+        self.signature_popover_open = false;
+        self.shortcuts_modal_open = !self.shortcuts_modal_open;
+        self.sync_play_cursor_visibility(window, cx);
+        cx.notify();
+    }
+
+    fn on_toggle_shortcuts(
+        &mut self,
+        _: &ToggleShortcuts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_shortcuts_modal(window, cx);
+    }
+
+    /// Pre-bake all board cards, free labels, frame titles, and edge labels at `Standard (2x)`
+    /// right before entering playback so long-distance camera flights never hitch on first pass.
+    fn prewarm_standard_textures(&mut self) {
+        let board = self.store.board();
+        for node in &board.nodes {
+            let _ = self.card_cache.get_or_bake_card(
+                node,
+                RasterTier::Standard,
+                &self.template,
+                &self.highlight_cache,
+                &self.image_dims,
+            );
+        }
+        for free in &board.frees {
+            match &free.content {
+                FreeContent::Frame { title } if !title.is_empty() => {
+                    let _ = self.card_cache.get_or_bake_label(
+                        title,
+                        false,
+                        13.0,
+                        FontWeight::MEDIUM,
+                        1.35,
+                        self.template.frame_label_text,
+                        RasterTier::Standard,
+                    );
+                }
+                FreeContent::Label { text } if !text.is_empty() => {
+                    let _ = self.card_cache.get_or_bake_label(
+                        text,
+                        false,
+                        self.template.free_label_size,
+                        FontWeight::MEDIUM,
+                        1.35,
+                        self.template.free_label_text,
+                        RasterTier::Standard,
+                    );
+                }
+                _ => {}
+            }
+        }
+        for edge in &board.edges {
+            if !edge.label.is_empty() {
+                let _ = self.card_cache.get_or_bake_label(
+                    &edge.label,
+                    false,
+                    14.0,
+                    FontWeight::MEDIUM,
+                    1.35,
+                    self.template.frame_label_text,
+                    RasterTier::Standard,
+                );
+            }
+        }
+    }
+
+    /// Attach window-scoped observers (cursor safety on app/window focus changes).
+    pub fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.observe_window_activation(window, |this, window, cx| {
+            this.sync_play_cursor_visibility(window, cx);
+        });
+        self._window_subs.push(sub);
+    }
+
+    fn playback_always_hide_cursor(&self, cx: &App) -> bool {
+        global_settings(cx).is_some_and(|s| s.read(cx).settings().playback.always_hide_cursor)
+    }
+
+    fn sync_play_cursor_visibility(&self, window: &Window, cx: &App) {
+        let hide = self.play.is_some()
+            && !self.shortcuts_modal_open
+            && window.is_window_active()
+            && self.playback_always_hide_cursor(cx);
+        platform::set_cursor_always_hidden(hide);
+    }
+
+    fn on_keyboard_play_flip(&self, cx: &App) {
+        if !self.playback_always_hide_cursor(cx) {
+            platform::hide_cursor_until_mouse_moves();
+        }
     }
 
     /// Decode any custom logo files referenced by global `AppSettings::signature` into GPU cache.
@@ -862,8 +987,230 @@ impl CanvasView {
         Some(container)
     }
 
+    /// Render the centered keyboard-shortcuts cheatsheet modal (`⌘/` or `帮助 › 快捷键一览`).
+    fn render_shortcuts_overlay(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let ui = self.ui_theme;
+        let hover_bg = ui.hover;
+        let modal_shadow = vec![BoxShadow {
+            color: gpui::black().opacity(0.20),
+            offset: point(px(0.0), px(18.0)),
+            blur_radius: px(48.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }];
+
+        let render_section = |title: &'static str, rows: &[(&'static str, &'static str)]| {
+            let mut col = div().flex().flex_col().gap(px(7.0)).child(
+                div()
+                    .mb(px(2.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui.text_3)
+                    .child(title),
+            );
+            for (label, keys) in rows {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(ui.text)
+                                .child(*label),
+                        )
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(ui.window_bg)
+                                .border_1()
+                                .border_color(ui.border)
+                                .font_family(self.template.fonts.mono)
+                                .text_size(px(11.0))
+                                .text_color(ui.text_2)
+                                .flex_shrink_0()
+                                .child(*keys),
+                        ),
+                );
+            }
+            col
+        };
+
+        let edit_rows: [(&str, &str); 9] = [
+            ("选择工具", "V"),
+            ("新建文本 / 图片 / 代码 / 便签", "T / I / C / S"),
+            ("编辑卡片文字（完成）", "⏎（⌘⏎）"),
+            ("按多选顺序连线", "L"),
+            ("将多选卡片合为同一步", "G"),
+            ("智能粘贴（图片 / 代码 / 文本）", "⌘V"),
+            ("撤销 / 重做", "⌘Z / ⇧⌘Z"),
+            ("全选 / 删除选中", "⌘A / ⌫"),
+            ("拖拽时临时关闭吸附对齐", "按住 ⌘"),
+        ];
+
+        let play_rows: [(&str, &str); 8] = [
+            ("从第一步开始播放", "⌘⏎"),
+            ("从选中卡片开始播放", "⌥⌘⏎"),
+            ("下一步", "→ / 空格 / ⏎"),
+            ("上一步", "← / ⌫"),
+            ("切换已揭示全景", "短按 F"),
+            ("锁存全部全景（点卡片直达）", "长按 F"),
+            ("跳至开头 / 结尾", "Home / End"),
+            ("退出全景或返回编辑", "Esc"),
+        ];
+
+        let view_rows: [(&str, &str); 6] = [
+            ("放大 / 缩小画布", "⌘+ / ⌘−"),
+            ("适合窗口显示全部", "⇧1"),
+            ("显示 / 隐藏播放顺序面板", "⌘\\"),
+            ("调整窗口为最大 16:9", "⌥⌘R"),
+            ("进入 / 退出全屏", "⌃⌘F"),
+            ("打开 / 关闭快捷键", "⌘/"),
+        ];
+
+        let file_rows: [(&str, &str); 6] = [
+            ("新建画布", "⌘N"),
+            ("打开画布…", "⌘O"),
+            ("存储 / 另存为…", "⌘S / ⇧⌘S"),
+            ("关闭当前窗口", "⌘W"),
+            ("打开设置", "⌘,"),
+            ("退出 Telluma", "⌘Q"),
+        ];
+
+        div()
+            .id("shortcuts-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.18))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.shortcuts_modal_open = false;
+                    this.sync_play_cursor_visibility(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("shortcuts-modal-card")
+                    .w(px(700.0))
+                    .max_w(px(700.0))
+                    .rounded(px(14.0))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(ui.border)
+                    .shadow(modal_shadow)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
+                    .child(
+                        div()
+                            .px(px(22.0))
+                            .py(px(14.0))
+                            .border_b_1()
+                            .border_color(ui.separator)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ui.text)
+                                            .child("快捷键"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(ui.window_bg)
+                                            .border_1()
+                                            .border_color(ui.border)
+                                            .font_family(self.template.fonts.mono)
+                                            .text_size(px(11.0))
+                                            .text_color(ui.text_3)
+                                            .child("⌘/"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("shortcuts-modal-close")
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.shortcuts_modal_open = false;
+                                            this.sync_play_cursor_visibility(window, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(icon_close(14.0, ui.text_2)),
+                            ),
+                    )
+                    // 2x2 Grid Body
+                    .child(
+                        div()
+                            .p(px(22.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(20.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(28.0))
+                                    .child(div().flex_1().child(render_section("编辑与创作", &edit_rows)))
+                                    .child(div().w(px(1.0)).bg(ui.separator))
+                                    .child(div().flex_1().child(render_section("播放与演示", &play_rows))),
+                            )
+                            .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(28.0))
+                                    .child(div().flex_1().child(render_section("视图与窗口", &view_rows)))
+                                    .child(div().w(px(1.0)).bg(ui.separator))
+                                    .child(div().flex_1().child(render_section("文件与应用", &file_rows))),
+                            ),
+                    ),
+            )
+    }
+
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
     pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        platform::set_cursor_always_hidden(false);
         self.commit_title_rename(window, cx);
         self.commit_inline_edit(window, cx);
         if self.store.is_editing_transaction() {
@@ -1658,15 +2005,28 @@ impl CanvasView {
         self.order_drag = None;
         self.active_menu = None;
         self.signature_popover_open = false;
+        self.shortcuts_modal_open = false;
         self.snap_guides.clear();
+        self.prewarm_standard_textures();
 
         let now = self.now_secs();
         let saved_edit_camera = self.camera.sample(now);
-        let viewport = Self::viewport_size2(window);
+        let auto_16_9 = global_settings(cx)
+            .is_some_and(|s| s.read(cx).settings().playback.auto_resize_16_9);
+        let viewport = if auto_16_9
+            && let Some((w, h)) = platform::resize_window_to_max_16_9(window)
+        {
+            Size2::new(w as f32, h as f32)
+        } else {
+            Self::viewport_size2(window)
+        };
         let target = player.target_camera(self.store.board(), &self.node_rects_cache, viewport);
         let anim = PlayAnimState::new(self.store.board(), &self.node_rects_cache, &player, now);
 
         window.set_native_titlebar_visibility(false);
+        if self.playback_always_hide_cursor(cx) && window.is_window_active() {
+            platform::set_cursor_always_hidden(true);
+        }
 
         let initial_secs = self.template.motion.hud_initial_show_secs;
         let hud_timer = cx.spawn(async move |this, cx| {
@@ -1719,6 +2079,7 @@ impl CanvasView {
         let Some(play) = self.play.take() else {
             return;
         };
+        platform::set_cursor_always_hidden(false);
         window.set_native_titlebar_visibility(true);
 
         let now = self.now_secs();
@@ -1879,6 +2240,21 @@ impl CanvasView {
         self.enter_play_mode(start_step, window, cx);
     }
 
+    fn on_resize_max_16_9(
+        &mut self,
+        _: &ResizeMax16By9,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.is_fullscreen() {
+            self.show_toast("全屏状态下无需调整 16:9", cx);
+            return;
+        }
+        if let Some((w, h)) = platform::resize_window_to_max_16_9(window) {
+            self.show_toast(format!("窗口已调整为 {w}×{h}（16:9）"), cx);
+        }
+    }
+
     fn on_toggle_fullscreen(
         &mut self,
         _: &ToggleFullscreen,
@@ -1952,6 +2328,11 @@ impl CanvasView {
     }
 
     fn on_edit_escape(&mut self, _: &EditEscape, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_modal_open {
+            self.shortcuts_modal_open = false;
+            cx.notify();
+            return;
+        }
         if self.signature_popover_open {
             self.signature_popover_open = false;
             cx.notify();
@@ -2554,6 +2935,7 @@ impl CanvasView {
     fn on_play_next(&mut self, _: &PlayNext, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.next(self.store.board());
+            self.on_keyboard_play_flip(cx);
             self.sync_playback(window, cx);
         }
     }
@@ -2561,6 +2943,7 @@ impl CanvasView {
     fn on_play_prev(&mut self, _: &PlayPrev, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.prev();
+            self.on_keyboard_play_flip(cx);
             self.sync_playback(window, cx);
         }
     }
@@ -2568,6 +2951,7 @@ impl CanvasView {
     fn on_play_home(&mut self, _: &PlayHome, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.go_home();
+            self.on_keyboard_play_flip(cx);
             self.sync_playback_jump(window, cx);
         }
     }
@@ -2575,11 +2959,18 @@ impl CanvasView {
     fn on_play_end(&mut self, _: &PlayEnd, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.go_end(self.store.board());
+            self.on_keyboard_play_flip(cx);
             self.sync_playback_jump(window, cx);
         }
     }
 
     fn on_play_escape(&mut self, _: &PlayEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_modal_open {
+            self.shortcuts_modal_open = false;
+            self.sync_play_cursor_visibility(window, cx);
+            cx.notify();
+            return;
+        }
         let outcome = self.play.as_mut().map(|p| p.player.escape());
         match outcome {
             Some(EscapeOutcome::Handled) => self.sync_playback(window, cx),
@@ -3850,10 +4241,9 @@ impl CanvasView {
                                 node_id: nid,
                                 style: node.style.clone(),
                             },
-                            NodeContent::Image { asset, .. } => FloatingToolbarKind::SingleImage {
+                            NodeContent::Image { .. } => FloatingToolbarKind::SingleImage {
                                 node_id: nid,
                                 style: node.style.clone(),
-                                has_asset: asset.is_some(),
                             },
                             NodeContent::Code {
                                 lang, line_numbers, ..
@@ -3880,9 +4270,14 @@ impl CanvasView {
         };
 
         let target_screen = cam.world_rect_to_screen(world_bounds);
-        let port_clearance = crate::engine::port_outset_screen_px(cam.s)
-            + crate::engine::port_diameter_screen_px(cam.s) * 0.5
-            + 12.0;
+        // Only single-selected cards show floating connection ports; multi-select and edges sit snugly closer.
+        let port_clearance = if self.editor.single_selected_node().is_some() {
+            crate::engine::port_outset_screen_px(cam.s)
+                + crate::engine::port_diameter_screen_px(cam.s) * 0.5
+                + 6.0
+        } else {
+            10.0
+        };
         let entity = cx.entity().downgrade();
         let e_style = entity.clone();
         let e_size = entity.clone();
@@ -3993,6 +4388,7 @@ impl Render for CanvasView {
         } else if (self.last_viewport.w - viewport.w).abs() > 0.5
             || (self.last_viewport.h - viewport.h).abs() > 0.5
         {
+            let prev_viewport = self.last_viewport;
             self.last_viewport = viewport;
             if let Some(play) = &self.play {
                 let target = play.player.target_camera(
@@ -4001,6 +4397,13 @@ impl Render for CanvasView {
                     viewport,
                 );
                 self.camera.snap_to(target);
+            } else {
+                let now = self.now_secs();
+                let rescaled = self
+                    .camera
+                    .sample(now)
+                    .scale_for_viewport_resize(prev_viewport, viewport);
+                self.camera.snap_to(rescaled);
             }
         }
 
@@ -4018,7 +4421,7 @@ impl Render for CanvasView {
             window.request_animation_frame();
         }
 
-        let tier = if !self.camera.is_scale_animating(now) && cam.s > HIGH_ZOOM_THRESHOLD {
+        let tier = if !self.camera.is_animating(now) && cam.s > HIGH_ZOOM_THRESHOLD {
             RasterTier::HighZoom
         } else {
             RasterTier::Standard
@@ -4044,6 +4447,10 @@ impl Render for CanvasView {
             .and_then(|s| s.editing_node_id());
         let editing_free_label_id = self.inline_edit.as_ref().and_then(|s| match &s.fields {
             InlineEditFields::FreeLabel { free_id, .. } => Some(*free_id),
+            _ => None,
+        });
+        let editing_frame_id = self.inline_edit.as_ref().and_then(|s| match &s.fields {
+            InlineEditFields::FreeFrame { free_id, .. } => Some(*free_id),
             _ => None,
         });
         let editing_edge_id = self
@@ -4081,6 +4488,7 @@ impl Render for CanvasView {
             .collect();
         let frames_layer = render_frames_layer(
             &visible_frees,
+            editing_frame_id,
             cam,
             tier,
             &self.template,
@@ -4430,7 +4838,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_fit_to_window))
             .on_action(cx.listener(Self::on_play_from_start))
             .on_action(cx.listener(Self::on_play_from_selected))
+            .on_action(cx.listener(Self::on_resize_max_16_9))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
+            .on_action(cx.listener(Self::on_toggle_shortcuts))
             .on_action(cx.listener(Self::on_edit_undo))
             .on_action(cx.listener(Self::on_edit_redo))
             .on_action(cx.listener(Self::on_edit_paste))
@@ -4523,6 +4933,7 @@ impl Render for CanvasView {
                 &self.template,
                 &self.ui_theme,
                 window,
+                cx,
             ) {
                 root = root.child(editor_el);
             }
@@ -4975,6 +5386,11 @@ impl Render for CanvasView {
         // 6b. Corner creator signature overlay (live-synced with global Settings + per-board override).
         if let Some(sig_layer) = self.render_signature_overlay(is_playing, cx) {
             root = root.child(sig_layer);
+        }
+
+        // 6c. Centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键一览`).
+        if self.shortcuts_modal_open {
+            root = root.child(self.render_shortcuts_overlay(cx));
         }
 
         // 7. Lightweight bottom-center toast notification (e.g. "已撤销" / "已重做").

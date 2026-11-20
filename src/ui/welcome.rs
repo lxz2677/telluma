@@ -18,8 +18,8 @@ use crate::model::{RecentFileEntry, format_relative_time, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
-    global_settings, open_canvas_from_path, open_new_empty_canvas, open_sample_canvas,
-    open_settings_window,
+    current_ui_theme, global_settings, global_ui_theme, open_canvas_from_path,
+    open_new_empty_canvas, open_sample_canvas, open_settings_window,
 };
 use super::icons::{icon_settings, icon_telluma_logo};
 use super::settings_window::SettingsTab;
@@ -43,24 +43,33 @@ pub struct WelcomeView {
     error_message: Option<String>,
     _open_dialog_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
+    _theme_sub: Option<Subscription>,
 }
 
 impl WelcomeView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             focus_handle: cx.focus_handle(),
-            ui_theme: UiTheme::default(),
+            ui_theme: current_ui_theme(cx),
             recents: Vec::new(),
             thumbs: HashMap::new(),
             error_message: None,
             _open_dialog_task: None,
             _settings_sub: None,
+            _theme_sub: None,
         };
         if let Some(store) = global_settings(cx) {
             let sub = cx.observe(&store, |this, _, cx| {
                 this.sync_recents_from_store(cx);
             });
             view._settings_sub = Some(sub);
+        }
+        if let Some(theme_store) = global_ui_theme(cx) {
+            let sub = cx.observe(&theme_store, |this, store, cx| {
+                this.ui_theme = store.read(cx).theme();
+                cx.notify();
+            });
+            view._theme_sub = Some(sub);
         }
         view.refresh_recents(cx);
         view

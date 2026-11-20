@@ -6,8 +6,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Corners, Entity, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, RenderImage, Subscription, Window, canvas, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, BoxShadow, Corners, Entity, Font, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, RenderImage, SharedString, Subscription, TextRun, Window, canvas, div, point,
+    prelude::*, px, size,
 };
 
 use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
@@ -121,7 +122,7 @@ impl InlineEditSession {
             }
             InlineEditFields::EdgeLabel { label, .. } => {
                 label.update(cx, |f, _| {
-                    f.sync_metrics((13.0 * s).clamp(11.0, 22.0), None, None);
+                    f.sync_metrics((14.0 * s).max(1.0), None, None);
                 });
             }
         }
@@ -283,7 +284,8 @@ pub fn render_inline_editor(
     cam: Camera,
     template: &Template,
     ui: &UiTheme,
-    _window: &mut Window,
+    window: &mut Window,
+    cx: &App,
 ) -> Option<AnyElement> {
     let s = cam.s;
     let accent = ui.accent;
@@ -537,14 +539,32 @@ pub fn render_inline_editor(
         InlineEditFields::FreeLabel { free_id, text } => {
             let free = board.free(*free_id)?;
             let sp = cam.world_to_screen(crate::engine::Point2::new(free.x, free.y));
+            let font_px = (template.free_label_size * s).max(1.0);
+            let live_str = text.read(cx).text();
+            let max_line_w = if live_str.is_empty() {
+                measure_line_width_px("自由标签", template.fonts.sans, font_px, FontWeight::MEDIUM, window)
+            } else {
+                live_str
+                    .split('\n')
+                    .map(|line| {
+                        measure_line_width_px(
+                            line,
+                            template.fonts.sans,
+                            font_px,
+                            FontWeight::MEDIUM,
+                            window,
+                        )
+                    })
+                    .fold(0.0_f32, f32::max)
+            };
+            let box_w = (max_line_w + 18.0 * s).clamp((120.0 * s).max(20.0), (440.0 * s).max(60.0));
             Some(
                 div()
                     .id("inline-edit-free-label")
                     .absolute()
                     .left(px(sp.x - 4.0 * s))
                     .top(px(sp.y - 2.0 * s))
-                    .min_w(px((160.0 * s).max(20.0)))
-                    .max_w(px((440.0 * s).max(60.0)))
+                    .w(px(box_w))
                     .px(px(4.0 * s))
                     .py(px(1.0 * s))
                     .rounded(px(6.0 * s))
@@ -566,20 +586,32 @@ pub fn render_inline_editor(
                 return None;
             };
             let sp = cam.world_to_screen(crate::engine::Point2::new(free.x + 24.0, free.y));
-            let pill_h = (28.0 * s).max(16.0);
+            let font_px = (13.0 * s).max(1.0);
+            let pad_x = 12.0 * s;
+            let pad_y = 4.0 * s;
+            let live_title = title.read(cx).text();
+            let sample = if live_title.is_empty() {
+                "分组标题"
+            } else {
+                live_title
+            };
+            let text_w =
+                measure_line_width_px(sample, template.fonts.sans, font_px, FontWeight::MEDIUM, window);
+            let pill_w = (text_w + pad_x * 2.0 + 12.0 * s).max(96.0 * s);
+            let pill_h = (font_px * 1.35 + pad_y * 2.0).max(16.0);
             Some(
                 div()
                     .id("inline-edit-free-frame")
                     .absolute()
                     .left(px(sp.x))
                     .top(px(sp.y - pill_h * 0.5))
-                    .w(px((200.0 * s).clamp(80.0, 260.0)))
+                    .w(px(pill_w))
                     .rounded(px(pill_h * 0.5))
                     .bg(template.canvas_bg)
                     .border_1()
                     .border_color(accent)
-                    .px(px(12.0 * s))
-                    .py(px(4.0 * s))
+                    .px(px(pad_x))
+                    .py(px(pad_y))
                     .shadow(card_shadow)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
@@ -595,8 +627,19 @@ pub fn render_inline_editor(
         InlineEditFields::EdgeLabel { edge_id, label } => {
             let geo = edges.iter().find(|g| g.edge_id == *edge_id)?;
             let sp = cam.world_to_screen(geo.label_center);
-            let pill_w = 180.0_f32;
-            let pill_h = 32.0_f32;
+            let font_px = (14.0 * s).max(1.0);
+            let pad_x = 12.0 * s;
+            let pad_y = 4.0 * s;
+            let live_label = label.read(cx).text();
+            let sample = if live_label.is_empty() {
+                "连线说明"
+            } else {
+                live_label
+            };
+            let text_w =
+                measure_line_width_px(sample, template.fonts.sans, font_px, FontWeight::MEDIUM, window);
+            let pill_w = (text_w + pad_x * 2.0 + 14.0 * s).max(96.0 * s);
+            let pill_h = (font_px * 1.35 + pad_y * 2.0).max(18.0);
             Some(
                 div()
                     .id("inline-edit-edge-label")
@@ -604,12 +647,12 @@ pub fn render_inline_editor(
                     .left(px(sp.x - pill_w * 0.5))
                     .top(px(sp.y - pill_h * 0.5))
                     .w(px(pill_w))
-                    .rounded(px(16.0))
-                    .bg(ui.panel)
+                    .rounded(px(pill_h * 0.5))
+                    .bg(template.canvas_bg)
                     .border_2()
                     .border_color(accent)
-                    .px(px(12.0))
-                    .py(px(5.0))
+                    .px(px(pad_x))
+                    .py(px(pad_y))
                     .shadow(card_shadow)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
@@ -623,4 +666,38 @@ pub fn render_inline_editor(
             )
         }
     }
+}
+
+/// Measure the exact single-line screen width of `text` using GPUI's live text shaper so zoomed
+/// inline pill editors (`FreeFrame`, `EdgeLabel`, `FreeLabel`) never clip at any zoom level.
+fn measure_line_width_px(
+    text: &str,
+    font_family: &'static str,
+    font_size_px: f32,
+    font_weight: FontWeight,
+    window: &Window,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = Font {
+        family: font_family.into(),
+        weight: font_weight,
+        ..Default::default()
+    };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        px(font_size_px.max(1.0)),
+        &[run],
+        None,
+    );
+    f32::from(shaped.width)
 }

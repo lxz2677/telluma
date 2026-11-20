@@ -10,11 +10,13 @@ use gpui::{
 
 use crate::engine::{AssetStore, DocumentSession, load_archive, settings_file_path};
 use crate::model::{AppSettings, Board, TemplateId};
+use crate::platform;
+use crate::theme::UiTheme;
 
 use super::canvas::{
     CanvasView, EditDelete, EditPaste, EditRedo, EditUndo, FitToWindow, NewBoard, OpenBoard,
-    PlayFromSelected, PlayFromStart, RenameBoard, SaveBoard, SaveBoardAs, SelectAll,
-    ToggleFullscreen, ToggleOrderPanel, ZoomIn, ZoomOut,
+    PlayFromSelected, PlayFromStart, RenameBoard, ResizeMax16By9, SaveBoard, SaveBoardAs,
+    SelectAll, ToggleFullscreen, ToggleOrderPanel, ZoomIn, ZoomOut,
 };
 use super::settings_window::{SettingsTab, SettingsView};
 use super::welcome::WelcomeView;
@@ -25,6 +27,7 @@ actions!(
         QuitApp,
         OpenSettings,
         OpenWelcome,
+        ToggleShortcuts,
         CloseActiveWindow,
         ClearRecentFiles,
         OpenRecent0,
@@ -40,14 +43,16 @@ actions!(
     ]
 );
 
-/// Register global app-shell keybindings (`⌘Q`, `⌘,`, `⌘W`) and menu-bar fallback handlers.
+/// Register global app-shell keybindings (`⌘Q`, `⌘,`, `⌘/`, `⌘W`) and menu-bar fallback handlers.
 pub fn register_app_shell_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", QuitApp, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-/", ToggleShortcuts, None),
         KeyBinding::new("cmd-w", CloseActiveWindow, None),
     ]);
     cx.on_action(|_: &QuitApp, cx| {
+        platform::set_cursor_always_hidden(false);
         for handle in cx.windows() {
             if let Some(canvas_win) = handle.downcast::<CanvasView>() {
                 let _ = canvas_win.update(cx, |view, window, cx| {
@@ -62,6 +67,24 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
     });
     cx.on_action(|_: &OpenWelcome, cx| {
         open_welcome_window(cx);
+    });
+    cx.on_action(|_: &ToggleShortcuts, cx| {
+        cx.defer(|cx| {
+            let target = cx
+                .active_window()
+                .and_then(|w| w.downcast::<CanvasView>())
+                .or_else(|| {
+                    cx.windows()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<CanvasView>())
+                });
+            if let Some(canvas_win) = target {
+                let _ = canvas_win.update(cx, |view, window, cx| {
+                    view.toggle_shortcuts_modal(window, cx);
+                    window.activate_window();
+                });
+            }
+        });
     });
     // Fallback handlers when `文件 › 新建画布 / 打开…` is triggered while no Canvas window is focused.
     cx.on_action(|_: &NewBoard, cx| {
@@ -108,18 +131,20 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
     cx.on_action(|_: &OpenRecent8, cx| open_recent_by_index(8, cx));
     cx.on_action(|_: &OpenRecent9, cx| open_recent_by_index(9, cx));
     cx.on_action(|_: &CloseActiveWindow, cx| {
-        if let Some(active) = cx.active_window() {
-            if let Some(canvas_win) = active.downcast::<CanvasView>() {
-                let _ = canvas_win.update(cx, |view, window, cx| {
-                    view.flush_before_close(window, cx);
-                    window.remove_window();
-                });
-            } else {
-                let _ = active.update(cx, |_, window, _| {
-                    window.remove_window();
-                });
+        cx.defer(|cx| {
+            if let Some(active) = cx.active_window() {
+                if let Some(canvas_win) = active.downcast::<CanvasView>() {
+                    let _ = canvas_win.update(cx, |view, window, cx| {
+                        view.flush_before_close(window, cx);
+                        window.remove_window();
+                    });
+                } else {
+                    let _ = active.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
             }
-        }
+        });
     });
 }
 
@@ -198,6 +223,7 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("显示 / 隐藏播放顺序", ToggleOrderPanel),
             MenuItem::separator(),
+            MenuItem::action("调整为最大 16:9", ResizeMax16By9),
             MenuItem::action("进入 / 退出全屏", ToggleFullscreen),
         ]),
         Menu::new("播放").items([
@@ -205,6 +231,7 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::action("从选中处播放", PlayFromSelected),
         ]),
         Menu::new("窗口").items([MenuItem::action("欢迎窗口", OpenWelcome)]),
+        Menu::new("帮助").items([MenuItem::action("快捷键", ToggleShortcuts)]),
     ]);
 }
 
@@ -252,6 +279,76 @@ pub fn init_app_settings(cx: &mut App) -> Entity<SettingsStore> {
     entity
 }
 
+/// Reactive GPUI entity owning the live [`UiTheme`] driven by the OS system accent color.
+pub struct UiThemeStore {
+    theme: UiTheme,
+}
+
+impl UiThemeStore {
+    fn from_system() -> Self {
+        let theme = platform::system_accent_color()
+            .map(UiTheme::with_accent)
+            .unwrap_or_default();
+        Self { theme }
+    }
+
+    pub fn theme(&self) -> UiTheme {
+        self.theme
+    }
+
+    pub fn refresh_from_system(&mut self, cx: &mut Context<Self>) {
+        let next = platform::system_accent_color()
+            .map(UiTheme::with_accent)
+            .unwrap_or_default();
+        if next != self.theme {
+            self.theme = next;
+            cx.notify();
+        }
+    }
+}
+
+/// Global handle to Telluma's live [`UiThemeStore`] entity.
+#[derive(Clone)]
+pub struct UiThemeGlobal(pub Entity<UiThemeStore>);
+
+impl Global for UiThemeGlobal {}
+
+/// Initialize the live OS-accent [`UiThemeStore`] and subscribe to system accent-color changes.
+pub fn init_ui_theme(cx: &mut App) -> Entity<UiThemeStore> {
+    let entity = cx.new(|_| UiThemeStore::from_system());
+    cx.set_global(UiThemeGlobal(entity.clone()));
+
+    let (tx, rx) = async_channel::bounded::<()>(4);
+    platform::install_system_accent_observer(move || {
+        let _ = tx.try_send(());
+    });
+    let weak = entity.downgrade();
+    cx.spawn(async move |cx| {
+        while rx.recv().await.is_ok() {
+            let _ = cx.update(|cx| {
+                let _ = weak.update(cx, |store, cx| {
+                    store.refresh_from_system(cx);
+                });
+            });
+        }
+    })
+    .detach();
+
+    entity
+}
+
+/// Access the global [`UiThemeStore`] entity if initialized.
+pub fn global_ui_theme(cx: &App) -> Option<Entity<UiThemeStore>> {
+    cx.try_global::<UiThemeGlobal>().map(|g| g.0.clone())
+}
+
+/// Read the current live [`UiTheme`] (falling back to `#007AFF` default before init).
+pub fn current_ui_theme(cx: &App) -> UiTheme {
+    global_ui_theme(cx)
+        .map(|s| s.read(cx).theme())
+        .unwrap_or_default()
+}
+
 /// Access the global [`SettingsStore`] entity if initialized.
 pub fn global_settings(cx: &App) -> Option<Entity<SettingsStore>> {
     cx.try_global::<AppSettingsGlobal>().map(|g| g.0.clone())
@@ -280,6 +377,7 @@ pub fn open_canvas_window(
             window.set_window_title(&initial_title);
             let view =
                 cx.new(|cx| CanvasView::new_with_session(board, assets, session, cx));
+            view.update(cx, |v, cx| v.attach_window_observers(window, cx));
             let weak_view = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 let _ = weak_view.update(cx, |v, cx| {

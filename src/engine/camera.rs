@@ -160,6 +160,23 @@ impl Camera {
         )
     }
 
+    /// Proportionally rescale and re-center the current framing when the window viewport changes
+    /// size (e.g. `⌥⌘R` max 16:9 resize, fullscreen, or window resize), keeping the same world
+    /// point centered and maintaining the relative visual size of cards on screen.
+    pub fn scale_for_viewport_resize(self, old_vp: Size2, new_vp: Size2) -> Self {
+        if old_vp.w <= 1.0 || old_vp.h <= 1.0 || new_vp.w <= 1.0 || new_vp.h <= 1.0 {
+            return self;
+        }
+        let world_center = self.screen_to_world(Point2::new(old_vp.w * 0.5, old_vp.h * 0.5));
+        let ratio = (new_vp.w / old_vp.w).min(new_vp.h / old_vp.h);
+        let new_s = (self.s * ratio).clamp(MIN_ZOOM, MAX_ZOOM);
+        Self {
+            s: new_s,
+            tx: new_vp.w * 0.5 - world_center.x * new_s,
+            ty: new_vp.h * 0.5 - world_center.y * new_s,
+        }
+    }
+
     /// Pan the camera by screen-space delta `(dx, dy)`.
     pub fn pan(self, dx: f32, dy: f32) -> Self {
         Self {
@@ -536,6 +553,17 @@ mod tests {
         // Scale clamps to [MIN_ZOOM, MAX_ZOOM].
         assert_eq!(cam.zoom_around(anchor, 100.0).s, MAX_ZOOM);
         assert_eq!(cam.zoom_around(anchor, 0.001).s, MIN_ZOOM);
+
+        // Proportional viewport resize keeps the viewport center locked and scales proportionally.
+        let old_vp = Size2::new(1280.0, 800.0);
+        let new_vp = Size2::new(1920.0, 1080.0);
+        let old_center_world = zoomed.screen_to_world(Point2::new(old_vp.w * 0.5, old_vp.h * 0.5));
+        let resized = zoomed.scale_for_viewport_resize(old_vp, new_vp);
+        let new_center_world = resized.screen_to_world(Point2::new(new_vp.w * 0.5, new_vp.h * 0.5));
+        assert!(approx_eq(old_center_world.x, new_center_world.x));
+        assert!(approx_eq(old_center_world.y, new_center_world.y));
+        let expected_ratio = (1920.0_f32 / 1280.0).min(1080.0 / 800.0);
+        assert!(approx_eq(resized.s, zoomed.s * expected_ratio));
     }
 
     #[test]

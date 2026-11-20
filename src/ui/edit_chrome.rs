@@ -324,7 +324,6 @@ pub enum FloatingToolbarKind {
     SingleImage {
         node_id: NodeId,
         style: StyleId,
-        has_asset: bool,
     },
     SingleCode {
         node_id: NodeId,
@@ -371,8 +370,8 @@ pub fn render_floating_toolbar(
     ui: &UiTheme,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
-    let toolbar_h = 40.0_f32;
-    let clearance = port_clearance_px.max(16.0);
+    let toolbar_h = 30.0_f32;
+    let clearance = port_clearance_px.max(10.0);
     let mut top = target_screen_rect.y - (toolbar_h + clearance);
     if top < 60.0 {
         top = target_screen_rect.bottom() + clearance;
@@ -396,7 +395,7 @@ pub fn render_floating_toolbar(
     let sep = || {
         div()
             .w(px(1.0))
-            .h(px(18.0))
+            .h(px(14.0))
             .mx(px(3.0))
             .bg(ui.separator)
     };
@@ -407,13 +406,13 @@ pub fn render_floating_toolbar(
                     on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
         div()
             .id(id)
-            .h(px(28.0))
-            .px(px(8.0))
-            .rounded(px(7.0))
+            .h(px(22.0))
+            .px(px(7.0))
+            .rounded(px(6.0))
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .font_weight(if active {
                 FontWeight::MEDIUM
             } else {
@@ -435,9 +434,9 @@ pub fn render_floating_toolbar(
         let cb_play = on_play.clone();
         div()
             .id("ftb-play-here")
-            .w(px(28.0))
-            .h(px(28.0))
-            .rounded(px(7.0))
+            .w(px(24.0))
+            .h(px(22.0))
+            .rounded(px(6.0))
             .flex()
             .items_center()
             .justify_center()
@@ -447,12 +446,12 @@ pub fn render_floating_toolbar(
                 cx.stop_propagation();
                 cb_play(window, cx);
             })
-            .child(icon_play(16.0, text_primary))
+            .child(icon_play(13.0, text_primary))
     };
 
     let on_style = Rc::new(cb.on_set_style);
     let build_swatches = |node_id: NodeId, current: &StyleId| {
-        let mut row = div().flex().flex_row().items_center().gap(px(4.0)).px(px(2.0));
+        let mut row = div().flex().flex_row().items_center().gap(px(3.0)).px(px(2.0));
         for (idx, style_def) in template.card_styles.iter().enumerate() {
             let is_active = style_def.id == *current;
             let style_id = style_def.id.clone();
@@ -465,8 +464,8 @@ pub fn render_floating_toolbar(
             row = row.child(
                 div()
                     .id(("ftb-swatch", idx))
-                    .w(px(24.0))
-                    .h(px(24.0))
+                    .w(px(20.0))
+                    .h(px(20.0))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -480,8 +479,8 @@ pub fn render_floating_toolbar(
                     })
                     .child(
                         div()
-                            .w(px(16.0))
-                            .h(px(16.0))
+                            .w(px(14.0))
+                            .h(px(14.0))
                             .rounded_full()
                             .bg(style_def.bg)
                             .border_1()
@@ -509,12 +508,12 @@ pub fn render_floating_toolbar(
         },
     ];
 
-    let bar_h = 40.0_f32;
+    let bar_h = 30.0_f32;
     let mut bar = div()
         .id("floating-selection-toolbar")
         .h(px(bar_h))
-        .px(px(6.0))
-        .rounded(px(11.0))
+        .px(px(4.0))
+        .rounded(px(9.0))
         .bg(ui.panel.opacity(0.96))
         .border_1()
         .border_color(ui.border)
@@ -559,21 +558,28 @@ pub fn render_floating_toolbar(
                 .child(sep())
                 .child(play_btn());
         }
-        FloatingToolbarKind::SingleImage {
-            node_id,
-            style,
-            has_asset,
-        } => {
+        FloatingToolbarKind::SingleImage { node_id, style } => {
             let on_pick = Rc::new(cb.on_pick_image);
             bar = bar
                 .child(build_swatches(node_id, &style))
                 .child(sep())
-                .child(pill_btn(
-                    "ftb-pick-image",
-                    if has_asset { "换图" } else { "选图" },
-                    false,
-                    Rc::new(move |window, cx| on_pick(node_id, window, cx)),
-                ))
+                .child(
+                    div()
+                        .id("ftb-pick-image")
+                        .w(px(24.0))
+                        .h(px(22.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_pick(node_id, window, cx);
+                        })
+                        .child(icon_image(14.5, text_primary)),
+                )
                 .child(sep())
                 .child(play_btn());
         }
@@ -663,7 +669,7 @@ pub fn render_floating_toolbar(
                 bar = bar.child(
                     div()
                         .id(("ftb-from-side", idx))
-                        .h(px(26.0))
+                        .h(px(22.0))
                         .px(px(6.0))
                         .rounded(px(6.0))
                         .flex()
@@ -701,7 +707,7 @@ pub fn render_floating_toolbar(
                 bar = bar.child(
                     div()
                         .id(("ftb-to-side", idx))
-                        .h(px(26.0))
+                        .h(px(22.0))
                         .px(px(6.0))
                         .rounded(px(6.0))
                         .flex()
@@ -736,9 +742,9 @@ pub fn render_floating_toolbar(
                 .child(
                     div()
                         .id("ftb-edge-reverse")
-                        .h(px(28.0))
+                        .h(px(22.0))
                         .px(px(7.0))
-                        .rounded(px(7.0))
+                        .rounded(px(6.0))
                         .flex()
                         .flex_row()
                         .items_center()

@@ -21,7 +21,7 @@ use crate::model::{
 };
 use crate::theme::UiTheme;
 
-use super::app_state::global_settings;
+use super::app_state::{current_ui_theme, global_settings, global_ui_theme};
 use super::icons::{
     decode_icon_file, icon_chevron_down, icon_platform, icon_tab_general, icon_tab_play,
     icon_tab_signature, icon_trash, icon_upload, render_icon_image,
@@ -67,13 +67,14 @@ pub struct SettingsView {
     sig_error: Option<String>,
     _icon_picker_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
+    _theme_sub: Option<Subscription>,
 }
 
 impl SettingsView {
     pub fn new(tab: SettingsTab, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             focus_handle: cx.focus_handle(),
-            ui_theme: UiTheme::default(),
+            ui_theme: current_ui_theme(cx),
             tab,
             sig_rows: Vec::new(),
             open_platform_dropdown: None,
@@ -81,6 +82,7 @@ impl SettingsView {
             sig_error: None,
             _icon_picker_task: None,
             _settings_sub: None,
+            _theme_sub: None,
         };
         if let Some(store) = global_settings(cx) {
             let sub = cx.observe(&store, |this, _, cx| {
@@ -89,6 +91,13 @@ impl SettingsView {
                 cx.notify();
             });
             view._settings_sub = Some(sub);
+        }
+        if let Some(theme_store) = global_ui_theme(cx) {
+            let sub = cx.observe(&theme_store, |this, store, cx| {
+                this.ui_theme = store.read(cx).theme();
+                cx.notify();
+            });
+            view._theme_sub = Some(sub);
         }
         view.sync_signature_rows(cx);
         view.ensure_custom_icons_loaded(cx);

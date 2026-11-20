@@ -3,13 +3,15 @@
 use gpui::App;
 
 use telluma::ui::{
-    init_app_settings, open_canvas_from_path, open_welcome_window, register_app_shell_keybindings,
-    register_canvas_keybindings, register_welcome_keybindings, sync_app_menus,
+    init_app_settings, init_ui_theme, open_canvas_from_path, open_welcome_window,
+    register_app_shell_keybindings, register_canvas_keybindings, register_welcome_keybindings,
+    sync_app_menus,
 };
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         let settings_store = init_app_settings(cx);
+        let _theme_store = init_ui_theme(cx);
 
         register_app_shell_keybindings(cx);
         register_welcome_keybindings(cx);

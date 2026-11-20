@@ -5,8 +5,11 @@
 //! hardware-filtered Metal quad at 120 FPS with zero dual-renderer switching, zero glyph-atlas
 //! thrashing, and zero subpixel flexbox jitter.
 
+use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use block2::RcBlock;
 use core_foundation::attributed_string::CFMutableAttributedString;
 use core_foundation::base::{CFRange, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -26,10 +29,20 @@ use core_text::font_descriptor::{kCTFontTraitsAttribute, kCTFontWeightTrait};
 use core_text::framesetter::CTFramesetter;
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorAttributeName};
-use gpui::RenderImage;
+use gpui::{Hsla, RenderImage, Rgba, Window};
 use image::{Frame, RgbaImage};
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSColor, NSColorSpace, NSCursor, NSScreen, NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle};
+use super::{
+    BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, compute_max_16_9_rect,
+};
 
 /// Maximum pixel dimension allowed for a single baked GPU texture (safely within Metal limits).
 const MAX_TEXTURE_DIM: usize = 4096;
@@ -605,6 +618,122 @@ fn empty_render_image(w: u32, h: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(img)]))
 }
 
+/// Tracks balanced `NSCursor::hide()` / `NSCursor::unhide()` state for "播放时始终隐藏鼠标".
+static CURSOR_ALWAYS_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Read macOS's live system accent color (`NSColor.controlAccentColor`) converted into sRGB.
+pub fn system_accent_color() -> Option<Hsla> {
+    let accent = NSColor::controlAccentColor();
+    let srgb_space = NSColorSpace::sRGBColorSpace();
+    let srgb = accent.colorUsingColorSpace(&srgb_space)?;
+    let mut r: CGFloat = 0.0;
+    let mut g: CGFloat = 0.0;
+    let mut b: CGFloat = 0.0;
+    let mut a: CGFloat = 1.0;
+    unsafe {
+        srgb.getRed_green_blue_alpha(&mut r, &mut g, &mut b, &mut a);
+    }
+    if !(r.is_finite() && g.is_finite() && b.is_finite() && a.is_finite()) {
+        return None;
+    }
+    let rgba = Rgba {
+        r: (r as f32).clamp(0.0, 1.0),
+        g: (g as f32).clamp(0.0, 1.0),
+        b: (b as f32).clamp(0.0, 1.0),
+        a: (a as f32).clamp(0.0, 1.0),
+    };
+    Some(rgba.into())
+}
+
+/// Subscribe to `NSSystemColorsDidChangeNotification` for live macOS accent-color updates.
+pub fn install_system_accent_observer(on_change: impl Fn() + Send + Sync + 'static) {
+    let center = NSNotificationCenter::defaultCenter();
+    let name = NSString::from_str("NSSystemColorsDidChangeNotification");
+    let queue = NSOperationQueue::mainQueue();
+    let block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
+        on_change();
+    });
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            Some(&queue),
+            &block,
+        )
+    };
+    // Kept alive for the full lifetime of the Telluma process.
+    std::mem::forget(token);
+}
+
+/// Resize & center `window` on its current `NSScreen.visibleFrame` so its content area is the
+/// largest exact `16:9` frame (`⌥⌘R`, `docs/macos-and-gpui.md`).
+pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
+    let mtm = MainThreadMarker::new()?;
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    let ns_view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
+    let ns_window = ns_view.window()?;
+
+    // Never fight macOS native fullscreen.
+    if ns_window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return None;
+    }
+
+    let screen = ns_window.screen().or_else(|| NSScreen::mainScreen(mtm))?;
+    let visible = screen.visibleFrame();
+
+    // Measure any non-content window chrome delta so the *content* rect is strictly 16:9.
+    let probe = OCGRect::new(OCGPoint::new(0.0, 0.0), OCGSize::new(160.0, 90.0));
+    let probe_frame = ns_window.frameRectForContentRect(probe);
+    let chrome_w = (probe_frame.size.width - probe.size.width).max(0.0);
+    let chrome_h = (probe_frame.size.height - probe.size.height).max(0.0);
+
+    let avail_w = (visible.size.width - chrome_w).max(16.0);
+    let avail_h = (visible.size.height - chrome_h).max(9.0);
+    let (cx, cy, cw, ch) = compute_max_16_9_rect(
+        visible.origin.x + chrome_w * 0.5,
+        visible.origin.y + chrome_h * 0.5,
+        avail_w,
+        avail_h,
+    );
+    let content_rect = OCGRect::new(OCGPoint::new(cx, cy), OCGSize::new(cw, ch));
+    let target_frame = ns_window.frameRectForContentRect(content_rect);
+
+    // Defer `setFrame` to the next AppKit main-runloop turn (matching `gpui_macos`'s own `resize`)
+    // so GPUI's current action borrow unwinds before `windowDidResize:` fires and resizes the Metal
+    // drawable cleanly with zero black unrendered margin.
+    struct MainThreadWindow(Retained<NSWindow>);
+    unsafe impl Send for MainThreadWindow {}
+    unsafe impl Sync for MainThreadWindow {}
+
+    let win = MainThreadWindow(ns_window);
+    let block = RcBlock::new(move || {
+        win.0.setFrame_display_animate(target_frame, true, false);
+    });
+    unsafe {
+        NSOperationQueue::mainQueue().addOperationWithBlock(&block);
+    }
+    Some((cw as u32, ch as u32))
+}
+
+/// Hide the macOS mouse cursor until the pointer moves (used on keyboard playback flip).
+pub fn hide_cursor_until_mouse_moves() {
+    NSCursor::setHiddenUntilMouseMoves(true);
+}
+
+/// Balance-guarded hide/unhide of the macOS mouse cursor (used when "播放时始终隐藏鼠标" is on).
+pub fn set_cursor_always_hidden(hidden: bool) {
+    if hidden {
+        if !CURSOR_ALWAYS_HIDDEN.swap(true, Ordering::SeqCst) {
+            NSCursor::hide();
+        }
+    } else if CURSOR_ALWAYS_HIDDEN.swap(false, Ordering::SeqCst) {
+        NSCursor::unhide();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +807,12 @@ mod tests {
         assert!(rotated.tex_w > 340.0 && rotated.tex_h > 210.0);
         let raw = rotated.image.as_bytes(0).expect("rotated bytes");
         assert!(raw.chunks_exact(4).any(|px| px[3] > 240));
+    }
+
+    #[test]
+    fn reads_macos_system_accent_color_in_valid_srgb_range() {
+        let accent = system_accent_color().expect("macOS NSColor.controlAccentColor should resolve");
+        assert!(accent.h.is_finite() && accent.s.is_finite() && accent.l.is_finite());
+        assert!(accent.a > 0.9);
     }
 }

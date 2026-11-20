@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use gpui::{Hsla, RenderImage, Window};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -152,5 +152,114 @@ pub fn rasterize_surface(
     {
         let _ = (world_w, world_h, rotation_deg, scale, ops);
         None
+    }
+}
+
+/// Compute the largest exact integer-pixel `16:9` rectangle centered inside a screen's usable area.
+///
+/// Floors to an integer multiple of `16 × 9` logical pixels so window recording tools (OBS, Screen
+/// Studio) capture a mathematically exact `16:9` frame with zero 1px rounding artifacts.
+pub fn compute_max_16_9_rect(
+    visible_x: f64,
+    visible_y: f64,
+    visible_w: f64,
+    visible_h: f64,
+) -> (f64, f64, f64, f64) {
+    let k = (visible_w / 16.0)
+        .floor()
+        .min((visible_h / 9.0).floor())
+        .max(1.0);
+    let w = 16.0 * k;
+    let h = 9.0 * k;
+    let x = (visible_x + (visible_w - w) * 0.5).round();
+    let y = (visible_y + (visible_h - h) * 0.5).round();
+    (x, y, w, h)
+}
+
+/// Read the operating system's current accent color (`NSColor.controlAccentColor` on macOS).
+/// Returns `None` when unavailable so callers fall back cleanly to `#007AFF`.
+pub fn system_accent_color() -> Option<Hsla> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::system_accent_color()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Register a process-lifetime listener invoked whenever the OS accent color changes
+/// (`NSSystemColorsDidChangeNotification` on macOS).
+pub fn install_system_accent_observer(on_change: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::install_system_accent_observer(on_change);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_change;
+    }
+}
+
+/// Resize and center `window` on its current screen so its **content area** (excluding any window
+/// chrome) is the largest exact `16:9` frame fitting inside the usable display area (`⌥⌘R`).
+///
+/// Returns `Some((content_w, content_h))` on success, or `None` if unsupported or in fullscreen.
+pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::resize_window_to_max_16_9(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Temporarily hide the OS mouse cursor until the pointer moves (`NSCursor.setHiddenUntilMouseMoves`).
+pub fn hide_cursor_until_mouse_moves() {
+    #[cfg(target_os = "macos")]
+    {
+        mac::hide_cursor_until_mouse_moves();
+    }
+}
+
+/// Balance-guarded hide/unhide of the OS mouse cursor for "播放时始终隐藏鼠标".
+pub fn set_cursor_always_hidden(hidden: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::set_cursor_always_hidden(hidden);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = hidden;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_max_16_9_rect_fits_and_centers_exact_ratio_across_display_shapes() {
+        // 16:10 MacBook Pro usable area (1512x944) -> width-limited exact 16:9 (1504x846).
+        let (x, y, w, h) = compute_max_16_9_rect(0.0, 40.0, 1512.0, 944.0);
+        assert_eq!((w as u32, h as u32), (1504, 846));
+        assert_eq!(w as u32 * 9, h as u32 * 16);
+        assert_eq!(x, 4.0);
+        assert_eq!(y, 89.0);
+
+        // Ultrawide 3440x1415 -> height-limited exact 16:9 (2512x1413).
+        let (ux, uy, uw, uh) = compute_max_16_9_rect(0.0, 25.0, 3440.0, 1415.0);
+        assert_eq!((uw as u32, uh as u32), (2512, 1413));
+        assert_eq!(uw as u32 * 9, uh as u32 * 16);
+        assert!(ux > 0.0 && uy >= 25.0);
+
+        // Portrait 1080x1895 -> width-limited exact 16:9 (1072x603).
+        let (_, _, pw, ph) = compute_max_16_9_rect(0.0, 0.0, 1080.0, 1895.0);
+        assert_eq!((pw as u32, ph as u32), (1072, 603));
+        assert_eq!(pw as u32 * 9, ph as u32 * 16);
     }
 }

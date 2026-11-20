@@ -134,6 +134,7 @@ struct PaintableFrame {
 /// Render all visible background `Frame` free elements in GPU `canvas` layers.
 pub fn render_frames_layer(
     frees: &[(&FreeElement, f32, bool)],
+    editing_frame_id: Option<crate::model::FreeId>,
     cam: Camera,
     tier: RasterTier,
     template: &Template,
@@ -149,7 +150,7 @@ pub fn render_frames_layer(
             let FreeContent::Frame { title } = &free.content else {
                 return None;
             };
-            let title_tex = if title.is_empty() {
+            let title_tex = if title.is_empty() || editing_frame_id == Some(free.id) {
                 None
             } else {
                 cache

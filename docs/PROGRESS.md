@@ -1,6 +1,6 @@
 # Telluma 开发进度与交接文档
 
-> 本文档记录从 Phase 0 至今的每一步开发进度、已确认的产品/交互决策、当前代码架构以及后续 Phase 5–6 计划。新开对话可直接阅读 [AGENTS.md](../AGENTS.md)、[CLAUDE.md](../CLAUDE.md) 与本文档无缝接续开发。
+> 本文档记录从 Phase 0 至今的每一步开发进度、已确认的产品/交互决策与当前代码架构。新开对话可直接阅读 [AGENTS.md](../AGENTS.md)、[CLAUDE.md](../CLAUDE.md) 与本文档无缝接续开发。
 
 ---
 
@@ -13,11 +13,11 @@
 | **Phase 2** | 统一 Retina 画布渲染引擎（CoreGraphics/CoreText）+ 完整播放模式 | ✅ 完成 | `63dc478` |
 | **Phase 3** | 画布编辑交互（选择、缩放、吸附对齐、连线、左侧工具条、浮动工具栏、右键菜单） | ✅ 完成 | `2fda79f` |
 | **Phase 4** | 无框实时 Markdown 编辑、可收起「播放顺序」面板、播放与编辑体验打磨 | ✅ 完成 | `cdd8e93` |
-| **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | *(本提交)* |
-| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口、播放自动隐藏鼠标） | ⏳ 下一步 | — |
+| **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | `2d008f7` |
+| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（领先 `origin/main`；除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，55/55 单元测试全绿**。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，57/57 单元测试全绿**。
 
 ---
 
@@ -143,13 +143,25 @@ src/
 
 ---
 
-## 5. 后续开发计划
+## 5. Phase 6 完成详情与后续演进方向
 
-### Phase 6：macOS 原生平台层（`src/platform/mac.rs`）— 下一步
-参考 [docs/macos-and-gpui.md](macos-and-gpui.md) 集中封装在 `src/platform/mac.rs`（跨平台隔离，Windows 将来只需补 `platform/win.rs`）：
-1. 读取系统强调色 `NSColor.controlAccentColor` 并监听 `NSSystemColorsDidChangeNotification`，实时驱动 `UiTheme::with_accent`；
-2. 最大 16:9 内容区窗口适配（`⌥⌘R`，基于当前屏幕 `NSScreen.visibleFrame`，并联动设置项「进入播放时自动调为最大 16:9」）；
-3. 播放模式键盘翻页自动隐藏鼠标（`NSCursor.setHiddenUntilMouseMoves(true)`）及联动设置项「播放时始终隐藏鼠标」。
+### Phase 6：macOS 原生平台层与体验收尾（✅ 已完成）
+1. **macOS 原生平台能力（[src/platform/mac.rs](../src/platform/mac.rs) + [src/platform/mod.rs](../src/platform/mod.rs)）**：
+   - **最大 16:9 录屏窗口适配（`⌥⌘R`）**：纯逻辑 `compute_max_16_9_rect` 计算当前 `NSScreen.visibleFrame` 内最大精确 16:9 内容区并居中，经 `NSOperationQueue::mainQueue()` 投递 `setFrame` 避免 GPUI 重入黑边；同步联动设置项「进入播放时自动调为最大 16:9」；
+   - **窗口缩放等比联动镜头**：新增 `Camera::scale_for_viewport_resize`（[camera.rs](../src/engine/camera.rs)），调整窗口尺寸或按 `⌥⌘R` 时自动按新视口等比缩放并保持中心对齐；
+   - **播放自动隐藏鼠标**：键盘翻页调用 `NSCursor.setHiddenUntilMouseMoves(true)`，始终隐藏模式内置平衡守卫并在退出播放 / 关闭窗口 / `⌘Tab` 切屏 / 打开快捷键面板时自动恢复；
+   - **系统强调色实时跟随**：启动读取 `NSColor.controlAccentColor` 并监听 `NSSystemColorsDidChangeNotification`（经 `async-channel` 驱动全局 `UiThemeStore`），所有已打开窗口实时变色。
+2. **收尾体验与性能优化**：
+   - 二进制名称首字母大写为 `Telluma`（`[[bin]] name = "Telluma"`）；
+   - 新增全应用统一居中 **快捷键总览弹窗（`⌘/` + 顶部菜单 `帮助 › 快捷键`）**；
+   - 修复放大时分组框标题、连线标签、自由标签行内输入框截断与底层标题重影问题（基于 GPUI 文本整形器实时测量宽度）；
+   - 收紧浮动工具栏高度至 `30px` 与合理间距，并将图片卡浮动栏「选图/换图」文字替换为直观的矢量图片图标；
+   - 播放长距离首次跳转丝滑优化：进入播放时一次性预热全部 `Standard (2x)` 卡片/标签纹理，飞镜期间锁 `2x` 不在途中触发 `4x` 主线程重绘。
+
+### 后续演进方向（v1 核心 6 阶段已全部完成）
+- macOS `.app` 打包与正式应用图标（`.icns`）+ `.telluma` 文件类型关联双击打开；
+- Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
+- 扩展画布模板、导出或更多创作者细节打磨。
 
 ---
 

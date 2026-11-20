@@ -3,6 +3,10 @@ name = "telluma"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "Telluma"
+path = "src/main.rs"
+
 [dependencies]
 # Pinned to one zed commit: gpui's API changes often on main. Upgrade deliberately,
 # bumping both rev values together.
@@ -16,6 +20,7 @@ dirs = "6"
 sha2 = "0.10"
 hex = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+async-channel = "2"
 tree-sitter-highlight = "0.25"
 tree-sitter-python = "0.25"
 tree-sitter-typescript = "0.23"
@@ -28,6 +33,12 @@ tree-sitter-json = "0.24"
 core-foundation = "0.10"
 core-graphics = "0.24"
 core-text = "21"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSColor", "NSColorSpace", "NSCursor", "NSScreen", "NSView", "NSWindow"] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSNotification", "NSOperation", "NSString"] }
+raw-window-handle = "0.6"
 
 # Optimize third-party crates (GPUI, Taffy, Lyon, Tree-sitter) in dev builds so interactive
 # animations run smoothly while keeping incremental rebuilds of `telluma` fast.
