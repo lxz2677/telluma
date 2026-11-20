@@ -100,13 +100,19 @@ fn target_highlight_strength(visual: NodePlayVisual) -> f32 {
     }
 }
 
+/// Opacity of unrevealed cards and free elements during long-press `F` preview-all.
+const GHOST_NODE_OPACITY: f32 = 0.16;
+/// Opacity multiplier of unrevealed edge arrowheads during long-press `F` preview-all.
+const GHOST_EDGE_ARROW_OPACITY: f32 = 0.45;
+/// Opacity of unrevealed edge label pills during long-press `F` preview-all.
+const GHOST_EDGE_LABEL_OPACITY: f32 = 0.18;
+
 /// Evaluates all per-element playback reveal animations against a single monotonic clock.
 pub struct PlayAnimState {
     nodes: HashMap<NodeId, Track>,
     highlights: HashMap<NodeId, ScalarTrack>,
     edges: HashMap<EdgeId, Track>,
     frees: HashMap<FreeId, Track>,
-    items: HashMap<(NodeId, usize), Track>,
     ghost_preview: Track,
     hud: Track,
 }
@@ -150,14 +156,6 @@ impl PlayAnimState {
             frees.insert(free.id, Track::settled(vis));
         }
 
-        let mut items = HashMap::new();
-        for node in &board.nodes {
-            for idx in 0..node.item_count() {
-                let vis = player.is_item_revealed(board, node.id, idx);
-                items.insert((node.id, idx), Track::settled(vis));
-            }
-        }
-
         // HUD starts visible on entering playback (auto-hides after 2.5s via timer).
         let hud = Track {
             target_visible: true,
@@ -171,9 +169,38 @@ impl PlayAnimState {
             highlights,
             edges,
             frees,
-            items,
             ghost_preview: Track::settled(false),
             hud,
+        }
+    }
+
+    /// Immediately settle all element reveal, highlight, edge, free, and ghost tracks to
+    /// match `player`'s current state (used for direct jumps such as clicking a card while
+    /// holding `F`, or `Home`/`End`, so intermediate steps do not replay cluttered animations).
+    pub fn snap_to_state(
+        &mut self,
+        board: &Board,
+        node_rects: &HashMap<NodeId, Rect>,
+        player: &PlayerState,
+    ) {
+        self.ghost_preview = Track::settled(player.preview_all);
+
+        for node in &board.nodes {
+            let vis = player.is_node_revealed(board, node.id);
+            self.nodes.insert(node.id, Track::settled(vis));
+            let hl = target_highlight_strength(player.node_visual(board, node.id));
+            self.highlights.insert(node.id, ScalarTrack::settled(hl));
+        }
+
+        for edge in &board.edges {
+            let vis = player.is_node_revealed(board, edge.from)
+                && player.is_node_revealed(board, edge.to);
+            self.edges.insert(edge.id, Track::settled(vis));
+        }
+
+        for free in &board.frees {
+            let vis = player.is_free_revealed(board, node_rects, free.id);
+            self.frees.insert(free.id, Track::settled(vis));
         }
     }
 
@@ -207,7 +234,6 @@ impl PlayAnimState {
         }
 
         // 1. Nodes & focus-ring highlight crossfades.
-        let mut previously_revealed_nodes = HashMap::with_capacity(board.nodes.len());
         for node in &board.nodes {
             let target = player.is_node_revealed(board, node.id);
             let prev_track = self
@@ -215,7 +241,6 @@ impl PlayAnimState {
                 .get(&node.id)
                 .copied()
                 .unwrap_or_else(|| Track::settled(false));
-            previously_revealed_nodes.insert(node.id, prev_track.target_visible);
 
             if prev_track.target_visible != target {
                 let current_val = prev_track.eval(
@@ -313,48 +338,6 @@ impl PlayAnimState {
                 );
             }
         }
-
-        // 4. Internal list items / code lines.
-        for node in &board.nodes {
-            let node_was_visible = previously_revealed_nodes
-                .get(&node.id)
-                .copied()
-                .unwrap_or(false);
-            let node_now_visible = player.is_node_revealed(board, node.id);
-
-            for idx in 0..node.item_count() {
-                let target = player.is_item_revealed(board, node.id, idx);
-                let key = (node.id, idx);
-                let prev_track = self
-                    .items
-                    .get(&key)
-                    .copied()
-                    .unwrap_or_else(|| Track::settled(false));
-
-                if prev_track.target_visible != target {
-                    if !node_was_visible && node_now_visible && target {
-                        // Item arrives bundled with its parent card; let the card's own fade handle it.
-                        self.items.insert(key, Track::settled(true));
-                    } else {
-                        let current_val = prev_track.eval(
-                            now,
-                            motion.item_delay_secs,
-                            motion.item_fade_secs,
-                            motion.ease,
-                        );
-                        self.items.insert(
-                            key,
-                            Track {
-                                target_visible: target,
-                                started_at: now,
-                                stagger: 0.0,
-                                from_value: current_val,
-                            },
-                        );
-                    }
-                }
-            }
-        }
     }
 
     /// Smoothly show or hide the bottom playback HUD.
@@ -418,11 +401,11 @@ impl PlayAnimState {
     ) -> (f32, f32) {
         let ghost = self.ghost_factor(now, motion);
         if visual == NodePlayVisual::Ghost {
-            return (0.32 * ghost, 0.0);
+            return (GHOST_NODE_OPACITY * ghost, 0.0);
         }
         let Some(track) = self.nodes.get(&node_id) else {
             return if ghost > 0.005 {
-                (0.32 * ghost, 0.0)
+                (GHOST_NODE_OPACITY * ghost, 0.0)
             } else {
                 (0.0, 14.0)
             };
@@ -435,7 +418,7 @@ impl PlayAnimState {
         );
         if !track.target_visible && ghost > 0.005 {
             // Keep unrevealed cards dissolving cleanly as `F` is released.
-            return (opacity.max(0.32 * ghost), 0.0);
+            return (opacity.max(GHOST_NODE_OPACITY * ghost), 0.0);
         }
         let slide_t = track.eval(
             now,
@@ -458,7 +441,11 @@ impl PlayAnimState {
         let ghost = self.ghost_factor(now, motion);
         if visual == EdgePlayVisual::PendingGhost {
             return if ghost > 0.005 {
-                (1.0, ghost, 0.45 * ghost)
+                (
+                    1.0,
+                    GHOST_EDGE_ARROW_OPACITY * ghost,
+                    GHOST_EDGE_LABEL_OPACITY * ghost,
+                )
             } else {
                 (0.0, 0.0, 0.0)
             };
@@ -485,7 +472,11 @@ impl PlayAnimState {
             motion.ease,
         );
         if !track.target_visible && ghost > 0.005 {
-            return (1.0, arrow.max(ghost), label.max(0.45 * ghost));
+            return (
+                1.0,
+                arrow.max(GHOST_EDGE_ARROW_OPACITY * ghost),
+                label.max(GHOST_EDGE_LABEL_OPACITY * ghost),
+            );
         }
         (draw, arrow, label)
     }
@@ -494,7 +485,7 @@ impl PlayAnimState {
     pub fn free_opacity(&self, free_id: FreeId, now: f64, motion: &MotionTokens) -> f32 {
         let ghost = self.ghost_factor(now, motion);
         let Some(track) = self.frees.get(&free_id) else {
-            return 0.32 * ghost;
+            return GHOST_NODE_OPACITY * ghost;
         };
         let op = track.eval(
             now,
@@ -503,45 +494,10 @@ impl PlayAnimState {
             motion.ease,
         );
         if !track.target_visible && ghost > 0.005 {
-            op.max(0.32 * ghost)
+            op.max(GHOST_NODE_OPACITY * ghost)
         } else {
             op
         }
-    }
-
-    /// Evaluate per-item `(opacity, offset_y_world_px)` for a node's list items or code lines.
-    pub fn node_item_states(
-        &self,
-        node_id: NodeId,
-        item_count: usize,
-        visual: NodePlayVisual,
-        now: f64,
-        motion: &MotionTokens,
-    ) -> Vec<(f32, f32)> {
-        if visual == NodePlayVisual::Ghost {
-            return vec![(1.0, 0.0); item_count];
-        }
-        (0..item_count)
-            .map(|idx| {
-                let Some(track) = self.items.get(&(node_id, idx)) else {
-                    return (0.0, motion.item_slide_offset_px);
-                };
-                let opacity = track.eval(
-                    now,
-                    motion.item_delay_secs,
-                    motion.item_fade_secs,
-                    motion.ease,
-                );
-                let slide_t = track.eval(
-                    now,
-                    motion.item_delay_secs,
-                    motion.item_slide_secs,
-                    motion.spring_out,
-                );
-                let offset_y = (1.0 - slide_t) * motion.item_slide_offset_px;
-                (opacity, offset_y)
-            })
-            .collect()
     }
 
     /// Whether any reveal/hide, highlight crossfade, ghost preview, or HUD animation is in flight.
@@ -585,19 +541,8 @@ impl PlayAnimState {
         }) {
             return true;
         }
-        if self
-            .frees
+        self.frees
             .values()
             .any(|t| t.is_active(now, motion.free_fade_delay_secs, motion.free_fade_secs))
-        {
-            return true;
-        }
-        self.items.values().any(|t| {
-            t.is_active(
-                now,
-                motion.item_delay_secs,
-                motion.item_slide_secs.max(motion.item_fade_secs),
-            )
-        })
     }
 }

@@ -16,12 +16,6 @@ use super::geometry::EdgeGeometry;
 pub const SNAP_THRESHOLD_SCREEN_PX: f32 = 6.0;
 /// World-pixel extension added to each end of an alignment guide line.
 pub const SNAP_GUIDE_EXTEND_PX: f32 = 20.0;
-/// Screen-pixel outward offset placing a node's 4 floating connection ports cleanly outside its border.
-pub const PORT_OUTSET_SCREEN_PX: f32 = 18.0;
-/// Screen-pixel hit radius around each floating connection port (`12px` dot, zero overlap with border resize).
-pub const PORT_HIT_RADIUS_SCREEN_PX: f32 = 10.0;
-/// Screen-pixel hover bridge halo around a hovered card so crossing to a floating port never flickers.
-pub const PORT_HOVER_HALO_SCREEN_PX: f32 = 28.0;
 /// Screen-pixel hit distance from an edge curve.
 pub const EDGE_HIT_DISTANCE_SCREEN_PX: f32 = 9.0;
 /// Screen-pixel hit band around a `Frame` border so interior clicks pass through.
@@ -30,10 +24,34 @@ pub const FRAME_BORDER_HIT_SCREEN_PX: f32 = 14.0;
 pub const DRAG_MOVE_THRESHOLD_SCREEN_PX: f32 = 2.0;
 /// Screen-pixel drag threshold before dragging from a connection port starts drawing a wire.
 pub const PORT_DRAG_THRESHOLD_SCREEN_PX: f32 = 6.0;
-/// Screen-pixel hit radius around each of the 4 visible corner resize handles.
-pub const RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX: f32 = 11.0;
-/// Screen-pixel hit band along all 4 borders of a single-selected resizable element.
-pub const RESIZE_EDGE_HIT_BAND_SCREEN_PX: f32 = 7.0;
+/// Inward screen-pixel reach of each corner resize landing pad (covers rounded corners cleanly).
+pub const RESIZE_CORNER_INWARD_SCREEN_PX: f32 = 12.0;
+/// Outward screen-pixel reach of each corner resize landing pad (covers outer selection ring + margin).
+pub const RESIZE_CORNER_OUTWARD_SCREEN_PX: f32 = 12.0;
+/// Inward screen-pixel reach of each straight edge resize band.
+pub const RESIZE_EDGE_INWARD_SCREEN_PX: f32 = 8.0;
+
+/// Zoom-adaptive screen-pixel diameter of each floating connection port dot (`6.5px` zoomed out → `12px` zoomed in).
+pub fn port_diameter_screen_px(cam_s: f32) -> f32 {
+    (11.5 * cam_s.max(0.05).sqrt()).clamp(6.5, 12.0)
+}
+
+/// Zoom-adaptive screen-pixel outward distance from a card's border to its 4 floating port centers.
+/// Scales smoothly with zoom so ports pull snugly toward the card in overview instead of orbiting far away.
+pub fn port_outset_screen_px(cam_s: f32) -> f32 {
+    (18.0 * cam_s.max(0.05).sqrt()).clamp(10.0, 20.0)
+}
+
+/// Zoom-adaptive screen-pixel hit radius around each floating connection port center.
+pub fn port_hit_radius_screen_px(cam_s: f32) -> f32 {
+    (port_diameter_screen_px(cam_s) * 0.5 + 3.0).clamp(5.5, 9.0)
+}
+
+/// Zoom-adaptive screen-pixel outward reach of each straight edge resize band (always covers the +2px
+/// selection outline while staying cleanly clear of the floating port hit zone).
+pub fn resize_edge_outward_screen_px(cam_s: f32) -> f32 {
+    (port_outset_screen_px(cam_s) - port_hit_radius_screen_px(cam_s) - 1.0).clamp(5.0, 10.0)
+}
 
 /// Unified 8-direction resize handle for any single-selected resizable element (`Node`, `Frame`, `Shape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +170,6 @@ pub struct EditorState {
     pub selected: Vec<Selectable>,
     /// Single selected edge (mutually exclusive with `selected`).
     pub selected_edge: Option<EdgeId>,
-    pub hovered_node: Option<NodeId>,
     pub hovered_edge: Option<EdgeId>,
     pub hovered_port: Option<(NodeId, Side)>,
     pub hovered_resize: Option<(Selectable, ResizeHandle)>,
@@ -229,9 +246,9 @@ impl EditorState {
         }
     }
 
-    /// Whether the 4 side connection ports should be shown for `node_id` (`docs/edit-mode.md`).
+    /// Whether the 4 side connection ports should be shown for `node_id` (only when single-selected).
     pub fn ports_visible_for_node(&self, node_id: NodeId) -> bool {
-        self.hovered_node == Some(node_id) || self.single_selected_node() == Some(node_id)
+        self.single_selected_node() == Some(node_id)
     }
 
     /// Select exactly one canvas item (replacing any previous selection or edge selection).
@@ -283,11 +300,6 @@ impl EditorState {
         {
             self.selected_edge = None;
         }
-        if let Some(nid) = self.hovered_node
-            && board.node(nid).is_none()
-        {
-            self.hovered_node = None;
-        }
         if let Some(eid) = self.hovered_edge
             && board.edge(eid).is_none()
         {
@@ -334,7 +346,7 @@ impl EditorState {
 /// and rotated cleanly around the card's center.
 pub fn node_port_world_pos(rect: Rect, rotation_deg: f32, side: Side, cam_s: f32) -> Point2 {
     let center = rect.center();
-    let outset = PORT_OUTSET_SCREEN_PX / cam_s.max(0.05);
+    let outset = port_outset_screen_px(cam_s) / cam_s.max(0.05);
     let local = match side {
         Side::Top => Point2::new(0.0, -(rect.h * 0.5 + outset)),
         Side::Right => Point2::new(rect.w * 0.5 + outset, 0.0),
@@ -370,24 +382,6 @@ fn world_to_local_unrotated(world_pt: Point2, rect: Rect, rotation_deg: f32) -> 
 /// Test whether `world_pt` falls inside a rectangle rotated clockwise by `rotation_deg` around its center.
 pub fn point_in_rotated_rect(world_pt: Point2, rect: Rect, rotation_deg: f32) -> bool {
     rect.contains(world_to_local_unrotated(world_pt, rect, rotation_deg))
-}
-
-/// Test whether `world_pt` stays within the hover bridge halo surrounding a card's floating ports,
-/// preventing ports from disappearing while moving the cursor across the 18px gap from the card border.
-pub fn point_in_node_port_halo(
-    world_pt: Point2,
-    rect: Rect,
-    rotation_deg: f32,
-    cam_s: f32,
-) -> bool {
-    let halo = PORT_HOVER_HALO_SCREEN_PX / cam_s.max(0.05);
-    let expanded = Rect::new(
-        rect.x - halo,
-        rect.y - halo,
-        rect.w + halo * 2.0,
-        rect.h + halo * 2.0,
-    );
-    expanded.contains(world_to_local_unrotated(world_pt, rect, rotation_deg))
 }
 
 /// Estimate the world-space rectangle of a `Frame`'s top-left title pill for hit-testing.
@@ -453,7 +447,7 @@ pub fn hit_test_port(
     world_pt: Point2,
     cam_s: f32,
 ) -> Option<(NodeId, Side)> {
-    let radius_sq = (PORT_HIT_RADIUS_SCREEN_PX / cam_s.max(0.05)).powi(2);
+    let radius_sq = (port_hit_radius_screen_px(cam_s) / cam_s.max(0.05)).powi(2);
     let mut best: Option<(f32, NodeId, Side)> = None;
 
     for node in board.nodes.iter().rev() {
@@ -572,40 +566,63 @@ pub fn hit_test_resize(
     let local_pt = world_to_local_unrotated(world_pt, rect, rotation);
     let scale = cam_s.max(0.05);
 
-    // 1. Check the 4 corners first (corners always take priority over straight edges).
-    let corner_r_sq = (RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX / scale).powi(2);
-    let mut best_corner: Option<(f32, ResizeHandle)> = None;
-    for handle in ResizeHandle::CORNERS {
-        let p = handle.anchor_point(rect);
-        let d2 = (local_pt.x - p.x).powi(2) + (local_pt.y - p.y).powi(2);
-        if d2 <= corner_r_sq && best_corner.is_none_or(|(bd, _)| d2 < bd) {
-            best_corner = Some((d2, handle));
-        }
+    // Clamp inward reach so small zoomed-out cards always keep a grabbable interior for dragging.
+    let max_in_x = rect.w * 0.25;
+    let max_in_y = rect.h * 0.25;
+    let corner_in_x = (RESIZE_CORNER_INWARD_SCREEN_PX / scale).min(max_in_x);
+    let corner_in_y = (RESIZE_CORNER_INWARD_SCREEN_PX / scale).min(max_in_y);
+    let corner_out = RESIZE_CORNER_OUTWARD_SCREEN_PX / scale;
+
+    // 1. Check the 4 generous corner landing boxes first (covers rounded corners & outer blue ring).
+    let near_left_c = local_pt.x >= rect.x - corner_out && local_pt.x <= rect.x + corner_in_x;
+    let near_right_c =
+        local_pt.x >= rect.right() - corner_in_x && local_pt.x <= rect.right() + corner_out;
+    let near_top_c = local_pt.y >= rect.y - corner_out && local_pt.y <= rect.y + corner_in_y;
+    let near_bottom_c =
+        local_pt.y >= rect.bottom() - corner_in_y && local_pt.y <= rect.bottom() + corner_out;
+
+    if near_top_c && near_left_c {
+        return Some((item, ResizeHandle::NorthWest));
     }
-    if let Some((_, handle)) = best_corner {
-        return Some((item, handle));
+    if near_top_c && near_right_c {
+        return Some((item, ResizeHandle::NorthEast));
+    }
+    if near_bottom_c && near_right_c {
+        return Some((item, ResizeHandle::SouthEast));
+    }
+    if near_bottom_c && near_left_c {
+        return Some((item, ResizeHandle::SouthWest));
     }
 
-    // 2. Check all 4 border edges (N / E / S / W) within `RESIZE_EDGE_HIT_BAND_SCREEN_PX`.
-    let band = RESIZE_EDGE_HIT_BAND_SCREEN_PX / scale;
-    let in_x = local_pt.x >= rect.x - band && local_pt.x <= rect.right() + band;
-    let in_y = local_pt.y >= rect.y - band && local_pt.y <= rect.bottom() + band;
+    // 2. Check all 4 border edges (N / E / S / W) with a zoom-adaptive outer-friendly band.
+    let edge_in_x = (RESIZE_EDGE_INWARD_SCREEN_PX / scale).min(max_in_x);
+    let edge_in_y = (RESIZE_EDGE_INWARD_SCREEN_PX / scale).min(max_in_y);
+    let edge_out = resize_edge_outward_screen_px(cam_s) / scale;
+
+    let in_x = local_pt.x >= rect.x - edge_out && local_pt.x <= rect.right() + edge_out;
+    let in_y = local_pt.y >= rect.y - edge_out && local_pt.y <= rect.bottom() + edge_out;
     if !in_x || !in_y {
         return None;
     }
 
-    let edges = [
-        (ResizeHandle::North, (local_pt.y - rect.y).abs()),
-        (ResizeHandle::South, (local_pt.y - rect.bottom()).abs()),
-        (ResizeHandle::West, (local_pt.x - rect.x).abs()),
-        (ResizeHandle::East, (local_pt.x - rect.right()).abs()),
-    ];
-    let best_edge = edges
-        .into_iter()
-        .filter(|&(_, dist)| dist <= band)
-        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let mut candidates: Vec<(ResizeHandle, f32)> = Vec::with_capacity(4);
+    if local_pt.y >= rect.y - edge_out && local_pt.y <= rect.y + edge_in_y {
+        candidates.push((ResizeHandle::North, (local_pt.y - rect.y).abs()));
+    }
+    if local_pt.y >= rect.bottom() - edge_in_y && local_pt.y <= rect.bottom() + edge_out {
+        candidates.push((ResizeHandle::South, (local_pt.y - rect.bottom()).abs()));
+    }
+    if local_pt.x >= rect.x - edge_out && local_pt.x <= rect.x + edge_in_x {
+        candidates.push((ResizeHandle::West, (local_pt.x - rect.x).abs()));
+    }
+    if local_pt.x >= rect.right() - edge_in_x && local_pt.x <= rect.right() + edge_out {
+        candidates.push((ResizeHandle::East, (local_pt.x - rect.right()).abs()));
+    }
 
-    best_edge.map(|(handle, _)| (item, handle))
+    candidates
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(handle, _)| (item, handle))
 }
 
 /// Full edit-mode hit-test at screen coordinate `screen_pt`, ordered strictly front-to-back:
@@ -972,11 +989,7 @@ pub fn default_node_for_tool(
             StyleId::default_slot(),
             NodeContent::Text {
                 size: TextSize::M,
-                tag: String::new(),
-                title: "新的要点".into(),
-                body: String::new(),
-                items: Vec::new(),
-                breaks: Vec::new(),
+                markdown: "# 新的要点".into(),
             },
         ),
         EditTool::Image => (
@@ -986,8 +999,7 @@ pub fn default_node_for_tool(
             StyleId::default_slot(),
             NodeContent::Image {
                 asset: None,
-                caption: "图片说明".into(),
-                sub: String::new(),
+                markdown: "# 图片说明".into(),
                 crop: None,
             },
         ),
@@ -1002,7 +1014,6 @@ pub fn default_node_for_tool(
                 title: "代码".into(),
                 file: "main.py".into(),
                 line_numbers: true,
-                breaks: Vec::new(),
             },
         ),
         EditTool::Sticky => (
@@ -1011,8 +1022,7 @@ pub fn default_node_for_tool(
             -2.0,
             StyleId::sticky(),
             NodeContent::Sticky {
-                tag: String::new(),
-                title: "写点什么…".into(),
+                markdown: "# 写点什么…".into(),
             },
         ),
         _ => return None,
@@ -1232,8 +1242,7 @@ mod tests {
             rotation: 0.0,
             style: StyleId::default_slot(),
             content: NodeContent::Sticky {
-                tag: String::new(),
-                title: "A".into(),
+                markdown: "# A".into(),
             },
         };
         let b = Node {
@@ -1245,8 +1254,7 @@ mod tests {
             rotation: 0.0,
             style: StyleId::default_slot(),
             content: NodeContent::Sticky {
-                tag: String::new(),
-                title: "B".into(),
+                markdown: "# B".into(),
             },
         };
         let shape = FreeElement {
@@ -1372,16 +1380,41 @@ mod tests {
             hit_test(&board, &rects, &edges, &ed, cam, port_right),
             HitTarget::Port(n0, Side::Right)
         );
-        // Right edge midpoint on the card border itself is clean East resize (not blocked by port!).
+        // Right edge midpoint and outer blue-outline zone (+7px at 100%) are clean East resize (not blocked by port!).
         let right_border_mid = Point2::new(r0.right(), r0.y + r0.h * 0.5);
         assert_eq!(
             hit_test(&board, &rects, &edges, &ed, cam, right_border_mid),
             HitTarget::Resize(Selectable::Node(n0), ResizeHandle::East)
         );
-        // Bottom-right corner of card hits SouthEast diagonal resize!
+        let right_outer_ring = Point2::new(r0.right() + 7.0, r0.y + r0.h * 0.5);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, right_outer_ring),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::East)
+        );
+        // Zoomed-out (35% overview): ports pull closer & shrink proportionally while border resize still hits cleanly.
+        let zoom_out = Camera::new(0.35, 0.0, 0.0);
+        assert!(port_outset_screen_px(0.35) < 12.0);
+        assert!(port_diameter_screen_px(0.35) < 8.0);
+        let port_right_zo_screen =
+            zoom_out.world_to_screen(node_port_world_pos(r0, 0.0, Side::Right, zoom_out.s));
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, zoom_out, port_right_zo_screen),
+            HitTarget::Port(n0, Side::Right)
+        );
+        let border_right_zo_screen = zoom_out.world_to_screen(right_border_mid);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, zoom_out, border_right_zo_screen),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::East)
+        );
+        // Bottom-right corner (including rounded-corner interior offset -9px, -9px) hits SouthEast resize!
         let card_se = Point2::new(r0.right(), r0.bottom());
         assert_eq!(
             hit_test(&board, &rects, &edges, &ed, cam, card_se),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::SouthEast)
+        );
+        let card_se_rounded = Point2::new(r0.right() - 9.0, r0.bottom() - 9.0);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, card_se_rounded),
             HitTarget::Resize(Selectable::Node(n0), ResizeHandle::SouthEast)
         );
         // Bottom edge of card hits South vertical resize!

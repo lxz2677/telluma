@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 use gpui::{FontWeight, Hsla, Rgba, Window};
 
 use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
-use crate::model::{Board, Node, NodeContent, NodeId, StyleId};
+use crate::model::{Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, parse_card_markdown};
 use crate::platform::{
     BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, measure_text_block,
     rasterize_surface, rasterize_text_block,
@@ -52,37 +52,15 @@ impl RasterTier {
     }
 }
 
-/// One baked dynamic list item or code line, positioned in world coordinates relative to its card.
-#[derive(Clone)]
-pub struct BakedItem {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub surface: BakedSurface,
-}
-
-/// Baked card textures at one [`RasterTier`].
+/// Baked card texture at one [`RasterTier`].
 #[derive(Clone)]
 pub struct BakedCard {
     pub world_w: f32,
     pub world_h: f32,
     pub rotation: f32,
     pub corner_radius: f32,
-    /// Single unified texture of the complete card (used whenever all items are settled).
+    /// Single unified Retina texture of the complete card.
     pub full: BakedSurface,
-    /// Lazily baked card chrome without dynamic items (used only during line-by-line reveal).
-    pub base: Option<BakedSurface>,
-    /// Lazily baked per-item textures matching `full` pixel-for-pixel.
-    pub items: Vec<BakedItem>,
-}
-
-struct ItemPlan {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    ops: Vec<DrawOp>,
 }
 
 struct CardPlan {
@@ -92,9 +70,7 @@ struct CardPlan {
     content_h: f32,
     rotation: f32,
     corner_radius: f32,
-    base_ops: Vec<DrawOp>,
-    full_ops: Vec<DrawOp>,
-    items: Vec<ItemPlan>,
+    ops: Vec<DrawOp>,
 }
 
 /// Session-wide cache of unified card plans, GPU card surfaces, and standalone label textures.
@@ -194,14 +170,10 @@ impl CardTextureCache {
     }
 
     /// Look up or lazily bake a card's GPU surface at the requested [`RasterTier`].
-    ///
-    /// When `need_item_layers` is `true` (only during active line-by-line reveal on this card),
-    /// also lazily bakes `base` + per-item surfaces from the exact same `CardPlan`.
     pub fn get_or_bake_card(
         &mut self,
         node: &Node,
         tier: RasterTier,
-        need_item_layers: bool,
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
     ) -> Option<&BakedCard> {
@@ -215,7 +187,7 @@ impl CardTextureCache {
                 plan.world_h,
                 plan.rotation,
                 tier.scale(),
-                &plan.full_ops,
+                &plan.ops,
             )?;
             self.cards.insert(
                 key,
@@ -225,48 +197,8 @@ impl CardTextureCache {
                     rotation: plan.rotation,
                     corner_radius: plan.corner_radius,
                     full,
-                    base: None,
-                    items: Vec::new(),
                 },
             );
-        }
-
-        if need_item_layers {
-            let needs_bake = self
-                .cards
-                .get(&key)
-                .is_some_and(|c| c.base.is_none());
-            if needs_bake {
-                let plan = self.plans.get(&node.id)?;
-                if !plan.items.is_empty() {
-                    let scale = tier.scale();
-                    let base = rasterize_surface(
-                        plan.world_w,
-                        plan.world_h,
-                        plan.rotation,
-                        scale,
-                        &plan.base_ops,
-                    )?;
-                    let mut baked_items = Vec::with_capacity(plan.items.len());
-                    for item in &plan.items {
-                        if let Some(surface) =
-                            rasterize_surface(item.w, item.h, 0.0, scale, &item.ops)
-                        {
-                            baked_items.push(BakedItem {
-                                x: item.x,
-                                y: item.y,
-                                w: item.w,
-                                h: item.h,
-                                surface,
-                            });
-                        }
-                    }
-                    if let Some(card) = self.cards.get_mut(&key) {
-                        card.base = Some(base);
-                        card.items = baked_items;
-                    }
-                }
-            }
         }
 
         self.cards.get(&key)
@@ -330,16 +262,9 @@ fn build_card_plan(
     code_lines: Option<&[Vec<CodeSpan>]>,
 ) -> CardPlan {
     match &node.content {
-        NodeContent::Text {
-            size,
-            tag,
-            title,
-            body,
-            items,
-            ..
-        } => plan_text_card(node, *size, tag, title, body, items, template),
-        NodeContent::Sticky { tag, title } => plan_sticky_card(node, tag, title, template),
-        NodeContent::Image { caption, sub, .. } => plan_image_card(node, caption, sub, template),
+        NodeContent::Text { size, markdown, .. } => plan_text_card(node, *size, markdown, template),
+        NodeContent::Sticky { markdown } => plan_sticky_card(node, markdown, template),
+        NodeContent::Image { markdown, .. } => plan_image_card(node, markdown, template),
         NodeContent::Code {
             lang,
             code,
@@ -351,13 +276,278 @@ fn build_card_plan(
     }
 }
 
+/// Shared layout parameters for rendering Markdown blocks inside `Text`, `Sticky`, and `Image` cards.
+struct MarkdownRenderMetrics {
+    x: f32,
+    start_y: f32,
+    inner_w: f32,
+    tag_size: f32,
+    title_size: f32,
+    title_weight: FontWeight,
+    title_line_height: f32,
+    body_size: f32,
+    body_line_height: f32,
+    list_line_height: f32,
+    block_gap: f32,
+    list_item_gap: f32,
+    list_number_size: f32,
+    list_number_width: f32,
+    list_number_gap: f32,
+    tag_color: [f32; 4],
+    title_color: [f32; 4],
+    body_color: [f32; 4],
+    num_color: [f32; 4],
+    is_dark: bool,
+}
+
+/// Lay out `markdown` blocks into draw ops, returning `(ops, total_height)`.
+fn layout_markdown_blocks(
+    markdown: &str,
+    m: &MarkdownRenderMetrics,
+    template: &Template,
+) -> (Vec<DrawOp>, f32) {
+    let mut base_ops = Vec::new();
+    let mut y = m.start_y;
+    let mut prev_was_list = false;
+    let mut has_prev_block = false;
+
+    let item_x_off = m.list_number_width + m.list_number_gap;
+    let item_w = (m.inner_w - item_x_off).max(20.0);
+    let list_lh = m.body_size * m.list_line_height;
+
+    for block in parse_card_markdown(markdown) {
+        let is_list = matches!(
+            block,
+            MarkdownBlock::BulletItem(_) | MarkdownBlock::OrderedItem { .. }
+        );
+        if has_prev_block {
+            if is_list && prev_was_list {
+                y += m.list_item_gap;
+            } else {
+                y += m.block_gap;
+            }
+        }
+
+        match block {
+            MarkdownBlock::Tag(tag) => {
+                let lh = m.tag_size * 1.35;
+                let (_, h) = measure_text_block(&TextRasterSpec {
+                    text: &tag,
+                    mono: false,
+                    font_size: m.tag_size,
+                    font_weight: FontWeight::MEDIUM.0,
+                    line_height: lh,
+                    color: m.tag_color,
+                    max_width: Some(m.inner_w),
+                    spans: &[],
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y,
+                    max_width: Some(m.inner_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: tag,
+                    mono: false,
+                    font_size: m.tag_size,
+                    font_weight: FontWeight::MEDIUM.0,
+                    line_height: lh,
+                    color: m.tag_color,
+                    spans: Vec::new(),
+                });
+                y += h;
+            }
+            MarkdownBlock::Heading1(title) => {
+                let lh = m.title_size * m.title_line_height;
+                let (_, h) = measure_text_block(&TextRasterSpec {
+                    text: &title,
+                    mono: false,
+                    font_size: m.title_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    max_width: Some(m.inner_w),
+                    spans: &[],
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y,
+                    max_width: Some(m.inner_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: title,
+                    mono: false,
+                    font_size: m.title_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    spans: Vec::new(),
+                });
+                y += h;
+            }
+            MarkdownBlock::Heading2(sub) => {
+                let h2_size = (m.title_size * 0.78).max(m.body_size + 1.5);
+                let lh = h2_size * m.title_line_height;
+                let (_, h) = measure_text_block(&TextRasterSpec {
+                    text: &sub,
+                    mono: false,
+                    font_size: h2_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    max_width: Some(m.inner_w),
+                    spans: &[],
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y,
+                    max_width: Some(m.inner_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: sub,
+                    mono: false,
+                    font_size: h2_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    spans: Vec::new(),
+                });
+                y += h;
+            }
+            MarkdownBlock::Paragraph(body) => {
+                let lh = m.body_size * m.body_line_height;
+                let (plain, spans) = build_inline_spans(&body, m.is_dark, template);
+                let (_, h) = measure_text_block(&TextRasterSpec {
+                    text: &plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: lh,
+                    color: m.body_color,
+                    max_width: Some(m.inner_w),
+                    spans: &spans,
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y,
+                    max_width: Some(m.inner_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: lh,
+                    color: m.body_color,
+                    spans,
+                });
+                y += h;
+            }
+            MarkdownBlock::BulletItem(text) => {
+                let (plain, spans) = build_inline_spans(&text, m.is_dark, template);
+                let (_, th) = measure_text_block(&TextRasterSpec {
+                    text: &plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: list_lh,
+                    color: m.body_color,
+                    max_width: Some(item_w),
+                    spans: &spans,
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                let row_h = th.max(list_lh);
+                base_ops.push(DrawOp::Text {
+                    x: m.x + 2.0,
+                    y,
+                    max_width: None,
+                    clip_width: Some(m.list_number_width),
+                    align_right_to: None,
+                    text: "•".into(),
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::SEMIBOLD.0,
+                    line_height: list_lh,
+                    color: m.num_color,
+                    spans: Vec::new(),
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x + item_x_off,
+                    y,
+                    max_width: Some(item_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: list_lh,
+                    color: m.body_color,
+                    spans,
+                });
+                y += row_h;
+            }
+            MarkdownBlock::OrderedItem { number, text } => {
+                let (plain, spans) = build_inline_spans(&text, m.is_dark, template);
+                let (_, th) = measure_text_block(&TextRasterSpec {
+                    text: &plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: list_lh,
+                    color: m.body_color,
+                    max_width: Some(item_w),
+                    spans: &spans,
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                let row_h = th.max(list_lh);
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y: y + 0.5,
+                    max_width: None,
+                    clip_width: Some(m.list_number_width),
+                    align_right_to: None,
+                    text: format!("{number}"),
+                    mono: false,
+                    font_size: m.list_number_size,
+                    font_weight: FontWeight::SEMIBOLD.0,
+                    line_height: list_lh,
+                    color: m.num_color,
+                    spans: Vec::new(),
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x + item_x_off,
+                    y,
+                    max_width: Some(item_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: list_lh,
+                    color: m.body_color,
+                    spans,
+                });
+                y += row_h;
+            }
+        }
+
+        has_prev_block = true;
+        prev_was_list = is_list;
+    }
+
+    (base_ops, (y - m.start_y).max(0.0))
+}
+
 fn plan_text_card(
     node: &Node,
     size: crate::model::TextSize,
-    tag: &str,
-    title: &str,
-    body: &str,
-    items: &[String],
+    markdown: &str,
     template: &Template,
 ) -> CardPlan {
     let style = template.card_style(&node.style);
@@ -367,295 +557,38 @@ fn plan_text_card(
     let pad = preset.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
-    let mut base_ops = Vec::new();
-    let mut item_plans = Vec::new();
-    let mut y = pad;
-    let mut has_prev_block = false;
-
-    if !tag.is_empty() {
-        let lh = m.tag_size * 1.35;
-        let color = hsla_to_rgba(style.tag);
-        let (_, h) = measure_text_block(&TextRasterSpec {
-            text: tag,
-            mono: false,
-            font_size: m.tag_size,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            max_width: Some(inner_w),
-            spans: &[],
-            scale: STANDARD_RASTER_SCALE,
-        });
-        base_ops.push(DrawOp::Text {
+    let (content_ops, blocks_h) = layout_markdown_blocks(
+        markdown,
+        &MarkdownRenderMetrics {
             x: pad,
-            y,
-            max_width: Some(inner_w),
-            clip_width: None,
-            align_right_to: None,
-            text: tag.to_string(),
-            mono: false,
-            font_size: m.tag_size,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            spans: Vec::new(),
-        });
-        y += h;
-        has_prev_block = true;
-    }
+            start_y: pad,
+            inner_w,
+            tag_size: m.tag_size,
+            title_size: preset.title_size,
+            title_weight: FontWeight::SEMIBOLD,
+            title_line_height: m.title_line_height,
+            body_size: preset.body_size,
+            body_line_height: m.body_line_height,
+            list_line_height: m.list_line_height,
+            block_gap: m.block_gap,
+            list_item_gap: m.list_item_gap,
+            list_number_size: m.list_number_size,
+            list_number_width: m.list_number_width,
+            list_number_gap: m.list_number_gap,
+            tag_color: hsla_to_rgba(style.tag),
+            title_color: hsla_to_rgba(style.text),
+            body_color: hsla_to_rgba(style.body),
+            num_color: hsla_to_rgba(if is_dark {
+                template.highlight
+            } else {
+                template.list_number
+            }),
+            is_dark,
+        },
+        template,
+    );
 
-    if !title.is_empty() {
-        if has_prev_block {
-            y += m.block_gap;
-        }
-        let lh = preset.title_size * m.title_line_height;
-        let color = hsla_to_rgba(style.text);
-        let (_, h) = measure_text_block(&TextRasterSpec {
-            text: title,
-            mono: false,
-            font_size: preset.title_size,
-            font_weight: FontWeight::SEMIBOLD.0,
-            line_height: lh,
-            color,
-            max_width: Some(inner_w),
-            spans: &[],
-            scale: STANDARD_RASTER_SCALE,
-        });
-        base_ops.push(DrawOp::Text {
-            x: pad,
-            y,
-            max_width: Some(inner_w),
-            clip_width: None,
-            align_right_to: None,
-            text: title.to_string(),
-            mono: false,
-            font_size: preset.title_size,
-            font_weight: FontWeight::SEMIBOLD.0,
-            line_height: lh,
-            color,
-            spans: Vec::new(),
-        });
-        y += h;
-        has_prev_block = true;
-    }
-
-    if !body.is_empty() {
-        if has_prev_block {
-            y += m.block_gap;
-        }
-        let lh = preset.body_size * m.body_line_height;
-        let color = hsla_to_rgba(style.body);
-        let (plain, spans) = build_inline_spans(body, is_dark, template);
-        let (_, h) = measure_text_block(&TextRasterSpec {
-            text: &plain,
-            mono: false,
-            font_size: preset.body_size,
-            font_weight: FontWeight::NORMAL.0,
-            line_height: lh,
-            color,
-            max_width: Some(inner_w),
-            spans: &spans,
-            scale: STANDARD_RASTER_SCALE,
-        });
-        base_ops.push(DrawOp::Text {
-            x: pad,
-            y,
-            max_width: Some(inner_w),
-            clip_width: None,
-            align_right_to: None,
-            text: plain,
-            mono: false,
-            font_size: preset.body_size,
-            font_weight: FontWeight::NORMAL.0,
-            line_height: lh,
-            color,
-            spans,
-        });
-        y += h;
-        has_prev_block = true;
-    }
-
-    if !items.is_empty() {
-        if has_prev_block {
-            y += m.block_gap;
-        }
-        let item_x_off = m.list_number_width + m.list_number_gap;
-        let item_w = (inner_w - item_x_off).max(20.0);
-        let body_lh = preset.body_size * m.list_line_height;
-        let body_color = hsla_to_rgba(style.body);
-        let num_color = hsla_to_rgba(if is_dark {
-            template.highlight
-        } else {
-            template.list_number
-        });
-        // Both numeral and body center inside `body_lh`; tiny optical nudge aligns their baselines.
-        let num_y_off = 0.5_f32;
-
-        for (idx, item) in items.iter().enumerate() {
-            if idx > 0 {
-                y += m.list_item_gap;
-            }
-            let (plain, spans) = build_inline_spans(item, is_dark, template);
-            let (_, th) = measure_text_block(&TextRasterSpec {
-                text: &plain,
-                mono: false,
-                font_size: preset.body_size,
-                font_weight: FontWeight::NORMAL.0,
-                line_height: body_lh,
-                color: body_color,
-                max_width: Some(item_w),
-                spans: &spans,
-                scale: STANDARD_RASTER_SCALE,
-            });
-            let row_h = th.max(body_lh);
-            let ops = vec![
-                DrawOp::Text {
-                    x: 0.0,
-                    y: num_y_off,
-                    max_width: None,
-                    clip_width: Some(m.list_number_width),
-                    align_right_to: None,
-                    text: format!("{}", idx + 1),
-                    mono: false,
-                    font_size: m.list_number_size,
-                    font_weight: FontWeight::SEMIBOLD.0,
-                    line_height: body_lh,
-                    color: num_color,
-                    spans: Vec::new(),
-                },
-                DrawOp::Text {
-                    x: item_x_off,
-                    y: 0.0,
-                    max_width: Some(item_w),
-                    clip_width: None,
-                    align_right_to: None,
-                    text: plain,
-                    mono: false,
-                    font_size: preset.body_size,
-                    font_weight: FontWeight::NORMAL.0,
-                    line_height: body_lh,
-                    color: body_color,
-                    spans,
-                },
-            ];
-            item_plans.push(ItemPlan {
-                x: pad,
-                y,
-                w: inner_w,
-                h: row_h,
-                ops,
-            });
-            y += row_h;
-        }
-    }
-
-    let content_h = (y + pad).ceil();
-    let world_h = content_h.max(node.min_h).ceil();
-    let bg_op = DrawOp::RoundedRect {
-        x: 0.0,
-        y: 0.0,
-        w: node.w,
-        h: world_h,
-        radius: style.radius,
-        fill: Some(hsla_to_rgba(style.bg)),
-        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
-    };
-
-    let mut full_base = Vec::with_capacity(base_ops.len() + 1);
-    full_base.push(bg_op);
-    full_base.extend(base_ops);
-
-    let full_ops = compose_full_ops(&full_base, &item_plans);
-    CardPlan {
-        world_w: node.w,
-        world_h,
-        content_h,
-        rotation: node.rotation,
-        corner_radius: style.radius,
-        base_ops: full_base,
-        full_ops,
-        items: item_plans,
-    }
-}
-
-fn plan_sticky_card(node: &Node, tag: &str, title: &str, template: &Template) -> CardPlan {
-    let style = template.card_style(&node.style);
-    let m = &template.sticky_metrics;
-    let pad = m.padding;
-    let inner_w = (node.w - pad * 2.0).max(20.0);
-
-    let mut content_ops = Vec::new();
-    let mut y = pad;
-    let mut has_prev = false;
-
-    if !tag.is_empty() {
-        let tag_sz = template.text_metrics.tag_size;
-        let lh = tag_sz * 1.35;
-        let color = hsla_to_rgba(style.tag);
-        let (_, h) = measure_text_block(&TextRasterSpec {
-            text: tag,
-            mono: false,
-            font_size: tag_sz,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            max_width: Some(inner_w),
-            spans: &[],
-            scale: STANDARD_RASTER_SCALE,
-        });
-        content_ops.push(DrawOp::Text {
-            x: pad,
-            y,
-            max_width: Some(inner_w),
-            clip_width: None,
-            align_right_to: None,
-            text: tag.to_string(),
-            mono: false,
-            font_size: tag_sz,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            spans: Vec::new(),
-        });
-        y += h;
-        has_prev = true;
-    }
-
-    if !title.is_empty() {
-        if has_prev {
-            y += m.block_gap;
-        }
-        let lh = m.title_size * m.title_line_height;
-        let color = hsla_to_rgba(style.text);
-        let (_, h) = measure_text_block(&TextRasterSpec {
-            text: title,
-            mono: false,
-            font_size: m.title_size,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            max_width: Some(inner_w),
-            spans: &[],
-            scale: STANDARD_RASTER_SCALE,
-        });
-        content_ops.push(DrawOp::Text {
-            x: pad,
-            y,
-            max_width: Some(inner_w),
-            clip_width: None,
-            align_right_to: None,
-            text: title.to_string(),
-            mono: false,
-            font_size: m.title_size,
-            font_weight: FontWeight::MEDIUM.0,
-            line_height: lh,
-            color,
-            spans: Vec::new(),
-        });
-        y += h;
-    }
-
-    let content_h = (y + pad).ceil();
+    let content_h = (pad + blocks_h + pad).ceil();
     let world_h = content_h.max(node.min_h).ceil();
     let mut ops = Vec::with_capacity(content_ops.len() + 1);
     ops.push(DrawOp::RoundedRect {
@@ -675,68 +608,121 @@ fn plan_sticky_card(node: &Node, tag: &str, title: &str, template: &Template) ->
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
-        base_ops: ops.clone(),
-        full_ops: ops,
-        items: Vec::new(),
+        ops,
     }
 }
 
-fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -> CardPlan {
+fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPlan {
     let style = template.card_style(&node.style);
-    let m = &template.image_metrics;
+    let m = &template.sticky_metrics;
+    let tm = &template.text_metrics;
+    let is_dark = style.id.as_str() == StyleId::DARK_ID;
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
-    // Measure caption/subtitle block first so stretching `min_h` expands the image box cleanly.
+    let (content_ops, blocks_h) = layout_markdown_blocks(
+        markdown,
+        &MarkdownRenderMetrics {
+            x: pad,
+            start_y: pad,
+            inner_w,
+            tag_size: tm.tag_size,
+            title_size: m.title_size,
+            title_weight: FontWeight::MEDIUM,
+            title_line_height: m.title_line_height,
+            body_size: 16.0,
+            body_line_height: 1.5,
+            list_line_height: 1.45,
+            block_gap: m.block_gap,
+            list_item_gap: 6.0,
+            list_number_size: tm.list_number_size,
+            list_number_width: tm.list_number_width,
+            list_number_gap: tm.list_number_gap,
+            tag_color: hsla_to_rgba(style.tag),
+            title_color: hsla_to_rgba(style.text),
+            body_color: hsla_to_rgba(style.body),
+            num_color: hsla_to_rgba(if is_dark {
+                template.highlight
+            } else {
+                template.list_number
+            }),
+            is_dark,
+        },
+        template,
+    );
+
+    let content_h = (pad + blocks_h + pad).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
+    let mut ops = Vec::with_capacity(content_ops.len() + 1);
+    ops.push(DrawOp::RoundedRect {
+        x: 0.0,
+        y: 0.0,
+        w: node.w,
+        h: world_h,
+        radius: style.radius,
+        fill: Some(hsla_to_rgba(style.bg)),
+        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+    });
+    ops.extend(content_ops);
+
+    CardPlan {
+        world_w: node.w,
+        world_h,
+        content_h,
+        rotation: node.rotation,
+        corner_radius: style.radius,
+        ops,
+    }
+}
+
+fn plan_image_card(node: &Node, markdown: &str, template: &Template) -> CardPlan {
+    let style = template.card_style(&node.style);
+    let m = &template.image_metrics;
+    let tm = &template.text_metrics;
+    let is_dark = style.id.as_str() == StyleId::DARK_ID;
+    let pad = m.padding;
+    let inner_w = (node.w - pad * 2.0).max(20.0);
     let meta_x = pad + 6.0;
     let meta_w = (inner_w - 12.0).max(20.0);
-    let mut meta_h = 0.0_f32;
-    let mut caption_h = 0.0_f32;
-    let mut sub_h = 0.0_f32;
 
-    if !caption.is_empty() || !sub.is_empty() {
-        meta_h += m.block_gap;
-        if !caption.is_empty() {
-            let lh = m.caption_size * 1.35;
-            let (_, h) = measure_text_block(&TextRasterSpec {
-                text: caption,
-                mono: false,
-                font_size: m.caption_size,
-                font_weight: FontWeight::MEDIUM.0,
-                line_height: lh,
-                color: hsla_to_rgba(style.text),
-                max_width: Some(meta_w),
-                spans: &[],
-                scale: STANDARD_RASTER_SCALE,
-            });
-            caption_h = h;
-            meta_h += h;
-            if !sub.is_empty() {
-                meta_h += 4.0;
-            }
-        }
-        if !sub.is_empty() {
-            let lh = m.sub_size * 1.35;
-            let (_, h) = measure_text_block(&TextRasterSpec {
-                text: sub,
-                mono: false,
-                font_size: m.sub_size,
-                font_weight: FontWeight::NORMAL.0,
-                line_height: lh,
-                color: hsla_to_rgba(style.tag),
-                max_width: Some(meta_w),
-                spans: &[],
-                scale: STANDARD_RASTER_SCALE,
-            });
-            sub_h = h;
-            meta_h += h;
-        }
-        meta_h += 4.0;
-    }
+    let md_metrics = MarkdownRenderMetrics {
+        x: meta_x,
+        start_y: 0.0,
+        inner_w: meta_w,
+        tag_size: tm.tag_size,
+        title_size: m.caption_size,
+        title_weight: FontWeight::MEDIUM,
+        title_line_height: 1.35,
+        body_size: m.sub_size,
+        body_line_height: 1.4,
+        list_line_height: 1.4,
+        block_gap: 5.0,
+        list_item_gap: 4.0,
+        list_number_size: 12.5,
+        list_number_width: 16.0,
+        list_number_gap: 6.0,
+        tag_color: hsla_to_rgba(style.tag),
+        title_color: hsla_to_rgba(style.text),
+        body_color: hsla_to_rgba(style.tag),
+        num_color: hsla_to_rgba(if is_dark {
+            template.highlight
+        } else {
+            template.list_number
+        }),
+        is_dark,
+    };
 
-    let content_h = (pad + m.image_height + meta_h + pad).ceil();
+    // Measure Markdown caption block first so stretching `min_h` expands the image box cleanly.
+    let (raw_md_ops, md_h) = layout_markdown_blocks(markdown, &md_metrics, template);
+    let meta_total_h = if md_h > 0.0 {
+        m.block_gap + md_h + 4.0
+    } else {
+        0.0
+    };
+
+    let content_h = (pad + m.image_height + meta_total_h + pad).ceil();
     let world_h = content_h.max(node.min_h).ceil();
-    let img_h = (world_h - pad * 2.0 - meta_h).max(m.image_height);
+    let img_h = (world_h - pad * 2.0 - meta_total_h).max(m.image_height);
 
     let mut content_ops = Vec::new();
     let mut y = pad;
@@ -781,44 +767,10 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
     });
     y += img_h;
 
-    if !caption.is_empty() || !sub.is_empty() {
-        y += m.block_gap;
-        if !caption.is_empty() {
-            content_ops.push(DrawOp::Text {
-                x: meta_x,
-                y,
-                max_width: Some(meta_w),
-                clip_width: None,
-                align_right_to: None,
-                text: caption.to_string(),
-                mono: false,
-                font_size: m.caption_size,
-                font_weight: FontWeight::MEDIUM.0,
-                line_height: m.caption_size * 1.35,
-                color: hsla_to_rgba(style.text),
-                spans: Vec::new(),
-            });
-            y += caption_h;
-            if !sub.is_empty() {
-                y += 4.0;
-            }
-        }
-        if !sub.is_empty() {
-            content_ops.push(DrawOp::Text {
-                x: meta_x,
-                y,
-                max_width: Some(meta_w),
-                clip_width: None,
-                align_right_to: None,
-                text: sub.to_string(),
-                mono: false,
-                font_size: m.sub_size,
-                font_weight: FontWeight::NORMAL.0,
-                line_height: m.sub_size * 1.35,
-                color: hsla_to_rgba(style.tag),
-                spans: Vec::new(),
-            });
-            let _ = sub_h;
+    if md_h > 0.0 {
+        let md_y = y + m.block_gap;
+        for op in raw_md_ops {
+            content_ops.push(offset_draw_op(&op, 0.0, md_y));
         }
     }
 
@@ -840,9 +792,7 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
-        base_ops: ops.clone(),
-        full_ops: ops,
-        items: Vec::new(),
+        ops,
     }
 }
 
@@ -1003,17 +953,15 @@ fn plan_code_card(
     let num_color = hsla_to_rgba(ct.line_number_color);
     let default_code_color = hsla_to_rgba(ct.colors.default);
 
-    let mut item_plans = Vec::with_capacity(raw_lines.len());
     for (line_idx, raw_line) in raw_lines.iter().enumerate() {
         let row_y = box_y + ct.code_pad_y + line_idx as f32 * (line_h + line_gap);
-        let mut ops = Vec::with_capacity(2);
         if line_numbers {
-            ops.push(DrawOp::Text {
-                x: 0.0,
-                y: 0.0,
+            base_ops.push(DrawOp::Text {
+                x: row_x,
+                y: row_y,
                 max_width: None,
                 clip_width: None,
-                align_right_to: Some((ct.line_number_width - 10.0).max(4.0)),
+                align_right_to: Some(row_x + (ct.line_number_width - 10.0).max(4.0)),
                 text: format!("{}", line_idx + 1),
                 mono: true,
                 font_size: ct.font_size,
@@ -1040,9 +988,9 @@ fn plan_code_card(
             })
             .unwrap_or_default();
 
-        ops.push(DrawOp::Text {
-            x: code_x_off,
-            y: 0.0,
+        base_ops.push(DrawOp::Text {
+            x: row_x + code_x_off,
+            y: row_y,
             max_width: None,
             clip_width: Some(code_clip_w),
             align_right_to: None,
@@ -1054,37 +1002,16 @@ fn plan_code_card(
             color: default_code_color,
             spans,
         });
-
-        item_plans.push(ItemPlan {
-            x: row_x,
-            y: row_y,
-            w: row_w,
-            h: line_h,
-            ops,
-        });
     }
 
-    let full_ops = compose_full_ops(&base_ops, &item_plans);
     CardPlan {
         world_w: node.w,
         world_h,
         content_h,
         rotation: node.rotation,
         corner_radius: ct.outer_radius,
-        base_ops,
-        full_ops,
-        items: item_plans,
+        ops: base_ops,
     }
-}
-
-fn compose_full_ops(base_ops: &[DrawOp], items: &[ItemPlan]) -> Vec<DrawOp> {
-    let mut out = base_ops.to_vec();
-    for item in items {
-        for op in &item.ops {
-            out.push(offset_draw_op(op, item.x, item.y));
-        }
-    }
-    out
 }
 
 fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
@@ -1212,12 +1139,6 @@ fn hash_label(
 
 fn drop_baked_card(card: BakedCard, window: &mut Window) {
     let _ = window.drop_image(card.full.image);
-    if let Some(base) = card.base {
-        let _ = window.drop_image(base.image);
-    }
-    for item in card.items {
-        let _ = window.drop_image(item.surface.image);
-    }
 }
 
 /// Hash a node's visual appearance (excluding `x, y` position) so dragging never rebakes textures.
@@ -1229,36 +1150,21 @@ fn hash_node_visual_content(node: &Node, template: &Template) -> u64 {
     node.rotation.to_bits().hash(&mut h);
     node.style.hash(&mut h);
     match &node.content {
-        NodeContent::Text {
-            size,
-            tag,
-            title,
-            body,
-            items,
-            ..
-        } => {
+        NodeContent::Text { size, markdown, .. } => {
             0u8.hash(&mut h);
             size.hash(&mut h);
-            tag.hash(&mut h);
-            title.hash(&mut h);
-            body.hash(&mut h);
-            items.hash(&mut h);
+            markdown.hash(&mut h);
         }
-        NodeContent::Sticky { tag, title } => {
+        NodeContent::Sticky { markdown } => {
             1u8.hash(&mut h);
-            tag.hash(&mut h);
-            title.hash(&mut h);
+            markdown.hash(&mut h);
         }
         NodeContent::Image {
-            asset,
-            caption,
-            sub,
-            ..
+            asset, markdown, ..
         } => {
             2u8.hash(&mut h);
             asset.hash(&mut h);
-            caption.hash(&mut h);
-            sub.hash(&mut h);
+            markdown.hash(&mut h);
         }
         NodeContent::Code {
             lang,

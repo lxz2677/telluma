@@ -2,16 +2,18 @@
 //! dot-grid background, unified Retina card surfaces, Bezier edges, edit selection & snapping,
 //! smooth camera flight, and playback HUD.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, BoxShadow, Context, Corners, CursorStyle, FocusHandle, Focusable, FontWeight,
-    Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, PinchEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta,
-    ScrollEvent, Task, Window, WindowControlArea, actions, canvas, div, fill, point, prelude::*,
-    px, size,
+    App, Bounds, BoxShadow, Context, Corners, CursorStyle, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, PinchEvent, Pixels, Point, RenderImage, Rgba,
+    ScrollDelta, ScrollEvent, Subscription, Task, Window, WindowControlArea, actions, canvas, div,
+    fill, point, prelude::*, px, size,
 };
 use image::{Frame, RgbaImage};
 
@@ -21,9 +23,9 @@ use crate::engine::{
     PORT_DRAG_THRESHOLD_SCREEN_PX, PlayerState, Point2, Rect, ResizeHandle, Selectable, Size2,
     SnapGuide, compute_edges, compute_resize_snap, compute_resized_rect, compute_snap,
     default_free_for_tool, default_node_for_tool, highlight_code_lines, hit_test,
-    node_port_world_pos, point_in_node_port_halo, point_in_rotated_rect,
+    node_port_world_pos, point_in_rotated_rect,
 };
-use crate::model::{Board, FreeContent, NodeContent, NodeId, Side};
+use crate::model::{Board, EdgeId, FreeContent, FreeId, NodeContent, NodeId, Side};
 use crate::theme::{Template, UiTheme};
 
 use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
@@ -33,12 +35,25 @@ use super::edit_chrome::{
     render_floating_toolbar, render_popup_menu, render_tool_strip,
 };
 use super::icons::{icon_minus, icon_play, icon_plus, icon_redo, icon_undo};
+use super::inline_editor::{
+    InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
+    render_inline_editor,
+};
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
-    render_ports_layer, render_snap_guides_layer, render_wire_preview_layer,
+    render_ports_layer, render_resize_affordance_layer, render_snap_guides_layer,
+    render_wire_preview_layer,
+};
+use super::order_panel::{
+    ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
+    OrderDropTarget, OrderPanelCallbacks, OrderPanelLayout, TOOL_STRIP_LEFT_CLOSED,
+    TOOL_STRIP_LEFT_OPEN, render_order_drag_ghost, render_order_panel, render_order_toggle_pill,
 };
 use super::play_anim::PlayAnimState;
 use super::play_hud::{HudCallbacks, render_play_hud};
+use super::text_field::{
+    EnterMode, TextField, TextFieldEvent, register_text_field_keybindings,
+};
 
 /// Number of dots per side in the pre-baked Retina GPU tile (`12 × 12 = 144` dots per sprite).
 const TILE_DOT_COUNT: u32 = 12;
@@ -64,6 +79,7 @@ actions!(
         EditRedo,
         EditDelete,
         EditEscape,
+        EditText,
         ToolSelect,
         ToolText,
         ToolImage,
@@ -71,6 +87,7 @@ actions!(
         ToolSticky,
         ConnectSelected,
         MergeSelectedStep,
+        ToggleOrderPanel,
         PlayNext,
         PlayPrev,
         PlayHome,
@@ -79,8 +96,9 @@ actions!(
     ]
 );
 
-/// Register all canvas edit and playback keybindings on the GPUI application.
+/// Register all canvas edit, inline text-field, and playback keybindings on the GPUI application.
 pub fn register_canvas_keybindings(cx: &mut App) {
+    register_text_field_keybindings(cx);
     cx.bind_keys([
         // Shared
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
@@ -96,6 +114,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("backspace", EditDelete, Some("Edit")),
         KeyBinding::new("delete", EditDelete, Some("Edit")),
         KeyBinding::new("escape", EditEscape, Some("Edit")),
+        KeyBinding::new("enter", EditText, Some("Edit")),
         KeyBinding::new("v", ToolSelect, Some("Edit")),
         KeyBinding::new("t", ToolText, Some("Edit")),
         KeyBinding::new("i", ToolImage, Some("Edit")),
@@ -103,6 +122,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("s", ToolSticky, Some("Edit")),
         KeyBinding::new("l", ConnectSelected, Some("Edit")),
         KeyBinding::new("g", MergeSelectedStep, Some("Edit")),
+        KeyBinding::new("cmd-\\", ToggleOrderPanel, Some("Edit")),
         // Playback mode
         KeyBinding::new("right", PlayNext, Some("Play")),
         KeyBinding::new("down", PlayNext, Some("Play")),
@@ -211,10 +231,17 @@ pub struct CanvasView {
     drag: Option<DragSession>,
     /// Active floating popup / context menu in edit mode.
     active_menu: Option<ActiveMenu>,
+    /// Active inline text-editing session (mounted over one card, free label/frame, or edge pill).
+    inline_edit: Option<InlineEditSession>,
+    /// Whether the collapsible left Playback Order panel (`⌘\`) is open.
+    /// Also controls whether playback step badges appear on canvas cards.
+    order_panel_open: bool,
+    /// Active pointer-driven drag gesture inside the playback order panel.
+    order_drag: Option<OrderDragState>,
+    /// Captured live screen-space bounds of rows & chips inside the playback order panel.
+    order_layout: Rc<RefCell<OrderPanelLayout>>,
     /// Active alignment snap guide lines while dragging or resizing.
     snap_guides: Vec<SnapGuide>,
-    /// Whether playback step badges are overlaid on cards (enabled when ordering playback in Phase 4).
-    show_step_badges: bool,
     /// Transient bottom-center status toast (e.g. `"已撤销"`, `"已重做"`).
     toast_message: Option<String>,
     _toast_timer: Option<Task<()>>,
@@ -251,8 +278,11 @@ impl CanvasView {
             editor: EditorState::new(),
             drag: None,
             active_menu: None,
+            inline_edit: None,
+            order_panel_open: false,
+            order_drag: None,
+            order_layout: Rc::new(RefCell::new(OrderPanelLayout::default())),
             snap_guides: Vec::new(),
-            show_step_badges: false,
             toast_message: None,
             _toast_timer: None,
             play: None,
@@ -325,10 +355,53 @@ impl CanvasView {
     }
 
     fn compute_fit_camera(&self, viewport: Size2) -> Camera {
+        let left_inset = if self.order_panel_open { 330.0 } else { 80.0 };
         match self.board_bounds() {
-            Some(bounds) => Camera::fit_edit_bounds(viewport, bounds, 80.0),
+            Some(bounds) => Camera::fit_edit_bounds(viewport, bounds, left_inset),
             None => Camera::centered_origin(viewport),
         }
+    }
+
+    /// Smoothly fly the edit-mode camera (`600ms`) so `node_ids` occupy ~60% of the visible canvas.
+    fn focus_nodes_in_edit_mode(
+        &mut self,
+        node_ids: &[NodeId],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = Rect::union_all(
+            node_ids
+                .iter()
+                .filter_map(|id| self.node_rects_cache.get(id).copied()),
+        ) else {
+            return;
+        };
+        let viewport = Self::viewport_size2(window);
+        let left_inset = if self.order_panel_open {
+            ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0
+        } else {
+            0.0
+        };
+        let avail_w = (viewport.w - left_inset).max(200.0);
+        let avail_h = viewport.h.max(200.0);
+        let s = (avail_w * 0.60 / bounds.w.max(1.0))
+            .min(avail_h * 0.60 / bounds.h.max(1.0))
+            .clamp(crate::engine::MIN_ZOOM, 1.35);
+        let center = bounds.center();
+        let target = Camera::new(
+            s,
+            left_inset + avail_w * 0.5 - center.x * s,
+            avail_h * 0.5 - center.y * s,
+        );
+        let now = self.now_secs();
+        self.camera.animate_to_viewport(
+            target,
+            viewport,
+            now,
+            0.60,
+            self.template.motion.camera_easing,
+        );
+        cx.notify();
     }
 
     fn is_dragging_selection(&self) -> bool {
@@ -363,11 +436,13 @@ impl CanvasView {
             return;
         };
 
-        // Cancel any in-progress edit drag cleanly before entering playback.
+        // Commit any active inline text edit and cancel any in-progress edit drag cleanly.
+        self.commit_inline_edit(window, cx);
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
         }
         self.drag = None;
+        self.order_drag = None;
         self.active_menu = None;
         self.snap_guides.clear();
 
@@ -446,6 +521,22 @@ impl CanvasView {
 
     /// Reconcile animation timelines and fly the camera after mutating `PlayerState`.
     fn sync_playback(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_playback_inner(false, window, cx);
+    }
+
+    /// Snap all element visibility/reveal tracks immediately (zero intermediate card/edge animations)
+    /// while flying the camera smoothly to the new target (used for direct jumps like long-press `F`
+    /// click-jump, `Home`, and `End`).
+    fn sync_playback_jump(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_playback_inner(true, window, cx);
+    }
+
+    fn sync_playback_inner(
+        &mut self,
+        instant_elements: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = self.now_secs();
         let viewport = Self::viewport_size2(window);
         let motion = self.template.motion;
@@ -454,8 +545,13 @@ impl CanvasView {
         let Some(play) = &mut self.play else {
             return;
         };
-        play.anim
-            .sync(board, &self.node_rects_cache, &play.player, now, &motion);
+        if instant_elements {
+            play.anim
+                .snap_to_state(board, &self.node_rects_cache, &play.player);
+        } else {
+            play.anim
+                .sync(board, &self.node_rects_cache, &play.player, now, &motion);
+        }
         let target = play
             .player
             .target_camera(board, &self.node_rects_cache, viewport);
@@ -578,7 +674,8 @@ impl CanvasView {
         window.toggle_fullscreen();
     }
 
-    fn perform_undo(&mut self, cx: &mut Context<Self>) {
+    fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
         if self.store.undo() {
             self.drag = None;
             self.active_menu = None;
@@ -589,7 +686,8 @@ impl CanvasView {
         }
     }
 
-    fn perform_redo(&mut self, cx: &mut Context<Self>) {
+    fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
         if self.store.redo() {
             self.drag = None;
             self.active_menu = None;
@@ -600,16 +698,17 @@ impl CanvasView {
         }
     }
 
-    fn on_edit_undo(&mut self, _: &EditUndo, _window: &mut Window, cx: &mut Context<Self>) {
-        self.perform_undo(cx);
+    fn on_edit_undo(&mut self, _: &EditUndo, window: &mut Window, cx: &mut Context<Self>) {
+        self.perform_undo(window, cx);
     }
 
-    fn on_edit_redo(&mut self, _: &EditRedo, _window: &mut Window, cx: &mut Context<Self>) {
-        self.perform_redo(cx);
+    fn on_edit_redo(&mut self, _: &EditRedo, window: &mut Window, cx: &mut Context<Self>) {
+        self.perform_redo(window, cx);
     }
 
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
         self.active_menu = None;
+        self.order_drag = None;
         if let Some(edge_id) = self.editor.selected_edge.take() {
             if self.store.delete_edge(edge_id) {
                 cx.notify();
@@ -639,11 +738,33 @@ impl CanvasView {
     }
 
     fn on_edit_escape(&mut self, _: &EditEscape, _window: &mut Window, cx: &mut Context<Self>) {
-        let closed_menu = self.active_menu.take().is_some();
-        let changed = self.editor.escape();
-        if closed_menu || changed {
+        if self.order_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.active_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.editor.escape() {
             cx.notify();
         }
+    }
+
+    fn toggle_order_panel(&mut self, cx: &mut Context<Self>) {
+        self.active_menu = None;
+        self.order_drag = None;
+        self.order_panel_open = !self.order_panel_open;
+        cx.notify();
+    }
+
+    fn on_toggle_order_panel(
+        &mut self,
+        _: &ToggleOrderPanel,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_order_panel(cx);
     }
 
     fn set_edit_tool(&mut self, tool: EditTool, cx: &mut Context<Self>) {
@@ -727,34 +848,56 @@ impl CanvasView {
         self.merge_selected_into_step(cx);
     }
 
-    /// Place a new node or free element for `tool` centered at `world_pt`, then return to Select.
-    fn place_tool_at(&mut self, tool: EditTool, world_pt: Point2, cx: &mut Context<Self>) {
+    /// Place a new node or free element for `tool` centered at `world_pt`, then return to Select
+    /// and enter inline text editing immediately when the created type is text-editable (`docs/edit-mode.md`).
+    fn place_tool_at(
+        &mut self,
+        tool: EditTool,
+        world_pt: Point2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.active_menu = None;
+        self.editor.set_tool(EditTool::Select);
         if let Some(node) = default_node_for_tool(tool, world_pt, true) {
+            let should_edit = !matches!(node.content, NodeContent::Image { .. });
             let id = self.store.add_node(node);
             self.editor.select_only(Selectable::Node(id));
+            if should_edit {
+                self.begin_inline_edit_node(id, window, cx);
+                return;
+            }
         } else if let Some(free) = default_free_for_tool(tool, world_pt) {
+            let should_edit = matches!(
+                free.content,
+                FreeContent::Label { .. } | FreeContent::Frame { .. }
+            );
             let id = self.store.add_free(free);
             self.editor.select_only(Selectable::Free(id));
+            if should_edit {
+                self.begin_inline_edit_free(id, window, cx);
+                return;
+            }
         }
-        self.editor.set_tool(EditTool::Select);
         cx.notify();
     }
 
     /// Create a new node at `world_pt` (top edge 30px above `world_pt`) and connect `from_node` to it
-    /// in a single undo step (`docs/edit-mode.md`).
+    /// in a single undo step, then enter inline text editing for text-editable card types.
     fn create_and_connect_node(
         &mut self,
         from_node: NodeId,
         from_side: Side,
         tool: EditTool,
         world_pt: Point2,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.active_menu = None;
         let Some(node) = default_node_for_tool(tool, world_pt, false) else {
             return;
         };
+        let should_edit = !matches!(node.content, NodeContent::Image { .. });
         self.store.begin_edit();
         let new_id = self.store.add_node(node);
         self.store
@@ -762,7 +905,431 @@ impl CanvasView {
         self.store.finish_edit();
         self.editor.select_only(Selectable::Node(new_id));
         self.editor.set_tool(EditTool::Select);
+        if should_edit {
+            self.begin_inline_edit_node(new_id, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    // =========================================================================
+    // Inline text editing (cards, labels, frame titles, and edge labels)
+    // =========================================================================
+
+    fn on_edit_text(&mut self, _: &EditText, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        if let Some(eid) = self.editor.selected_edge {
+            self.begin_inline_edit_edge(eid, window, cx);
+        } else if let Some(nid) = self.editor.single_selected_node() {
+            self.begin_inline_edit_node(nid, window, cx);
+        } else if let Some(fid) = self.editor.single_selected_free() {
+            self.begin_inline_edit_free(fid, window, cx);
+        }
+    }
+
+    fn subscribe_simple_field(
+        &self,
+        field: &Entity<TextField>,
+        commit_on_enter: bool,
+        next_focus: Option<Entity<TextField>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(field, window, move |view, _entity, event, window, cx| {
+            match event {
+                TextFieldEvent::Changed(_) => {
+                    view.sync_inline_edit_to_store(cx);
+                }
+                TextFieldEvent::SubmitEnter => {
+                    if let Some(next) = &next_focus {
+                        let fh = next.read(cx).focus_handle(cx);
+                        window.focus(&fh, cx);
+                    } else if commit_on_enter {
+                        view.commit_inline_edit(window, cx);
+                    }
+                }
+                TextFieldEvent::CommitEdit => {
+                    view.commit_inline_edit(window, cx);
+                }
+            }
+        })
+    }
+
+    fn begin_inline_edit_node(
+        &mut self,
+        nid: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.order_drag = None;
+        self.drag = None;
+        self.snap_guides.clear();
+        self.editor.select_only(Selectable::Node(nid));
+
+        let Some(node) = self.store.board().node(nid).cloned() else {
+            return;
+        };
+        let s = self.current_camera().s;
+        let accent = self.ui_theme.accent;
+        let sans = self.template.fonts.sans;
+        let mono = self.template.fonts.mono;
+
+        self.store.begin_edit();
+
+        let (fields, subs, focus_target) = match &node.content {
+            NodeContent::Text { markdown, .. }
+            | NodeContent::Sticky { markdown }
+            | NodeContent::Image { markdown, .. } => {
+                let Some((inner_w_world, md_theme)) =
+                    markdown_card_metrics(&node, s, &self.template)
+                else {
+                    return;
+                };
+                let style = self.template.card_style(&node.style);
+                let is_dark = style.bg.l < 0.35;
+                let placeholder = match &node.content {
+                    NodeContent::Image { .. } => "# 图片说明（支持 Markdown）",
+                    NodeContent::Sticky { .. } => "写点什么…（支持 Markdown）",
+                    _ => "# 输入标题，支持 > 标签、- / 1. 列表、**加粗**",
+                };
+
+                let md_field = cx.new(|cx| {
+                    TextField::new(
+                        markdown.clone(),
+                        make_inline_field_config(
+                            placeholder,
+                            true,
+                            EnterMode::Newline,
+                            None,
+                            sans,
+                            md_theme.body_size_px,
+                            FontWeight::NORMAL,
+                            md_theme.body_line_height,
+                            md_theme.body_color,
+                            is_dark,
+                            accent,
+                            Some(inner_w_world * s),
+                            Some(md_theme),
+                        ),
+                        cx,
+                    )
+                });
+                let sub = self.subscribe_simple_field(&md_field, false, None, window, cx);
+                let focus = md_field.clone();
+                (
+                    InlineEditFields::MarkdownCard {
+                        node_id: nid,
+                        markdown: md_field,
+                    },
+                    vec![sub],
+                    focus,
+                )
+            }
+            NodeContent::Code {
+                title, file, code, ..
+            } => {
+                let ct = &self.template.code_theme;
+
+                let title_f = cx.new(|cx| {
+                    TextField::new(
+                        title.clone(),
+                        make_inline_field_config(
+                            "标题",
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            ct.title_size * s,
+                            FontWeight::MEDIUM,
+                            1.3,
+                            ct.title_color,
+                            true,
+                            accent,
+                            None,
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let file_f = cx.new(|cx| {
+                    TextField::new(
+                        file.clone(),
+                        make_inline_field_config(
+                            "文件名",
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            mono,
+                            ct.file_size * s,
+                            FontWeight::NORMAL,
+                            1.3,
+                            ct.file_color,
+                            true,
+                            accent,
+                            None,
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let code_f = cx.new(|cx| {
+                    TextField::new(
+                        code.clone(),
+                        make_inline_field_config(
+                            "输入代码…",
+                            true,
+                            EnterMode::Newline,
+                            Some(4),
+                            mono,
+                            ct.font_size * s,
+                            FontWeight::NORMAL,
+                            ct.line_height_ratio,
+                            ct.colors.default,
+                            true,
+                            accent,
+                            None,
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let subs = vec![
+                    self.subscribe_simple_field(&title_f, false, Some(file_f.clone()), window, cx),
+                    self.subscribe_simple_field(&file_f, false, Some(code_f.clone()), window, cx),
+                    self.subscribe_simple_field(&code_f, false, None, window, cx),
+                ];
+                let focus = code_f.clone();
+                (
+                    InlineEditFields::Code {
+                        node_id: nid,
+                        title: title_f,
+                        file: file_f,
+                        code: code_f,
+                    },
+                    subs,
+                    focus,
+                )
+            }
+        };
+
+        let fh = focus_target.read(cx).focus_handle(cx);
+        self.inline_edit = Some(InlineEditSession {
+            fields,
+            subscriptions: subs,
+        });
+        window.focus(&fh, cx);
         cx.notify();
+    }
+
+    fn begin_inline_edit_free(
+        &mut self,
+        fid: FreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(free) = self.store.board().free(fid).cloned() else {
+            return;
+        };
+        if !matches!(
+            free.content,
+            FreeContent::Label { .. } | FreeContent::Frame { .. }
+        ) {
+            return;
+        }
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.order_drag = None;
+        self.drag = None;
+        self.snap_guides.clear();
+        self.editor.select_only(Selectable::Free(fid));
+
+        let s = self.current_camera().s;
+        let accent = self.ui_theme.accent;
+        let sans = self.template.fonts.sans;
+        self.store.begin_edit();
+
+        let (fields, field) = match &free.content {
+            FreeContent::Label { text } => {
+                let f = cx.new(|cx| {
+                    TextField::new(
+                        text.clone(),
+                        make_inline_field_config(
+                            "纯文字",
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            self.template.free_label_size * s,
+                            FontWeight::SEMIBOLD,
+                            1.3,
+                            self.template.free_label_text,
+                            false,
+                            accent,
+                            Some(420.0 * s),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                (
+                    InlineEditFields::FreeLabel {
+                        free_id: fid,
+                        text: f.clone(),
+                    },
+                    f,
+                )
+            }
+            FreeContent::Frame { title } => {
+                let f = cx.new(|cx| {
+                    TextField::new(
+                        title.clone(),
+                        make_inline_field_config(
+                            "分组名称",
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            13.0 * s,
+                            FontWeight::MEDIUM,
+                            1.35,
+                            self.template.frame_label_text,
+                            false,
+                            accent,
+                            Some(200.0 * s),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                (
+                    InlineEditFields::FreeFrame {
+                        free_id: fid,
+                        title: f.clone(),
+                    },
+                    f,
+                )
+            }
+            FreeContent::Shape { .. } => return,
+        };
+
+        let sub = self.subscribe_simple_field(&field, true, None, window, cx);
+        let fh = field.read(cx).focus_handle(cx);
+        self.inline_edit = Some(InlineEditSession {
+            fields,
+            subscriptions: vec![sub],
+        });
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn begin_inline_edit_edge(
+        &mut self,
+        eid: EdgeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edge) = self.store.board().edge(eid).cloned() else {
+            return;
+        };
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.order_drag = None;
+        self.drag = None;
+        self.snap_guides.clear();
+        self.editor.select_edge(eid);
+
+        let s = self.current_camera().s;
+        let accent = self.ui_theme.accent;
+        let sans = self.template.fonts.sans;
+        self.store.begin_edit();
+
+        let field = cx.new(|cx| {
+            TextField::new(
+                edge.label.clone(),
+                make_inline_field_config(
+                    "输入标签…",
+                    false,
+                    EnterMode::EmitEvent,
+                    None,
+                    sans,
+                    (13.0 * s).clamp(11.0, 20.0),
+                    FontWeight::MEDIUM,
+                    1.3,
+                    self.ui_theme.text,
+                    false,
+                    accent,
+                    Some(160.0),
+                    None,
+                ),
+                cx,
+            )
+        });
+        let sub = self.subscribe_simple_field(&field, true, None, window, cx);
+        let fh = field.read(cx).focus_handle(cx);
+        self.inline_edit = Some(InlineEditSession {
+            fields: InlineEditFields::EdgeLabel {
+                edge_id: eid,
+                label: field,
+            },
+            subscriptions: vec![sub],
+        });
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn sync_inline_edit_to_store(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.inline_edit else {
+            return;
+        };
+        match &session.fields {
+            InlineEditFields::MarkdownCard { node_id, markdown } => {
+                let nid = *node_id;
+                let md = markdown.read(cx).text().to_string();
+                self.store.set_node_markdown(nid, md);
+            }
+            InlineEditFields::Code {
+                node_id,
+                title,
+                file,
+                code,
+            } => {
+                let nid = *node_id;
+                let title_s = title.read(cx).text().to_string();
+                let file_s = file.read(cx).text().to_string();
+                let code_s = code.read(cx).text().to_string();
+                self.store.set_code_fields(nid, title_s, file_s, code_s);
+            }
+            InlineEditFields::FreeLabel { free_id, text } => {
+                let fid = *free_id;
+                let text_s = text.read(cx).text().to_string();
+                self.store.set_free_text(fid, text_s);
+            }
+            InlineEditFields::FreeFrame { free_id, title } => {
+                let fid = *free_id;
+                let title_s = title.read(cx).text().to_string();
+                self.store.set_free_text(fid, title_s);
+            }
+            InlineEditFields::EdgeLabel { edge_id, label } => {
+                let eid = *edge_id;
+                let label_s = label.read(cx).text().to_string();
+                self.store.set_edge_label(eid, label_s);
+            }
+        }
+        cx.notify();
+    }
+
+    fn commit_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.inline_edit.take().is_none() {
+            return false;
+        }
+        self.store.finish_edit();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+        true
     }
 
     fn on_play_next(&mut self, _: &PlayNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -774,7 +1341,7 @@ impl CanvasView {
 
     fn on_play_prev(&mut self, _: &PlayPrev, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
-            play.player.prev(self.store.board());
+            play.player.prev();
             self.sync_playback(window, cx);
         }
     }
@@ -782,14 +1349,14 @@ impl CanvasView {
     fn on_play_home(&mut self, _: &PlayHome, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.go_home();
-            self.sync_playback(window, cx);
+            self.sync_playback_jump(window, cx);
         }
     }
 
     fn on_play_end(&mut self, _: &PlayEnd, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(play) = &mut self.play {
             play.player.go_end(self.store.board());
-            self.sync_playback(window, cx);
+            self.sync_playback_jump(window, cx);
         }
     }
 
@@ -830,26 +1397,34 @@ impl CanvasView {
                         && play.f_down
                     {
                         play.f_hold_triggered = true;
-                        play.player.begin_preview_all();
-                        play.anim
-                            .sync(board, &view.node_rects_cache, &play.player, now, &motion);
-                        let target =
-                            play.player
-                                .target_camera(board, &view.node_rects_cache, viewport);
-                        let current = view.camera.sample(now);
-                        let duration = current.recommended_play_duration(
-                            target,
-                            viewport,
-                            motion.camera_play_secs,
-                        );
-                        view.camera.animate_to_viewport(
-                            target,
-                            viewport,
-                            now,
-                            duration,
-                            motion.camera_easing,
-                        );
-                        cx.notify();
+                        if play.player.enter_preview_all() {
+                            play.anim.sync(
+                                board,
+                                &view.node_rects_cache,
+                                &play.player,
+                                now,
+                                &motion,
+                            );
+                            let target = play.player.target_camera(
+                                board,
+                                &view.node_rects_cache,
+                                viewport,
+                            );
+                            let current = view.camera.sample(now);
+                            let duration = current.recommended_play_duration(
+                                target,
+                                viewport,
+                                motion.camera_play_secs,
+                            );
+                            view.camera.animate_to_viewport(
+                                target,
+                                viewport,
+                                now,
+                                duration,
+                                motion.camera_easing,
+                            );
+                            cx.notify();
+                        }
                     }
                 });
             });
@@ -874,12 +1449,14 @@ impl CanvasView {
                 play.f_down = false;
                 play.f_hold_task = None;
                 if play.f_hold_triggered {
+                    // Long-press `F` latches preview-all: releasing `F` leaves the full canvas
+                    // overview open so the user can freely click any card or short-press `F` back.
                     play.f_hold_triggered = false;
-                    play.player.end_preview_all();
+                    false
                 } else {
                     play.player.toggle_overview();
+                    true
                 }
-                true
             }
         } else {
             false
@@ -941,6 +1518,7 @@ impl CanvasView {
 
         if self.play.is_some() {
             let hit = self.hit_test_play_node(event.position);
+            let was_preview_all = self.play.as_ref().is_some_and(|p| p.player.preview_all);
             let changed = if let Some(play) = &mut self.play {
                 match hit {
                     Some(node_id) => play.player.click_node(self.store.board(), node_id),
@@ -950,8 +1528,17 @@ impl CanvasView {
                 false
             };
             if changed {
-                self.sync_playback(window, cx);
+                if was_preview_all && hit.is_some() {
+                    self.sync_playback_jump(window, cx);
+                } else {
+                    self.sync_playback(window, cx);
+                }
             }
+            return;
+        }
+
+        // Clicking outside an active inline editor commits and finishes text editing cleanly.
+        if self.commit_inline_edit(window, cx) {
             return;
         }
 
@@ -967,7 +1554,7 @@ impl CanvasView {
         // Active creation tool: one click places the new element and switches back to Select.
         if self.editor.tool.is_creation_tool() {
             let world_pt = cam.screen_to_world(screen_pt);
-            self.place_tool_at(self.editor.tool, world_pt, cx);
+            self.place_tool_at(self.editor.tool, world_pt, window, cx);
             return;
         }
 
@@ -994,46 +1581,44 @@ impl CanvasView {
                 });
             }
             HitTarget::Resize(item, handle) => {
-                let (initial_rect, initial_min_h) = match item {
-                    Selectable::Node(nid) => (
-                        self.node_rects_cache.get(&nid).copied(),
-                        self.store.board().node(nid).map_or(0.0, |n| n.min_h),
-                    ),
-                    Selectable::Free(fid) => (
-                        self.store
-                            .board()
-                            .free(fid)
-                            .map(|f| Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0))),
-                        0.0,
-                    ),
-                };
-                if let Some(rect) = initial_rect {
-                    self.drag = Some(DragSession::Resize {
-                        target: item,
-                        handle,
-                        start_screen: event.position,
-                        initial_rect: rect,
-                        initial_min_h,
-                        started_tx: false,
-                    });
-                }
+                self.begin_resize_press(item, handle, event.position);
             }
             HitTarget::Node(id) => {
+                if event.click_count == 2 && !shift {
+                    self.begin_inline_edit_node(id, window, cx);
+                    return;
+                }
                 self.begin_selectable_press(Selectable::Node(id), event.position, shift);
             }
             HitTarget::Free(id) => {
+                if event.click_count == 2
+                    && !shift
+                    && self.store.board().free(id).is_some_and(|f| {
+                        matches!(
+                            f.content,
+                            FreeContent::Label { .. } | FreeContent::Frame { .. }
+                        )
+                    })
+                {
+                    self.begin_inline_edit_free(id, window, cx);
+                    return;
+                }
                 self.begin_selectable_press(Selectable::Free(id), event.position, shift);
             }
             HitTarget::Edge(eid) => {
+                if event.click_count == 2 {
+                    self.begin_inline_edit_edge(eid, window, cx);
+                    return;
+                }
                 self.editor.select_edge(eid);
                 self.drag = None;
             }
             HitTarget::Empty => {
                 if event.click_count == 2 && !shift {
-                    // Double-click empty canvas creates a new text card at the pointer.
+                    // Double-click empty canvas creates a new text card at the pointer and edits it.
                     let world_pt = cam.screen_to_world(screen_pt);
                     self.drag = None;
-                    self.place_tool_at(EditTool::Text, world_pt, cx);
+                    self.place_tool_at(EditTool::Text, world_pt, window, cx);
                     return;
                 }
                 if !shift {
@@ -1056,6 +1641,7 @@ impl CanvasView {
         if self.play.is_some() {
             return;
         }
+        self.commit_inline_edit(window, cx);
         window.focus(&self.focus_handle, cx);
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
@@ -1108,6 +1694,37 @@ impl CanvasView {
             }
         }
         cx.notify();
+    }
+
+    fn begin_resize_press(
+        &mut self,
+        item: Selectable,
+        handle: ResizeHandle,
+        start_screen: Point<Pixels>,
+    ) {
+        let (initial_rect, initial_min_h) = match item {
+            Selectable::Node(nid) => (
+                self.node_rects_cache.get(&nid).copied(),
+                self.store.board().node(nid).map_or(0.0, |n| n.min_h),
+            ),
+            Selectable::Free(fid) => (
+                self.store
+                    .board()
+                    .free(fid)
+                    .map(|f| Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0))),
+                0.0,
+            ),
+        };
+        if let Some(rect) = initial_rect {
+            self.drag = Some(DragSession::Resize {
+                target: item,
+                handle,
+                start_screen,
+                initial_rect: rect,
+                initial_min_h,
+                started_tx: false,
+            });
+        }
     }
 
     fn begin_selectable_press(
@@ -1169,6 +1786,40 @@ impl CanvasView {
             if needs_notify {
                 cx.notify();
             }
+            return;
+        }
+
+        // Active pointer-driven drag inside the left Playback Order panel.
+        if self.order_drag.is_some() {
+            if !event.dragging() {
+                self.finish_order_drag(window, cx);
+                return;
+            }
+            let step_lens: Vec<usize> = self
+                .store
+                .board()
+                .steps
+                .iter()
+                .map(|group| group.len())
+                .collect();
+            if let Some(drag) = &mut self.order_drag {
+                drag.current_pos = event.position;
+                if !drag.started {
+                    let dx = f32::from(event.position.x - drag.start_pos.x);
+                    let dy = f32::from(event.position.y - drag.start_pos.y);
+                    if dx.hypot(dy) >= ORDER_DRAG_THRESHOLD_PX {
+                        drag.started = true;
+                    }
+                }
+                if drag.started {
+                    drag.target = self.order_layout.borrow().resolve_drop_target(
+                        &drag.kind,
+                        event.position,
+                        &step_lens,
+                    );
+                }
+            }
+            cx.notify();
             return;
         }
 
@@ -1375,10 +2026,9 @@ impl CanvasView {
             return;
         }
 
-        // Hover tracking in edit mode (updates cursor over ports/resize/edges and reveals node ports).
+        // Hover tracking in edit mode (highlights hovered port/edge and lights up border resize pill).
         let cam = self.current_camera();
         let screen_pt = Point2::new(f32::from(event.position.x), f32::from(event.position.y));
-        let world_pt = cam.screen_to_world(screen_pt);
         let target = hit_test(
             self.store.board(),
             &self.node_rects_cache,
@@ -1387,34 +2037,16 @@ impl CanvasView {
             cam,
             screen_pt,
         );
-        let (mut new_node, new_edge, new_port, new_resize) = match target {
-            HitTarget::Port(nid, side) => (Some(nid), None, Some((nid, side)), None),
-            HitTarget::Resize(item, handle) => {
-                let hovered_n = match item {
-                    Selectable::Node(nid) => Some(nid),
-                    Selectable::Free(_) => None,
-                };
-                (hovered_n, None, None, Some((item, handle)))
-            }
-            HitTarget::Node(nid) => (Some(nid), None, None, None),
-            HitTarget::Edge(eid) => (None, Some(eid), None, None),
-            _ => (None, None, None, None),
+        let (new_edge, new_port, new_resize) = match target {
+            HitTarget::Port(nid, side) => (None, Some((nid, side)), None),
+            HitTarget::Resize(item, handle) => (None, None, Some((item, handle))),
+            HitTarget::Edge(eid) => (Some(eid), None, None),
+            _ => (None, None, None),
         };
-        // Hover bridge: keep `hovered_node` alive while crossing the 18px gap to its outer floating ports.
-        if matches!(target, HitTarget::Empty)
-            && let Some(prev_nid) = self.editor.hovered_node
-            && let Some(node) = self.store.board().node(prev_nid)
-            && let Some(&rect) = self.node_rects_cache.get(&prev_nid)
-            && point_in_node_port_halo(world_pt, rect, node.rotation, cam.s)
-        {
-            new_node = Some(prev_nid);
-        }
-        if self.editor.hovered_node != new_node
-            || self.editor.hovered_edge != new_edge
+        if self.editor.hovered_edge != new_edge
             || self.editor.hovered_port != new_port
             || self.editor.hovered_resize != new_resize
         {
-            self.editor.hovered_node = new_node;
             self.editor.hovered_edge = new_edge;
             self.editor.hovered_port = new_port;
             self.editor.hovered_resize = new_resize;
@@ -1425,12 +2057,109 @@ impl CanvasView {
     fn on_mouse_up(
         &mut self,
         _event: &MouseUpEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.order_drag.is_some() {
+            self.finish_order_drag(window, cx);
+            return;
+        }
         if self.finish_active_drag(cx) {
             cx.notify();
         }
+    }
+
+    fn finish_order_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.order_drag.take() else {
+            return;
+        };
+
+        if !drag.started {
+            // Pure click without dragging selects the node / step and flies the camera smoothly.
+            match drag.kind {
+                OrderDragKind::Node { node_id, .. } => {
+                    self.editor.set_tool(EditTool::Select);
+                    self.editor.select_only(Selectable::Node(node_id));
+                    self.focus_nodes_in_edit_mode(&[node_id], window, cx);
+                }
+                OrderDragKind::Step { from_step } => {
+                    self.select_and_focus_step(from_step, window, cx);
+                }
+            }
+            return;
+        }
+
+        let Some(target) = drag.target else {
+            cx.notify();
+            return;
+        };
+
+        let rev_before = self.store.revision();
+        match (drag.kind, target) {
+            (OrderDragKind::Node { node_id, from_step }, OrderDropTarget::NewStepAt(insert_idx)) => {
+                let was_multi = self
+                    .store
+                    .board()
+                    .steps
+                    .get(from_step)
+                    .is_some_and(|g| g.len() > 1);
+                self.store.move_node_to_new_step(node_id, insert_idx);
+                if self.store.revision() != rev_before {
+                    self.show_toast(
+                        if was_multi {
+                            "已单独成为一步"
+                        } else {
+                            "已调整顺序"
+                        },
+                        cx,
+                    );
+                }
+            }
+            (
+                OrderDragKind::Node { node_id, from_step },
+                OrderDropTarget::IntoStep { step, insert_pos },
+            ) => {
+                self.store.move_node_into_step(node_id, step, insert_pos);
+                if self.store.revision() != rev_before {
+                    self.show_toast(
+                        if from_step == step {
+                            "已调整组内先后"
+                        } else {
+                            "已合进这一组，播放时同时出现"
+                        },
+                        cx,
+                    );
+                }
+            }
+            (OrderDragKind::Step { from_step }, OrderDropTarget::MoveStepBefore(insert_before)) => {
+                self.store.move_step(from_step, insert_before);
+                if self.store.revision() != rev_before {
+                    self.show_toast("已调整顺序", cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn select_and_focus_step(
+        &mut self,
+        step_idx: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.store.board().steps.get(step_idx).cloned() else {
+            return;
+        };
+        if group.is_empty() {
+            return;
+        }
+        self.editor.set_tool(EditTool::Select);
+        self.editor.clear_selection();
+        for &nid in &group {
+            self.editor.selected.push(Selectable::Node(nid));
+        }
+        self.focus_nodes_in_edit_mode(&group, window, cx);
     }
 
     fn finish_active_drag(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1535,12 +2264,13 @@ impl CanvasView {
                         "文本卡",
                         Some("T"),
                         false,
-                        Box::new(move |v, _, cx| {
+                        Box::new(move |v, window, cx| {
                             v.create_and_connect_node(
                                 from_node,
                                 from_side,
                                 EditTool::Text,
                                 world_pos,
+                                window,
                                 cx,
                             );
                         }),
@@ -1550,12 +2280,13 @@ impl CanvasView {
                         "图片",
                         Some("I"),
                         false,
-                        Box::new(move |v, _, cx| {
+                        Box::new(move |v, window, cx| {
                             v.create_and_connect_node(
                                 from_node,
                                 from_side,
                                 EditTool::Image,
                                 world_pos,
+                                window,
                                 cx,
                             );
                         }),
@@ -1565,12 +2296,13 @@ impl CanvasView {
                         "代码",
                         Some("C"),
                         false,
-                        Box::new(move |v, _, cx| {
+                        Box::new(move |v, window, cx| {
                             v.create_and_connect_node(
                                 from_node,
                                 from_side,
                                 EditTool::Code,
                                 world_pos,
+                                window,
                                 cx,
                             );
                         }),
@@ -1580,12 +2312,13 @@ impl CanvasView {
                         "便签",
                         Some("S"),
                         false,
-                        Box::new(move |v, _, cx| {
+                        Box::new(move |v, window, cx| {
                             v.create_and_connect_node(
                                 from_node,
                                 from_side,
                                 EditTool::Sticky,
                                 world_pos,
+                                window,
                                 cx,
                             );
                         }),
@@ -1604,28 +2337,36 @@ impl CanvasView {
                         "文本卡",
                         Some("T"),
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Text, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Text, world_pos, window, cx);
+                        }),
                     ),
                     make_action(
                         "menu-new-image",
                         "图片",
                         Some("I"),
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Image, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Image, world_pos, window, cx);
+                        }),
                     ),
                     make_action(
                         "menu-new-code",
                         "代码",
                         Some("C"),
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Code, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Code, world_pos, window, cx);
+                        }),
                     ),
                     make_action(
                         "menu-new-sticky",
                         "便签",
                         Some("S"),
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Sticky, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Sticky, world_pos, window, cx);
+                        }),
                     ),
                     MenuEntry::Separator,
                     make_action(
@@ -1633,21 +2374,27 @@ impl CanvasView {
                         "纯文字",
                         None,
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Label, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Label, world_pos, window, cx);
+                        }),
                     ),
                     make_action(
                         "menu-new-frame",
                         "分组框",
                         None,
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Frame, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Frame, world_pos, window, cx);
+                        }),
                     ),
                     make_action(
                         "menu-new-shape",
                         "形状",
                         None,
                         false,
-                        Box::new(move |v, _, cx| v.place_tool_at(EditTool::Shape, world_pos, cx)),
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Shape, world_pos, window, cx);
+                        }),
                     ),
                     MenuEntry::Separator,
                     make_action(
@@ -1666,6 +2413,20 @@ impl CanvasView {
             ActiveMenu::ContextSelection { screen_pos } => {
                 let mut entries = Vec::new();
                 if let Some(edge_id) = self.editor.selected_edge {
+                    let has_label = self
+                        .store
+                        .board()
+                        .edge(edge_id)
+                        .is_some_and(|e| !e.label.is_empty());
+                    entries.push(make_action(
+                        "menu-edge-edit-label",
+                        if has_label { "修改标签" } else { "添加标签" },
+                        Some("⏎"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.begin_inline_edit_edge(edge_id, window, cx);
+                        }),
+                    ));
                     entries.push(make_action(
                         "menu-edge-reverse",
                         "反转方向",
@@ -1690,6 +2451,39 @@ impl CanvasView {
                     ));
                 } else {
                     let selected_nodes = self.editor.selected_nodes();
+                    let selected_frees = self.editor.selected_frees();
+                    if selected_nodes.len() == 1 && selected_frees.is_empty() {
+                        let nid = selected_nodes[0];
+                        entries.push(make_action(
+                            "menu-edit-node-text",
+                            "编辑文字",
+                            Some("⏎"),
+                            false,
+                            Box::new(move |v, window, cx| {
+                                v.begin_inline_edit_node(nid, window, cx);
+                            }),
+                        ));
+                    } else if selected_nodes.is_empty()
+                        && selected_frees.len() == 1
+                        && self.store.board().free(selected_frees[0]).is_some_and(|f| {
+                            matches!(
+                                f.content,
+                                FreeContent::Label { .. } | FreeContent::Frame { .. }
+                            )
+                        })
+                    {
+                        let fid = selected_frees[0];
+                        entries.push(make_action(
+                            "menu-edit-free-text",
+                            "编辑文字",
+                            Some("⏎"),
+                            false,
+                            Box::new(move |v, window, cx| {
+                                v.begin_inline_edit_free(fid, window, cx);
+                            }),
+                        ));
+                    }
+
                     if !selected_nodes.is_empty() {
                         entries.push(make_action(
                             "menu-play-here",
@@ -1755,7 +2549,7 @@ impl CanvasView {
         }
     }
 
-    /// Build the dark floating selection toolbar if edit-mode selection is active and not dragging.
+    /// Build the floating selection toolbar if edit-mode selection is active and not dragging.
     fn build_floating_toolbar(
         &self,
         cam: Camera,
@@ -1770,7 +2564,9 @@ impl CanvasView {
         );
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
         if self.play.is_some()
+            || self.inline_edit.is_some()
             || self.active_menu.is_some()
+            || self.order_drag.as_ref().is_some_and(|d| d.started)
             || is_moving
             || is_resizing
             || is_wiring
@@ -1795,6 +2591,7 @@ impl CanvasView {
                     edge_id,
                     from_side: edge.from_side,
                     to_side: edge.to_side,
+                    has_label: !edge.label.is_empty(),
                 },
             )
         } else if self.editor.selected.is_empty() {
@@ -1826,35 +2623,40 @@ impl CanvasView {
                             },
                         }
                     }
-                    Selectable::Free(fid) => {
-                        let _ = board.free(fid)?;
-                        FloatingToolbarKind::SingleFree
-                    }
+                    Selectable::Free(_) => return None,
                 }
             } else {
+                let node_count = self.editor.selected_nodes().len();
+                if node_count == 0 {
+                    return None;
+                }
                 FloatingToolbarKind::Multi {
                     count: self.editor.selected.len(),
-                    node_count: self.editor.selected_nodes().len(),
+                    node_count,
                 }
             };
             (bounds, kind)
         };
 
         let target_screen = cam.world_rect_to_screen(world_bounds);
+        let port_clearance = crate::engine::port_outset_screen_px(cam.s)
+            + crate::engine::port_diameter_screen_px(cam.s) * 0.5
+            + 12.0;
         let entity = cx.entity().downgrade();
         let e_style = entity.clone();
         let e_size = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
         let e_sides = entity.clone();
+        let e_edge_lbl = entity.clone();
         let e_rev = entity.clone();
         let e_conn = entity.clone();
         let e_merge = entity.clone();
-        let e_play = entity.clone();
-        let e_del = entity;
+        let e_play = entity;
 
         Some(render_floating_toolbar(
             target_screen,
+            port_clearance,
             viewport,
             kind,
             &self.template,
@@ -1890,6 +2692,11 @@ impl CanvasView {
                         cx.notify();
                     });
                 }),
+                on_edit_edge_label: Box::new(move |eid, window, cx| {
+                    let _ = e_edge_lbl.update(cx, |view, cx| {
+                        view.begin_inline_edit_edge(eid, window, cx);
+                    });
+                }),
                 on_reverse_edge: Box::new(move |eid, _window, cx| {
                     let _ = e_rev.update(cx, |view, cx| {
                         if !view.store.reverse_edge(eid) {
@@ -1912,11 +2719,6 @@ impl CanvasView {
                 on_play_from_here: Box::new(move |window, cx| {
                     let _ = e_play.update(cx, |view, cx| {
                         view.on_play_from_selected(&PlayFromSelected, window, cx);
-                    });
-                }),
-                on_delete: Box::new(move |_window, cx| {
-                    let _ = e_del.update(cx, |view, cx| {
-                        view.delete_selected(cx);
                     });
                 }),
             },
@@ -1981,7 +2783,25 @@ impl Render for CanvasView {
         let zoom_percent = (cam.s * 100.0).round() as i32;
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
         let is_dragging_cards = self.is_dragging_selection();
+        let is_inline_editing = self.inline_edit.is_some();
         let accent = self.ui_theme.accent;
+
+        // Keep active inline-editing font sizes & wrap widths synced to live camera zoom.
+        if let Some(session) = &self.inline_edit {
+            session.sync_scale(self.store.board(), cam, &self.template, cx);
+        }
+        let editing_node_id = self
+            .inline_edit
+            .as_ref()
+            .and_then(|s| s.editing_node_id());
+        let editing_free_label_id = self.inline_edit.as_ref().and_then(|s| match &s.fields {
+            InlineEditFields::FreeLabel { free_id, .. } => Some(*free_id),
+            _ => None,
+        });
+        let editing_edge_id = self
+            .inline_edit
+            .as_ref()
+            .and_then(|s| s.editing_edge_id());
 
         let board = self.store.board();
 
@@ -1998,13 +2818,16 @@ impl Render for CanvasView {
         let visible_frees: Vec<_> = board
             .frees
             .iter()
-            .filter(|f| is_rect_visible(Rect::new(f.x, f.y, f.w, f.h)))
+            .filter(|f| {
+                editing_free_label_id != Some(f.id)
+                    && is_rect_visible(Rect::new(f.x, f.y, f.w, f.h))
+            })
             .map(|f| {
                 let op = self
                     .play
                     .as_ref()
                     .map_or(1.0, |p| p.anim.free_opacity(f.id, now, &motion));
-                let sel = !is_playing && self.editor.is_free_selected(f.id);
+                let sel = !is_playing && !is_inline_editing && self.editor.is_free_selected(f.id);
                 (f, op, sel)
             })
             .collect();
@@ -2028,6 +2851,9 @@ impl Render for CanvasView {
         // 2. Visible board cards (unified single-source Retina textures in GPU canvas).
         let mut paintable_cards = Vec::with_capacity(board.nodes.len());
         for node in &board.nodes {
+            if editing_node_id == Some(node.id) {
+                continue;
+            }
             let world_rect = self
                 .node_rects_cache
                 .get(&node.id)
@@ -2037,7 +2863,7 @@ impl Render for CanvasView {
                 continue;
             }
 
-            let (opacity, offset_y, play_visual, highlight_strength, item_states) =
+            let (opacity, offset_y, play_visual, highlight_strength) =
                 if let Some(play) = &self.play {
                     let visual = play.player.node_visual(board, node.id);
                     let (op, oy) = play.anim.node_transform(node.id, visual, now, &motion);
@@ -2052,56 +2878,22 @@ impl Render for CanvasView {
                             visual
                         };
                     let hl = play.anim.node_highlight_strength(node.id, now, &motion);
-                    let item_count = node.item_count();
-                    let states = if item_count > 0 {
-                        let s = play.anim.node_item_states(
-                            node.id,
-                            item_count,
-                            effective_visual,
-                            now,
-                            &motion,
-                        );
-                        let needs_split = s
-                            .iter()
-                            .any(|&(iop, ioy)| iop < 0.995 || ioy.abs() > 0.05);
-                        needs_split.then_some(s)
-                    } else {
-                        None
-                    };
-                    (op, oy, Some(effective_visual), hl, states)
+                    (op, oy, Some(effective_visual), hl)
                 } else {
-                    (1.0, 0.0, None, 0.0, None)
+                    (1.0, 0.0, None, 0.0)
                 };
 
-            let need_item_layers = item_states.is_some();
             let Some(baked) = self
                 .card_cache
-                .get_or_bake_card(
-                    node,
-                    tier,
-                    need_item_layers,
-                    &self.template,
-                    &self.highlight_cache,
-                )
+                .get_or_bake_card(node, tier, &self.template, &self.highlight_cache)
                 .cloned()
             else {
                 continue;
             };
 
-            let item_layers = item_states.and_then(|states| {
-                let base = baked.base.clone()?;
-                let paired = baked
-                    .items
-                    .iter()
-                    .zip(states.into_iter())
-                    .map(|(item, (iop, ioy))| (item.clone(), iop, ioy))
-                    .collect();
-                Some((base, paired))
-            });
-
             let selected = !is_playing && self.editor.is_node_selected(node.id);
             let dragging = selected && is_dragging_cards;
-            let step_badge = if !is_playing && self.show_step_badges {
+            let step_badge = if !is_playing && self.order_panel_open {
                 board.rank(node.id).and_then(|step_idx| {
                     let text = format!("{}", step_idx + 1);
                     self.card_cache
@@ -2130,7 +2922,6 @@ impl Render for CanvasView {
                 dragging,
                 step_badge,
                 baked,
-                item_layers,
             });
         }
         let cards_layer = render_cards_layer(paintable_cards, cam, &self.template, &self.ui_theme);
@@ -2149,11 +2940,18 @@ impl Render for CanvasView {
                         return None;
                     }
                     let ghost = play.anim.ghost_factor(now, &motion);
+                    let is_ghost_edge = matches!(
+                        visual,
+                        EdgePlayVisual::PendingGhost
+                            | EdgePlayVisual::Hidden
+                    ) && ghost > 0.005;
                     let color = match visual {
                         EdgePlayVisual::Highlighted => self.template.highlight,
-                        EdgePlayVisual::PendingGhost => self.template.edge_pending.opacity(ghost),
+                        EdgePlayVisual::PendingGhost => {
+                            self.template.edge_pending.opacity(0.55 * ghost)
+                        }
                         EdgePlayVisual::Hidden if ghost > 0.005 => {
-                            self.template.edge_pending.opacity(ghost)
+                            self.template.edge_pending.opacity(0.55 * ghost)
                         }
                         EdgePlayVisual::Revealed | EdgePlayVisual::Hidden => {
                             self.template.highlight.opacity(0.42)
@@ -2165,6 +2963,7 @@ impl Render for CanvasView {
                         color,
                         stroke_width: EDGE_STROKE_WIDTH,
                         selected_glow: None,
+                        dashed: is_ghost_edge,
                         draw_progress: draw,
                         arrow_opacity: arrow,
                         label_opacity: label,
@@ -2178,12 +2977,18 @@ impl Render for CanvasView {
                     } else {
                         self.template.edge
                     };
+                    let label_str = if editing_edge_id == Some(edge.id) {
+                        ""
+                    } else {
+                        edge.label.as_str()
+                    };
                     Some(EdgeRenderSpec {
                         geometry: geo,
-                        label: &edge.label,
+                        label: label_str,
                         color,
                         stroke_width: if is_selected { 3.0 } else { EDGE_STROKE_WIDTH },
                         selected_glow: is_selected.then(|| accent.opacity(0.22)),
+                        dashed: false,
                         draw_progress: 1.0,
                         arrow_opacity: 1.0,
                         label_opacity: 1.0,
@@ -2217,6 +3022,7 @@ impl Render for CanvasView {
             Some(DragSession::ConnectWire { started: true, .. })
         );
         let ports_layer = if !is_playing
+            && !is_inline_editing
             && !is_dragging_cards
             && !is_resizing
             && !is_wiring
@@ -2273,10 +3079,40 @@ impl Render for CanvasView {
             None
         };
 
-        let active_resize_handle = match self.drag {
-            Some(DragSession::Resize { handle, .. }) => Some(handle),
-            _ => self.editor.hovered_resize.map(|(_, h)| h),
+        let resize_affordance_layer = if !is_playing
+            && !is_inline_editing
+            && self.active_menu.is_none()
+            && !is_panning
+            && !is_dragging_cards
+            && !is_wiring
+        {
+            let target_and_handle = match self.drag {
+                Some(DragSession::Resize { target, handle, .. }) => Some((target, handle, true)),
+                None => self.editor.hovered_resize.map(|(t, h)| (t, h, false)),
+                _ => None,
+            };
+            target_and_handle.and_then(|(item, handle, active)| {
+                let (rect, rotation) = match item {
+                    Selectable::Node(nid) => {
+                        let node = board.node(nid)?;
+                        (*self.node_rects_cache.get(&nid)?, node.rotation)
+                    }
+                    Selectable::Free(fid) => {
+                        let free = board.free(fid)?;
+                        (
+                            Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0)),
+                            0.0,
+                        )
+                    }
+                };
+                Some(render_resize_affordance_layer(
+                    rect, rotation, handle, active, cam, accent,
+                ))
+            })
+        } else {
+            None
         };
+
         let cursor = if is_playing {
             if self
                 .play
@@ -2287,10 +3123,11 @@ impl Render for CanvasView {
             } else {
                 CursorStyle::Arrow
             }
-        } else if is_panning || is_dragging_cards {
+        } else if is_panning
+            || is_dragging_cards
+            || self.order_drag.as_ref().is_some_and(|d| d.started)
+        {
             CursorStyle::ClosedHand
-        } else if let Some(handle) = active_resize_handle {
-            resize_cursor(handle)
         } else if self.editor.tool.is_creation_tool()
             || is_wiring
             || self.editor.hovered_port.is_some()
@@ -2306,6 +3143,8 @@ impl Render for CanvasView {
             .id("telluma-canvas-root")
             .key_context(if is_playing {
                 "Canvas Play"
+            } else if is_inline_editing {
+                "Canvas"
             } else {
                 "Canvas Edit"
             })
@@ -2326,6 +3165,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_edit_redo))
             .on_action(cx.listener(Self::on_edit_delete))
             .on_action(cx.listener(Self::on_edit_escape))
+            .on_action(cx.listener(Self::on_edit_text))
             .on_action(cx.listener(Self::on_tool_select))
             .on_action(cx.listener(Self::on_tool_text))
             .on_action(cx.listener(Self::on_tool_image))
@@ -2333,6 +3173,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_tool_sticky))
             .on_action(cx.listener(Self::on_connect_selected))
             .on_action(cx.listener(Self::on_merge_selected_step))
+            .on_action(cx.listener(Self::on_toggle_order_panel))
             .on_action(cx.listener(Self::on_play_next))
             .on_action(cx.listener(Self::on_play_prev))
             .on_action(cx.listener(Self::on_play_home))
@@ -2375,11 +3216,34 @@ impl Render for CanvasView {
         if let Some(ports) = ports_layer {
             root = root.child(ports);
         }
+        if let Some(affordance) = resize_affordance_layer {
+            root = root.child(affordance);
+        }
         if let Some(wire) = wire_preview_layer {
             root = root.child(wire);
         }
+        if !is_playing
+            && let Some(session) = &self.inline_edit
+            && let Some(editor_el) = render_inline_editor(
+                session,
+                board,
+                &self.node_rects_cache,
+                &self.edge_cache,
+                cam,
+                &self.template,
+                &self.ui_theme,
+                window,
+            )
+        {
+            root = root.child(editor_el);
+        }
         if !is_playing && board.nodes.is_empty() && board.frees.is_empty() {
-            root = root.child(render_empty_canvas_hint(&self.ui_theme));
+            let hint_left = if self.order_panel_open {
+                ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH
+            } else {
+                0.0
+            };
+            root = root.child(render_empty_canvas_hint(hint_left, &self.ui_theme));
         }
 
         // 6. Mode-specific fixed screen-space chrome overlay.
@@ -2404,7 +3268,7 @@ impl Render for CanvasView {
                         on_prev: Box::new(move |window, cx| {
                             let _ = entity_prev.update(cx, |view, cx| {
                                 if let Some(p) = &mut view.play {
-                                    p.player.prev(view.store.board());
+                                    p.player.prev();
                                     view.sync_playback(window, cx);
                                 }
                             });
@@ -2518,9 +3382,9 @@ impl Render for CanvasView {
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
+                                            cx.listener(|this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.perform_undo(cx);
+                                                this.perform_undo(window, cx);
                                             }),
                                         )
                                         .child(icon_undo(14.0, ui.text)),
@@ -2545,9 +3409,9 @@ impl Render for CanvasView {
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
+                                            cx.listener(|this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.perform_redo(cx);
+                                                this.perform_redo(window, cx);
                                             }),
                                         )
                                         .child(icon_redo(14.0, ui.text)),
@@ -2665,10 +3529,16 @@ impl Render for CanvasView {
                         ),
                 );
 
-            // Left vertically-centered creation tool strip.
+            // Left vertically-centered creation tool strip (shifts right when order panel is open).
+            let tool_strip_left = if self.order_panel_open {
+                TOOL_STRIP_LEFT_OPEN
+            } else {
+                TOOL_STRIP_LEFT_CLOSED
+            };
             let weak_tool = cx.entity().downgrade();
             root = root.child(render_tool_strip(
                 self.editor.tool,
+                tool_strip_left,
                 &self.ui_theme,
                 move |tool, _window, cx| {
                     let _ = weak_tool.update(cx, |view, cx| {
@@ -2677,7 +3547,77 @@ impl Render for CanvasView {
                 },
             ));
 
-            // Dark floating selection toolbar (hidden while dragging, wiring, panning, or menu open).
+            // Collapsible left Playback Order panel (`⌘\`) or compact top-left toggle pill.
+            if self.order_panel_open {
+                self.order_layout.borrow_mut().clear();
+                let entity = cx.entity().downgrade();
+                let e_close = entity.clone();
+                let e_click_step = entity.clone();
+                let e_press_step = entity.clone();
+                let e_press_node = entity;
+
+                root = root.child(render_order_panel(
+                    board,
+                    &self.editor,
+                    self.order_drag.as_ref(),
+                    self.order_layout.clone(),
+                    &self.ui_theme,
+                    OrderPanelCallbacks {
+                        on_close: Box::new(move |_window, cx| {
+                            let _ = e_close.update(cx, |view, cx| {
+                                view.toggle_order_panel(cx);
+                            });
+                        }),
+                        on_click_step: Box::new(move |step_idx, window, cx| {
+                            let _ = e_click_step.update(cx, |view, cx| {
+                                view.active_menu = None;
+                                view.select_and_focus_step(step_idx, window, cx);
+                            });
+                        }),
+                        on_press_step: Box::new(move |from_step, label, pos, _window, cx| {
+                            let _ = e_press_step.update(cx, |view, cx| {
+                                view.active_menu = None;
+                                view.order_drag = Some(OrderDragState {
+                                    kind: OrderDragKind::Step { from_step },
+                                    label,
+                                    start_pos: pos,
+                                    current_pos: pos,
+                                    started: false,
+                                    target: None,
+                                });
+                                cx.notify();
+                            });
+                        }),
+                        on_press_node: Box::new(move |node_id, from_step, label, pos, _window, cx| {
+                            let _ = e_press_node.update(cx, |view, cx| {
+                                view.active_menu = None;
+                                view.order_drag = Some(OrderDragState {
+                                    kind: OrderDragKind::Node { node_id, from_step },
+                                    label,
+                                    start_pos: pos,
+                                    current_pos: pos,
+                                    started: false,
+                                    target: None,
+                                });
+                                cx.notify();
+                            });
+                        }),
+                    },
+                ));
+            } else {
+                let weak_open = cx.entity().downgrade();
+                root = root.child(render_order_toggle_pill(
+                    board.steps.len(),
+                    &self.ui_theme,
+                    move |_window, cx| {
+                        let _ = weak_open.update(cx, |view, cx| {
+                            view.toggle_order_panel(cx);
+                        });
+                    },
+                ));
+            }
+
+            // Floating selection toolbar (hidden while dragging, wiring, panning, or menu open).
             if let Some(toolbar) = self.build_floating_toolbar(cam, viewport, cx) {
                 root = root.child(toolbar);
             }
@@ -2686,6 +3626,13 @@ impl Render for CanvasView {
             if let Some(menu) = self.active_menu {
                 let (anchor, entries) = self.build_active_menu_entries(menu, cx);
                 root = root.child(render_popup_menu(anchor, viewport, entries, &self.ui_theme));
+            }
+
+            // Floating ghost chip during active playback-order drag.
+            if let Some(drag) = &self.order_drag
+                && drag.started
+            {
+                root = root.child(render_order_drag_ghost(drag, &self.ui_theme));
             }
         }
 
@@ -2715,15 +3662,6 @@ impl Render for CanvasView {
         }
 
         root
-    }
-}
-
-fn resize_cursor(handle: ResizeHandle) -> CursorStyle {
-    match handle {
-        ResizeHandle::NorthWest | ResizeHandle::SouthEast => CursorStyle::ResizeUpLeftDownRight,
-        ResizeHandle::NorthEast | ResizeHandle::SouthWest => CursorStyle::ResizeUpRightDownLeft,
-        ResizeHandle::East | ResizeHandle::West => CursorStyle::ResizeLeftRight,
-        ResizeHandle::North | ResizeHandle::South => CursorStyle::ResizeUpDown,
     }
 }
 

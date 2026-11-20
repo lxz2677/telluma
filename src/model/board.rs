@@ -112,30 +112,20 @@ pub struct Node {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeContent {
-    /// Text card; may contain both `body` and `items` simultaneously.
+    /// Text card storing lightweight Markdown (`> tag`, `# H1`, `## H2`, `- ` / `1. ` lists,
+    /// and paragraphs with `**bold**` / `` `code` ``).
     Text {
         #[serde(default)]
         size: TextSize,
         #[serde(default)]
-        tag: String,
-        #[serde(default)]
-        title: String,
-        #[serde(default)]
-        body: String,
-        #[serde(default)]
-        items: Vec<String>,
-        /// Strictly ascending pause-point indices, each `< items.len()`.
-        #[serde(default)]
-        breaks: Vec<usize>,
+        markdown: String,
     },
-    /// Sticky note card.
+    /// Sticky note card (lightweight Markdown: `> tag`, `# heading`, paragraphs, lists).
     Sticky {
         #[serde(default)]
-        tag: String,
-        #[serde(default)]
-        title: String,
+        markdown: String,
     },
-    /// Image card.
+    /// Image card with an optional image asset and lightweight Markdown caption block below.
     Image {
         /// Package-relative image path (e.g. `assets/<hash>.png`), or `None` for a placeholder.
         #[serde(default)]
@@ -144,9 +134,7 @@ pub enum NodeContent {
         #[serde(default)]
         crop: Option<CropRect>,
         #[serde(default)]
-        caption: String,
-        #[serde(default)]
-        sub: String,
+        markdown: String,
     },
     /// Code block card.
     Code {
@@ -160,9 +148,6 @@ pub enum NodeContent {
         file: String,
         #[serde(default = "default_true")]
         line_numbers: bool,
-        /// Strictly ascending pause-point line indices, each `< line_count`.
-        #[serde(default)]
-        breaks: Vec<usize>,
     },
 }
 
@@ -175,63 +160,23 @@ impl Node {
         }
     }
 
-    /// Pause-point indices for this node (always empty for sticky notes and images).
-    pub fn breaks(&self) -> &[usize] {
-        match &self.content {
-            NodeContent::Text { breaks, .. } | NodeContent::Code { breaks, .. } => breaks,
-            NodeContent::Sticky { .. } | NodeContent::Image { .. } => &[],
-        }
-    }
-
-    /// Number of revealable items inside this node (list items for text cards, lines for code).
-    pub fn item_count(&self) -> usize {
-        match &self.content {
-            NodeContent::Text { items, .. } => items.len(),
-            NodeContent::Code { code, .. } => {
-                if code.is_empty() {
-                    0
-                } else {
-                    code.split('\n').count()
-                }
-            }
-            NodeContent::Sticky { .. } | NodeContent::Image { .. } => 0,
-        }
-    }
-
-    /// Extra key presses required to fully reveal this node's internal items.
-    pub fn presses(&self) -> usize {
-        self.breaks().len()
-    }
-
-    /// 1-based reveal group number for `item_index`.
-    ///
-    /// Formula: `group(i) = 1 + |{ b in breaks : 0 < b <= i }|`.
-    pub fn group_of_item(&self, item_index: usize) -> usize {
-        1 + self
-            .breaks()
-            .iter()
-            .filter(|&&b| b > 0 && b <= item_index)
-            .count()
-    }
-
     /// Derived display label shown in the playback order panel (not persisted).
     ///
-    /// Uses the first line of `title` for text/sticky cards, `file` (falling back to `title`)
-    /// for code blocks, and the first line of `caption` for images.
-    pub fn display_name(&self) -> &str {
+    /// Uses the first heading/line of `markdown` for text cards, first line of `title` for sticky
+    /// notes, `file` (falling back to `title`) for code blocks, and first line of `caption` for images.
+    pub fn display_name(&self) -> String {
         match &self.content {
-            NodeContent::Text { title, .. } | NodeContent::Sticky { title, .. } => {
-                first_line(title)
-            }
+            NodeContent::Text { markdown, .. }
+            | NodeContent::Sticky { markdown }
+            | NodeContent::Image { markdown, .. } => super::markdown_display_name(markdown),
             NodeContent::Code { file, title, .. } => {
                 let name = first_line(file);
                 if name.is_empty() {
-                    first_line(title)
+                    first_line(title).to_string()
                 } else {
-                    name
+                    name.to_string()
                 }
             }
-            NodeContent::Image { caption, .. } => first_line(caption),
         }
     }
 }
@@ -345,12 +290,6 @@ pub enum ValidationError {
     EdgeSelfLoop { edge_id: EdgeId, node_id: NodeId },
     EdgeUnknownNode { edge_id: EdgeId, node_id: NodeId },
     DuplicateDirectedEdge { from: NodeId, to: NodeId },
-    UnsortedOrDuplicateBreaks { node_id: NodeId },
-    BreakOutOfBounds {
-        node_id: NodeId,
-        break_index: usize,
-        item_count: usize,
-    },
 }
 
 impl fmt::Display for ValidationError {
@@ -375,17 +314,6 @@ impl fmt::Display for ValidationError {
             Self::DuplicateDirectedEdge { from, to } => {
                 write!(f, "节点 {from} 到 {to} 存在重复的同向连线")
             }
-            Self::UnsortedOrDuplicateBreaks { node_id } => {
-                write!(f, "节点 {node_id} 的停顿点未严格递增或存在重复")
-            }
-            Self::BreakOutOfBounds {
-                node_id,
-                break_index,
-                item_count,
-            } => write!(
-                f,
-                "节点 {node_id} 的停顿点 {break_index} 超出条目数 {item_count}"
-            ),
         }
     }
 }
@@ -453,41 +381,13 @@ impl Board {
         self.steps.iter().position(|group| group.contains(&id))
     }
 
-    /// Total extra key presses required across all nodes in `step_index`.
-    pub fn step_presses(&self, step_index: usize) -> usize {
-        let Some(group) = self.steps.get(step_index) else {
-            return 0;
-        };
-        group
-            .iter()
-            .filter_map(|&id| self.node(id))
-            .map(Node::presses)
-            .sum()
-    }
-
     /// Verify that the board satisfies all structural invariants.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        // 1. Unique node IDs and valid pause-point lists.
+        // 1. Unique node IDs.
         let mut node_ids = HashSet::with_capacity(self.nodes.len());
         for node in &self.nodes {
             if !node_ids.insert(node.id) {
                 return Err(ValidationError::DuplicateNodeId(node.id));
-            }
-            let breaks = node.breaks();
-            let item_count = node.item_count();
-            for pair in breaks.windows(2) {
-                if pair[0] >= pair[1] {
-                    return Err(ValidationError::UnsortedOrDuplicateBreaks { node_id: node.id });
-                }
-            }
-            for &b in breaks {
-                if b >= item_count {
-                    return Err(ValidationError::BreakOutOfBounds {
-                        node_id: node.id,
-                        break_index: b,
-                        item_count,
-                    });
-                }
             }
         }
 
@@ -564,7 +464,16 @@ impl Board {
 mod tests {
     use super::*;
 
-    fn sample_text_node(id: NodeId, title: &str, items: Vec<&str>, breaks: Vec<usize>) -> Node {
+    fn sample_text_node(id: NodeId, title: &str, items: Vec<&str>) -> Node {
+        let mut md = String::from("> 大脑\n");
+        for line in title.split('\n') {
+            md.push_str("# ");
+            md.push_str(line);
+            md.push('\n');
+        }
+        for (i, item) in items.iter().enumerate() {
+            md.push_str(&format!("{}. {item}\n", i + 1));
+        }
         Node {
             id,
             x: 100.0,
@@ -575,11 +484,7 @@ mod tests {
             style: StyleId::default_slot(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: "大脑".into(),
-                title: title.into(),
-                body: String::new(),
-                items: items.into_iter().map(String::from).collect(),
-                breaks,
+                markdown: md.trim_end().to_string(),
             },
         }
     }
@@ -609,7 +514,6 @@ mod tests {
             n1,
             "AI Agent\n是怎么工作的？",
             vec!["第一条", "第二条", "第三条"],
-            vec![1, 2],
         ));
         board.nodes.push(Node {
             id: n2,
@@ -625,7 +529,6 @@ mod tests {
                 title: "写成代码".into(),
                 file: "agent.py".into(),
                 line_numbers: true,
-                breaks: vec![0, 2],
             },
         });
         board.frees.push(FreeElement {
@@ -651,22 +554,13 @@ mod tests {
         assert!(board.validate().is_ok());
         assert_eq!(board.rank(n1), Some(0));
         assert_eq!(board.rank(n2), Some(0));
-        assert_eq!(board.step_presses(0), 4);
 
         let node1 = board.node(n1).unwrap();
         assert_eq!(node1.display_name(), "AI Agent");
-        assert_eq!(node1.group_of_item(0), 1);
-        assert_eq!(node1.group_of_item(1), 2);
-        assert_eq!(node1.group_of_item(2), 3);
 
         let node2 = board.node(n2).unwrap();
         assert_eq!(node2.effective_style(), StyleId::DARK_ID);
         assert_eq!(node2.display_name(), "agent.py");
-        assert_eq!(node2.item_count(), 3);
-        // For breaks = [0, 2], 0 is excluded by `0 < b <= i`, so items 0..=1 are group 1 and item 2 is group 2.
-        assert_eq!(node2.group_of_item(0), 1);
-        assert_eq!(node2.group_of_item(1), 1);
-        assert_eq!(node2.group_of_item(2), 2);
 
         let json = board.to_json_pretty().unwrap();
         let parsed = Board::from_json_str(&json).unwrap();
@@ -713,9 +607,7 @@ mod tests {
 
         // Node missing from steps.
         let mut board = Board::empty(TemplateId::Beige);
-        board
-            .nodes
-            .push(sample_text_node(n1, "A", vec![], vec![]));
+        board.nodes.push(sample_text_node(n1, "A", vec![]));
         assert_eq!(
             board.validate(),
             Err(ValidationError::NodeMissingFromSteps(n1))
@@ -729,9 +621,7 @@ mod tests {
         );
 
         // Valid opposite-direction edges vs duplicate same-direction edge.
-        board
-            .nodes
-            .push(sample_text_node(n2, "B", vec![], vec![]));
+        board.nodes.push(sample_text_node(n2, "B", vec![]));
         board.steps = vec![vec![n1], vec![n2]];
         board.edges.push(Edge {
             id: EdgeId::from_u128(1),
@@ -764,18 +654,6 @@ mod tests {
         assert_eq!(
             board.validate(),
             Err(ValidationError::DuplicateDirectedEdge { from: n1, to: n2 })
-        );
-
-        // Out-of-bounds break index.
-        board.edges.pop();
-        board.nodes[0] = sample_text_node(n1, "A", vec!["only one"], vec![1]);
-        assert_eq!(
-            board.validate(),
-            Err(ValidationError::BreakOutOfBounds {
-                node_id: n1,
-                break_index: 1,
-                item_count: 1,
-            })
         );
     }
 }

@@ -10,12 +10,12 @@ use gpui::{
     px, size,
 };
 
-use crate::engine::{Camera, NodePlayVisual, Point2, Rect, SnapGuide};
+use crate::engine::{Camera, NodePlayVisual, Point2, Rect, ResizeHandle, SnapGuide};
 use crate::model::{FreeContent, FreeElement, ShapeKind};
 use crate::platform::{BakedSurface, RasterizedText};
 use crate::theme::{Template, UiTheme};
 
-use super::card_cache::{BakedCard, BakedItem, CardTextureCache, RasterTier};
+use super::card_cache::{BakedCard, CardTextureCache, RasterTier};
 
 /// Quarter-circle cubic-Bezier constant `4 * (sqrt(2) - 1) / 3`.
 const KAPPA: f32 = 0.552_284_8;
@@ -35,8 +35,6 @@ pub struct PaintableCard {
     /// Optional 1-based playback step badge numeral texture (edit mode only).
     pub step_badge: Option<RasterizedText>,
     pub baked: BakedCard,
-    /// Present only when this card is partially revealed or animating items line-by-line.
-    pub item_layers: Option<(BakedSurface, Vec<(BakedItem, f32, f32)>)>,
 }
 
 /// Render all visible cards using zero-layout `inset_0` GPU `canvas` layers.
@@ -51,6 +49,7 @@ pub fn render_cards_layer(
 ) -> AnyElement {
     let canvas_bg = template.canvas_bg;
     let highlight = template.highlight;
+    let ghost_outline = template.ghost_outline;
     let card_shadow = template.card_shadow;
     let accent = ui.accent;
     let badge_bg = ui.badge;
@@ -81,6 +80,7 @@ pub fn render_cards_layer(
                             card,
                             canvas_bg,
                             highlight,
+                            ghost_outline,
                             card_shadow,
                             accent,
                             badge_bg,
@@ -99,81 +99,15 @@ pub fn render_cards_layer(
 
     for card in cards {
         let card_op = card.opacity.clamp(0.0, 1.0);
-        if card.item_layers.is_none() {
-            if let Some(cur_op) = batch_opacity
-                && (cur_op - card_op).abs() < 0.002
-            {
-                batch.push(card);
-                continue;
-            }
-            container = flush_batch(&mut batch, &mut batch_opacity, container);
-            batch_opacity = Some(card_op);
+        if let Some(cur_op) = batch_opacity
+            && (cur_op - card_op).abs() < 0.002
+        {
             batch.push(card);
             continue;
         }
-
-        // Preserve strict z-order by flushing preceding batched cards before a split-item card.
         container = flush_batch(&mut batch, &mut batch_opacity, container);
-
-        let item_layers = card.item_layers.clone();
-        let world_x = card.world_x;
-        let world_y = card.world_y;
-
-        container = container.child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _cx| {
-                    let ox = f32::from(bounds.origin.x);
-                    let oy = f32::from(bounds.origin.y);
-                    paint_card_chrome_and_base(
-                        ox,
-                        oy,
-                        cam,
-                        &card,
-                        canvas_bg,
-                        highlight,
-                        card_shadow,
-                        accent,
-                        badge_bg,
-                        window,
-                    );
-                },
-            )
-            .absolute()
-            .inset_0()
-            .opacity(card_op),
-        );
-
-        // Paint per-item reveal layers on top of the card base with individual GPUI opacities.
-        if let Some((_, items)) = item_layers {
-            for (item, item_op, item_offset_y) in items {
-                let eff_op = (card_op * item_op).clamp(0.0, 1.0);
-                if eff_op <= 0.005 {
-                    continue;
-                }
-                container = container.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _cx| {
-                            let ox = f32::from(bounds.origin.x);
-                            let oy = f32::from(bounds.origin.y);
-                            paint_surface(
-                                ox,
-                                oy,
-                                cam,
-                                world_x + item.x,
-                                world_y + item.y + item_offset_y,
-                                &item.surface,
-                                window,
-                            );
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
-                    .opacity(eff_op),
-                );
-            }
-        }
+        batch_opacity = Some(card_op);
+        batch.push(card);
     }
 
     container = flush_batch(&mut batch, &mut batch_opacity, container);
@@ -547,7 +481,7 @@ pub fn render_snap_guides_layer(guides: Vec<SnapGuide>, cam: Camera, color: Hsla
     .into_any_element()
 }
 
-/// Render visible node connection ports (`12` screen px white circles with `2px` accent ring).
+/// Render visible node connection ports (zoom-adaptive white circles with accent ring).
 ///
 /// Each tuple is `(world_pos, is_hovered)`.
 pub fn render_ports_layer(
@@ -558,6 +492,8 @@ pub fn render_ports_layer(
     if ports.is_empty() {
         return div().absolute().inset_0().into_any_element();
     }
+    let base_d = crate::engine::port_diameter_screen_px(cam.s);
+    let stroke = (1.4 + (base_d - 6.5) * (0.6 / 5.5)).clamp(1.4, 2.0);
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _cx| {
@@ -565,7 +501,7 @@ pub fn render_ports_layer(
             let oy = f32::from(bounds.origin.y);
             for &(world_pos, hovered) in &ports {
                 let p = cam.world_to_screen(world_pos);
-                let d = if hovered { 14.0_f32 } else { 12.0_f32 };
+                let d = if hovered { base_d + 2.0 } else { base_d };
                 let r = d * 0.5;
                 let rect = Bounds::new(
                     point(px(ox + p.x - r), px(oy + p.y - r)),
@@ -575,11 +511,93 @@ pub fn render_ports_layer(
                     bounds: rect,
                     corner_radii: Corners::all(px(r)),
                     background: if hovered { accent } else { gpui::white() }.into(),
-                    border_widths: Edges::all(px(2.0)),
+                    border_widths: Edges::all(px(stroke)),
                     border_color: if hovered { gpui::white() } else { accent },
                     border_style: BorderStyle::Solid,
                 });
             }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Render a subtle, zero-flicker GPU resize handle directly on the hovered or actively-dragged
+/// border edge (rounded capsule pill) or corner (crisp accent dot with white halo).
+///
+/// Shown only on hover / active resize so selected cards remain uncluttered at rest.
+pub fn render_resize_affordance_layer(
+    world_rect: Rect,
+    rotation_deg: f32,
+    handle: ResizeHandle,
+    active: bool,
+    cam: Camera,
+    accent: Hsla,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let sr = cam.world_rect_to_screen(world_rect);
+            let ring_out = 2.0_f32;
+            let cx = sr.x + sr.w * 0.5;
+            let cy = sr.y + sr.h * 0.5;
+
+            let (lx, ly) = match handle {
+                ResizeHandle::North => (0.0, -(sr.h * 0.5 + ring_out)),
+                ResizeHandle::South => (0.0, sr.h * 0.5 + ring_out),
+                ResizeHandle::West => (-(sr.w * 0.5 + ring_out), 0.0),
+                ResizeHandle::East => (sr.w * 0.5 + ring_out, 0.0),
+                ResizeHandle::NorthWest => (-(sr.w * 0.5 + ring_out), -(sr.h * 0.5 + ring_out)),
+                ResizeHandle::NorthEast => (sr.w * 0.5 + ring_out, -(sr.h * 0.5 + ring_out)),
+                ResizeHandle::SouthEast => (sr.w * 0.5 + ring_out, sr.h * 0.5 + ring_out),
+                ResizeHandle::SouthWest => (-(sr.w * 0.5 + ring_out), sr.h * 0.5 + ring_out),
+            };
+
+            let (px_c, py_c) = if rotation_deg.abs() > 0.01 {
+                let (sin_a, cos_a) = rotation_deg.to_radians().sin_cos();
+                (
+                    ox + cx + lx * cos_a - ly * sin_a,
+                    oy + cy + lx * sin_a + ly * cos_a,
+                )
+            } else {
+                (ox + cx + lx, oy + cy + ly)
+            };
+
+            let (w, h, radius, border_w) = match handle {
+                ResizeHandle::North | ResizeHandle::South => {
+                    let len = (32.0_f32).min(sr.w * 0.45).max(14.0) + if active { 6.0 } else { 0.0 };
+                    let thick = if active { 7.0 } else { 6.0 };
+                    (len, thick, thick * 0.5, 1.5)
+                }
+                ResizeHandle::West | ResizeHandle::East => {
+                    let len = (32.0_f32).min(sr.h * 0.45).max(14.0) + if active { 6.0 } else { 0.0 };
+                    let thick = if active { 7.0 } else { 6.0 };
+                    (thick, len, thick * 0.5, 1.5)
+                }
+                ResizeHandle::NorthWest
+                | ResizeHandle::NorthEast
+                | ResizeHandle::SouthEast
+                | ResizeHandle::SouthWest => {
+                    let d = if active { 12.0 } else { 10.5 };
+                    (d, d, d * 0.5, 2.0)
+                }
+            };
+
+            let rect = Bounds::new(
+                point(px(px_c - w * 0.5), px(py_c - h * 0.5)),
+                size(px(w), px(h)),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: rect,
+                corner_radii: Corners::all(px(radius)),
+                background: accent.into(),
+                border_widths: Edges::all(px(border_w)),
+                border_color: gpui::white(),
+                border_style: BorderStyle::Solid,
+            });
         },
     )
     .absolute()
@@ -681,6 +699,7 @@ fn paint_card_chrome_and_base(
     card: &PaintableCard,
     canvas_bg: Hsla,
     highlight: Hsla,
+    ghost_outline: Hsla,
     card_shadow: Hsla,
     accent: Hsla,
     badge_bg: Hsla,
@@ -755,12 +774,8 @@ fn paint_card_chrome_and_base(
         );
     }
 
-    // 2. Unified card texture (`base` when items are animating individually, else `full`).
-    if let Some((base, _)) = &card.item_layers {
-        paint_surface(ox, oy, cam, card.world_x, card.world_y, base, window);
-    } else {
-        paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
-    }
+    // 2. Unified Retina card texture.
+    paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
 
     // 3. Edit-mode selection outline: 2 screen px accent solid, snug 2 screen px outside.
     if card.selected {
@@ -792,7 +807,7 @@ fn paint_card_chrome_and_base(
         }
     }
 
-    // 4. Playback peeking dashed outer outline (reserved exclusively for peeking cards).
+    // 4. Playback peeking dashed outer outline, or ghost dashed contour during long-press `F`.
     if is_peeking {
         let offset = 6.0 * s;
         let stroke_w = (2.0 * s).max(1.5);
@@ -817,6 +832,29 @@ fn paint_card_chrome_and_base(
                 offset,
                 stroke_w,
                 highlight,
+                Some([6.0 * s, 4.0 * s]),
+                window,
+            );
+        }
+    } else if card.play_visual == Some(NodePlayVisual::Ghost) {
+        let stroke_w = (1.5_f32).max(1.25 * s);
+        if !is_rotated {
+            window.paint_quad(PaintQuad {
+                bounds: card_bounds,
+                corner_radii: Corners::all(px(radius)),
+                background: gpui::transparent_black().into(),
+                border_widths: Edges::all(px(stroke_w)),
+                border_color: ghost_outline,
+                border_style: BorderStyle::Dashed,
+            });
+        } else {
+            paint_rotated_rounded_rect_stroke(
+                card_bounds,
+                radius,
+                card.baked.rotation,
+                0.0,
+                stroke_w,
+                ghost_outline,
                 Some([6.0 * s, 4.0 * s]),
                 window,
             );

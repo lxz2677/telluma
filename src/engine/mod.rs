@@ -14,13 +14,13 @@ pub use camera::{
 pub use editor::{
     DRAG_MOVE_THRESHOLD_SCREEN_PX, EDGE_HIT_DISTANCE_SCREEN_PX, EditTool, EditorState,
     FRAME_BORDER_HIT_SCREEN_PX, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
-    PORT_HIT_RADIUS_SCREEN_PX, PORT_HOVER_HALO_SCREEN_PX, PORT_OUTSET_SCREEN_PX,
-    RESIZE_EDGE_HIT_BAND_SCREEN_PX, RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX, ResizeHandle,
-    SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX, Selectable, SnapGuide, SnapResult,
-    compute_resize_snap, compute_resized_rect, compute_snap, default_free_for_tool,
+    RESIZE_CORNER_INWARD_SCREEN_PX, RESIZE_CORNER_OUTWARD_SCREEN_PX, RESIZE_EDGE_INWARD_SCREEN_PX,
+    ResizeHandle, SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX, Selectable, SnapGuide,
+    SnapResult, compute_resize_snap, compute_resized_rect, compute_snap, default_free_for_tool,
     default_node_for_tool, frame_title_pill_rect, hit_test, hit_test_edge, hit_test_frame,
-    hit_test_port, hit_test_resize, node_port_world_pos, point_in_node_port_halo,
-    point_in_rotated_rect,
+    hit_test_port, hit_test_resize, node_port_world_pos, point_in_rotated_rect,
+    port_diameter_screen_px, port_hit_radius_screen_px, port_outset_screen_px,
+    resize_edge_outward_screen_px,
 };
 pub use geometry::{
     EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,

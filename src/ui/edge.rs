@@ -26,6 +26,8 @@ pub struct EdgeRenderSpec<'a> {
     pub stroke_width: f32,
     /// Optional translucent halo drawn behind the curve when selected in edit mode.
     pub selected_glow: Option<Hsla>,
+    /// Render the curve as a delicate dashed stroke (used for unrevealed ghost edges while holding `F`).
+    pub dashed: bool,
     /// Curve draw-in progress in `0.0..=1.0`.
     pub draw_progress: f32,
     /// Arrowhead opacity in `0.0..=1.0`.
@@ -40,6 +42,7 @@ struct PaintableEdgeStroke {
     color: Hsla,
     stroke_width: f32,
     selected_glow: Option<Hsla>,
+    dashed: bool,
     draw_progress: f32,
     arrow_opacity: f32,
 }
@@ -70,6 +73,7 @@ pub fn render_edges_layer(
                 color: spec.color,
                 stroke_width: spec.stroke_width,
                 selected_glow: spec.selected_glow,
+                dashed: spec.dashed,
                 draw_progress: spec.draw_progress.clamp(0.0, 1.0),
                 arrow_opacity: spec.arrow_opacity.clamp(0.0, 1.0),
             });
@@ -166,6 +170,30 @@ pub fn render_edges_layer(
     container.into_any_element()
 }
 
+fn sample_at_arc_length(geo: &EdgeGeometry, dist: f32) -> Point2 {
+    if dist <= 0.0 {
+        return geo.samples[0];
+    }
+    let last = geo.samples.len() - 1;
+    if dist >= geo.cum_lengths[last] {
+        return geo.samples[last];
+    }
+    let idx = geo
+        .cum_lengths
+        .partition_point(|&l| l < dist)
+        .clamp(1, last);
+    let l0 = geo.cum_lengths[idx - 1];
+    let l1 = geo.cum_lengths[idx];
+    let t = if (l1 - l0).abs() > f32::EPSILON {
+        ((dist - l0) / (l1 - l0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let a = geo.samples[idx - 1];
+    let b = geo.samples[idx];
+    Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
 fn to_screen(bounds: Bounds<Pixels>, cam: Camera, world: Point2) -> gpui::Point<Pixels> {
     let p = cam.world_to_screen(world);
     point(bounds.origin.x + px(p.x), bounds.origin.y + px(p.y))
@@ -179,7 +207,7 @@ fn paint_edge_stroke_and_arrow(
 ) {
     let stroke_px = (edge.stroke_width * cam.s).max(0.8);
 
-    // 1. Curve stroke (full cubic Bezier when complete, arc-length-trimmed polyline during draw-in).
+    // 1. Curve stroke (dashed when pending ghost, full cubic Bezier when complete, trimmed polyline during draw-in).
     if edge.draw_progress > 0.0 {
         let build_curve = |line_width: f32| {
             let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
@@ -187,7 +215,24 @@ fn paint_edge_stroke_and_arrow(
                 line_cap: LineCap::Round,
                 ..Default::default()
             }));
-            if edge.draw_progress >= 1.0 {
+            if edge.dashed {
+                let total = edge.geometry.total_length();
+                if total > f32::EPSILON {
+                    let dash_w = (5.5 / cam.s.max(0.08)).clamp(8.0, 26.0);
+                    let gap_w = (5.0 / cam.s.max(0.08)).clamp(7.0, 22.0);
+                    let stride = dash_w + gap_w;
+                    let max_d = total * edge.draw_progress;
+                    let mut d = 0.0_f32;
+                    while d < max_d {
+                        let d_end = (d + dash_w).min(max_d);
+                        let p0 = sample_at_arc_length(&edge.geometry, d);
+                        let p1 = sample_at_arc_length(&edge.geometry, d_end);
+                        builder.move_to(to_screen(bounds, cam, p0));
+                        builder.line_to(to_screen(bounds, cam, p1));
+                        d += stride;
+                    }
+                }
+            } else if edge.draw_progress >= 1.0 {
                 let s = to_screen(bounds, cam, edge.geometry.start);
                 let c1 = to_screen(bounds, cam, edge.geometry.ctrl1);
                 let c2 = to_screen(bounds, cam, edge.geometry.ctrl2);

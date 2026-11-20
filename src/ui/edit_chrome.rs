@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BoxShadow, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent, Window,
-    div, point, prelude::*, px,
+    AnyElement, App, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent, Window, div,
+    point, prelude::*, px,
 };
 
 use crate::engine::{EditTool, Point2, Rect, Size2};
@@ -14,7 +14,7 @@ use crate::theme::{Template, UiTheme};
 
 use super::icons::{
     icon_code, icon_cursor, icon_ellipse, icon_frame, icon_image, icon_play, icon_reverse,
-    icon_sticky, icon_text_card, icon_trash, icon_type,
+    icon_sticky, icon_text_card, icon_type,
 };
 
 /// One item inside a floating popup / context menu.
@@ -36,6 +36,7 @@ pub enum MenuEntry {
 /// Render the left vertically-centered edit tool strip (`V` | `T I C S` | `Label Frame Shape`).
 pub fn render_tool_strip(
     active_tool: EditTool,
+    left_offset: f32,
     ui: &UiTheme,
     on_select: impl Fn(EditTool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -115,10 +116,10 @@ pub fn render_tool_strip(
         .child(tool_btn("tool-frame", EditTool::Frame, icon_frame))
         .child(tool_btn("tool-shape", EditTool::Shape, icon_ellipse));
 
-    // Centered vertically along the left edge (`left: 20px`).
+    // Centered vertically along the left edge (`20px` collapsed, shifted right when order panel is open).
     div()
         .absolute()
-        .left(px(20.0))
+        .left(px(left_offset))
         .top_0()
         .bottom_0()
         .flex()
@@ -254,7 +255,7 @@ pub fn render_popup_menu(
 }
 
 /// Centered empty-canvas onboarding hint (`docs/edit-mode.md`).
-pub fn render_empty_canvas_hint(ui: &UiTheme) -> AnyElement {
+pub fn render_empty_canvas_hint(left_inset: f32, ui: &UiTheme) -> AnyElement {
     let keycap = |k: &'static str, label: &'static str| {
         div()
             .flex()
@@ -279,7 +280,10 @@ pub fn render_empty_canvas_hint(ui: &UiTheme) -> AnyElement {
 
     div()
         .absolute()
-        .inset_0()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .left(px(left_inset))
         .flex()
         .flex_col()
         .items_center()
@@ -306,7 +310,7 @@ pub fn render_empty_canvas_hint(ui: &UiTheme) -> AnyElement {
         .into_any_element()
 }
 
-/// Active selection payload rendered inside the dark floating selection toolbar.
+/// Active selection payload rendered inside the floating selection toolbar.
 pub enum FloatingToolbarKind {
     SingleText {
         node_id: NodeId,
@@ -322,7 +326,6 @@ pub enum FloatingToolbarKind {
         lang: CodeLang,
         line_numbers: bool,
     },
-    SingleFree,
     Multi {
         count: usize,
         node_count: usize,
@@ -331,6 +334,7 @@ pub enum FloatingToolbarKind {
         edge_id: EdgeId,
         from_side: Side,
         to_side: Side,
+        has_label: bool,
     },
 }
 
@@ -341,19 +345,20 @@ pub struct ToolbarCallbacks {
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
     pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
+    pub on_edit_edge_label: Box<dyn Fn(EdgeId, &mut Window, &mut App)>,
     pub on_reverse_edge: Box<dyn Fn(EdgeId, &mut Window, &mut App)>,
     pub on_connect_chain: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_merge_step: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_play_from_here: Box<dyn Fn(&mut Window, &mut App)>,
-    pub on_delete: Box<dyn Fn(&mut Window, &mut App)>,
 }
 
 /// Render the floating selection toolbar (`docs/edit-mode.md`) using unified `UiTheme` panel tokens.
 ///
-/// Positioned 66 screen px above `target_screen_rect`, flipping to 16 screen px below when
-/// closer than 60 screen px to the top of the viewport, and clamped horizontally to `[240, w-240]`.
+/// Positioned above `target_screen_rect`, flipping below when closer than 60 screen px to the top
+/// of the viewport, and clamped horizontally to `[240, w-240]`.
 pub fn render_floating_toolbar(
     target_screen_rect: Rect,
+    port_clearance_px: f32,
     viewport: Size2,
     kind: FloatingToolbarKind,
     template: &Template,
@@ -361,9 +366,10 @@ pub fn render_floating_toolbar(
     cb: ToolbarCallbacks,
 ) -> AnyElement {
     let toolbar_h = 40.0_f32;
-    let mut top = target_screen_rect.y - 76.0;
+    let clearance = port_clearance_px.max(16.0);
+    let mut top = target_screen_rect.y - (toolbar_h + clearance);
     if top < 60.0 {
-        top = target_screen_rect.bottom() + 34.0;
+        top = target_screen_rect.bottom() + clearance;
     }
     top = top.clamp(60.0, (viewport.h - toolbar_h - 16.0).max(60.0));
 
@@ -380,8 +386,6 @@ pub fn render_floating_toolbar(
     let text_primary = ui.text;
     let text_secondary = ui.text_2;
     let text_muted = ui.text_3;
-    let danger_fg: Hsla = gpui::rgb(0xd93838).into();
-    let danger_hover_bg = danger_fg.opacity(0.11);
 
     let sep = || {
         div()
@@ -438,26 +442,6 @@ pub fn render_floating_toolbar(
                 cb_play(window, cx);
             })
             .child(icon_play(16.0, text_primary))
-    };
-
-    let on_delete = Rc::new(cb.on_delete);
-    let delete_btn = || {
-        let cb_del = on_delete.clone();
-        div()
-            .id("ftb-delete")
-            .w(px(28.0))
-            .h(px(28.0))
-            .rounded(px(7.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(CursorStyle::PointingHand)
-            .hover(move |s| s.bg(danger_hover_bg))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                cb_del(window, cx);
-            })
-            .child(icon_trash(16.0, danger_fg))
     };
 
     let on_style = Rc::new(cb.on_set_style);
@@ -519,9 +503,10 @@ pub fn render_floating_toolbar(
         },
     ];
 
+    let bar_h = 40.0_f32;
     let mut bar = div()
         .id("floating-selection-toolbar")
-        .h(px(toolbar_h))
+        .h(px(bar_h))
         .px(px(6.0))
         .rounded(px(11.0))
         .bg(ui.panel.opacity(0.96))
@@ -560,14 +545,13 @@ pub fn render_floating_toolbar(
                     Rc::new(move |window, cx| cb_sz(node_id, preset, window, cx)),
                 ));
             }
-            bar = bar.child(sep()).child(play_btn()).child(delete_btn());
+            bar = bar.child(sep()).child(play_btn());
         }
         FloatingToolbarKind::SingleStyledCard { node_id, style } => {
             bar = bar
                 .child(build_swatches(node_id, &style))
                 .child(sep())
-                .child(play_btn())
-                .child(delete_btn());
+                .child(play_btn());
         }
         FloatingToolbarKind::SingleCode {
             node_id,
@@ -601,11 +585,7 @@ pub fn render_floating_toolbar(
                     Rc::new(move |window, cx| on_ln(node_id, !line_numbers, window, cx)),
                 ))
                 .child(sep())
-                .child(play_btn())
-                .child(delete_btn());
-        }
-        FloatingToolbarKind::SingleFree => {
-            bar = bar.child(delete_btn());
+                .child(play_btn());
         }
         FloatingToolbarKind::Multi { count, node_count } => {
             let on_connect = Rc::new(cb.on_connect_chain);
@@ -624,17 +604,17 @@ pub fn render_floating_toolbar(
                     .child(pill_btn("ftb-merge", "合成一步 G", false, on_merge));
             }
             if node_count >= 1 {
-                bar = bar.child(sep()).child(play_btn()).child(delete_btn());
-            } else {
-                bar = bar.child(sep()).child(delete_btn());
+                bar = bar.child(sep()).child(play_btn());
             }
         }
         FloatingToolbarKind::Edge {
             edge_id,
             from_side,
             to_side,
+            has_label,
         } => {
             let on_sides = Rc::new(cb.on_set_edge_sides);
+            let on_edit_lbl = Rc::new(cb.on_edit_edge_label);
             let on_rev = Rc::new(cb.on_reverse_edge);
 
             let sides = [
@@ -723,6 +703,12 @@ pub fn render_floating_toolbar(
 
             bar = bar
                 .child(sep())
+                .child(pill_btn(
+                    "ftb-edge-label",
+                    if has_label { "改标签" } else { "加标签" },
+                    false,
+                    Rc::new(move |window, cx| on_edit_lbl(edge_id, window, cx)),
+                ))
                 .child(
                     div()
                         .id("ftb-edge-reverse")
@@ -746,8 +732,7 @@ pub fn render_floating_toolbar(
                                 .text_color(text_primary)
                                 .child("反转"),
                         ),
-                )
-                .child(delete_btn());
+                );
         }
     }
 

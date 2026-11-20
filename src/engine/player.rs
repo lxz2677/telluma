@@ -52,16 +52,12 @@ pub enum EdgePlayVisual {
 pub struct PlayerState {
     /// Current playback step index (`0..board.steps.len()`).
     pub step: usize,
-    /// Extra key presses already consumed within `step` for internal item reveals.
-    pub sub: usize,
     /// Overview mode (zoomed out to frame all revealed content).
     pub overview: bool,
     /// Temporarily focused previously-revealed node without altering playback progress.
     pub peek: Option<NodeId>,
-    /// Preview-all mode while holding `F` (shows unrevealed nodes as clickable ghosts).
+    /// Latched preview-all mode triggered by long-pressing `F` (shows unrevealed nodes as ghosts).
     pub preview_all: bool,
-    overview_before_hold: Option<bool>,
-    jumped_during_hold: bool,
 }
 
 impl PlayerState {
@@ -73,12 +69,9 @@ impl PlayerState {
         let step = start_step.min(board.steps.len() - 1);
         Some(Self {
             step,
-            sub: 0,
             overview: false,
             peek: None,
             preview_all: false,
-            overview_before_hold: None,
-            jumped_during_hold: false,
         })
     }
 
@@ -94,7 +87,7 @@ impl PlayerState {
 
     /// Whether pressing "previous" has any effect (used to dim the HUD ‹ button).
     pub fn can_prev(&self) -> bool {
-        self.step > 0 || self.sub > 0 || self.overview || self.peek.is_some()
+        self.step > 0 || self.overview || self.peek.is_some()
     }
 
     /// Advance playback (`→`, `↓`, `Space`, `PageDown`, `Enter`).
@@ -106,9 +99,7 @@ impl PlayerState {
         // 1. Peeking (and not in overview): clear peek first, then advance unless already finished.
         if self.peek.is_some() && !self.overview {
             self.peek = None;
-            let at_end = self.step + 1 >= board.steps.len()
-                && self.sub >= board.step_presses(self.step);
-            if !at_end {
+            if self.step + 1 < board.steps.len() {
                 self.advance_progress(board);
             }
             return;
@@ -118,21 +109,16 @@ impl PlayerState {
         if self.overview {
             self.overview = false;
             self.preview_all = false;
-            self.overview_before_hold = None;
             return;
         }
 
-        // 3. Normal progression: sub-reveal -> next step -> overview at the very end.
+        // 3. Normal progression: next step -> overview at the very end.
         self.advance_progress(board);
     }
 
     fn advance_progress(&mut self, board: &Board) {
-        let presses = board.step_presses(self.step);
-        if self.sub < presses {
-            self.sub += 1;
-        } else if self.step + 1 < board.steps.len() {
+        if self.step + 1 < board.steps.len() {
             self.step += 1;
-            self.sub = 0;
             self.overview = false;
             self.peek = None;
         } else {
@@ -141,75 +127,57 @@ impl PlayerState {
     }
 
     /// Step backward (`←`, `↑`, `PageUp`, `Backspace`).
-    pub fn prev(&mut self, board: &Board) {
+    pub fn prev(&mut self) {
         if self.overview {
             self.overview = false;
             self.preview_all = false;
-            self.overview_before_hold = None;
         } else if self.peek.is_some() {
             self.peek = None;
-        } else if self.sub > 0 {
-            self.sub -= 1;
         } else if self.step > 0 {
             self.step -= 1;
-            self.sub = board.step_presses(self.step);
         }
     }
 
-    /// Jump to the first step with `sub = 0` (`Home`).
+    /// Jump to the first step (`Home`).
     pub fn go_home(&mut self) {
         self.step = 0;
-        self.sub = 0;
         self.overview = false;
         self.peek = None;
         self.preview_all = false;
-        self.overview_before_hold = None;
     }
 
-    /// Jump to the last step with all internal items revealed (`End`).
+    /// Jump to the last step (`End`).
     pub fn go_end(&mut self, board: &Board) {
         if board.steps.is_empty() {
             return;
         }
-        let last = board.steps.len() - 1;
-        self.step = last;
-        self.sub = board.step_presses(last);
+        self.step = board.steps.len() - 1;
         self.overview = false;
         self.peek = None;
         self.preview_all = false;
-        self.overview_before_hold = None;
     }
 
-    /// Short-press `F` (triggered on key release `< 450ms`): toggle overview.
+    /// Short-press `F` (triggered on key release `< 450ms`): toggle overview (also exits latched preview-all).
     pub fn toggle_overview(&mut self) {
-        self.preview_all = false;
-        self.overview_before_hold = None;
-        self.overview = !self.overview;
-    }
-
-    /// Hold `F` (`>= 450ms`): enter preview-all + overview, remembering prior overview state.
-    pub fn begin_preview_all(&mut self) {
-        if !self.preview_all {
-            self.overview_before_hold = Some(self.overview);
-            self.jumped_during_hold = false;
-            self.preview_all = true;
+        if self.overview || self.preview_all {
+            self.overview = false;
+            self.preview_all = false;
+        } else {
             self.overview = true;
         }
     }
 
-    /// Release `F` after holding: restore prior overview state unless the user jumped to a node.
-    pub fn end_preview_all(&mut self) {
-        if self.jumped_during_hold {
-            self.jumped_during_hold = false;
-            self.overview_before_hold = None;
-            return;
+    /// Long-press `F` (`>= 450ms`): latch preview-all + overview so the user can release `F`
+    /// freely and either click any card to jump or short-press `F` / `Esc` to return.
+    ///
+    /// Returns `true` if state changed.
+    pub fn enter_preview_all(&mut self) -> bool {
+        if self.preview_all && self.overview {
+            return false;
         }
-        if self.preview_all {
-            self.preview_all = false;
-            if let Some(prev) = self.overview_before_hold.take() {
-                self.overview = prev;
-            }
-        }
+        self.preview_all = true;
+        self.overview = true;
+        true
     }
 
     /// Handle `Esc`: dismiss overview (and preview-all) -> clear peek -> exit playback mode.
@@ -217,8 +185,6 @@ impl PlayerState {
         if self.overview || self.preview_all {
             self.overview = false;
             self.preview_all = false;
-            self.overview_before_hold = None;
-            self.jumped_during_hold = false;
             return EscapeOutcome::Handled;
         }
         if self.peek.is_some() {
@@ -239,12 +205,9 @@ impl PlayerState {
         // Preview-all: clicking any node (including unrevealed ghosts) jumps directly to its step.
         if self.preview_all {
             self.step = rank;
-            self.sub = 0;
             self.preview_all = false;
             self.overview = false;
             self.peek = None;
-            self.overview_before_hold = None;
-            self.jumped_during_hold = true;
             return true;
         }
 
@@ -306,41 +269,6 @@ impl PlayerState {
             };
         }
         NodePlayVisual::Revealed
-    }
-
-    /// Whether internal item `item_index` (list item or code line) of `node_id` is revealed.
-    ///
-    /// Unrevealed items still reserve layout space at `opacity: 0` so card height never jumps.
-    pub fn is_item_revealed(&self, board: &Board, node_id: NodeId, item_index: usize) -> bool {
-        let Some(rank) = board.rank(node_id) else {
-            return false;
-        };
-        if rank < self.step {
-            return true;
-        }
-        if rank > self.step {
-            return false;
-        }
-
-        let Some(group) = board.steps.get(self.step) else {
-            return false;
-        };
-        let mut base = 0usize;
-        for &member_id in group {
-            if member_id == node_id {
-                break;
-            }
-            if let Some(member) = board.node(member_id) {
-                base += member.presses();
-            }
-        }
-
-        let revealed_presses = self.sub.saturating_sub(base);
-        let Some(node) = board.node(node_id) else {
-            return false;
-        };
-        let required_presses = node.breaks().iter().filter(|&&b| b <= item_index).count();
-        required_presses <= revealed_presses
     }
 
     /// Determine the visual state of an edge during playback.
@@ -448,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn full_sample_board_walkthrough_and_item_reveals() {
+    fn full_sample_board_step_walkthrough() {
         let board = sample_board();
         let rects = node_rects_from_min_h(&board);
         let mut player = PlayerState::start(&board, 0).unwrap();
@@ -461,42 +389,19 @@ mod tests {
         // Step 1: sticky note.
         player.next(&board);
         assert_eq!(player.step, 1);
-        assert_eq!(player.sub, 0);
 
-        // Step 2: [tools (3), brain (2, breaks=[1,2]), memory (4)].
+        // Step 2: [tools (3), brain (2), memory (4)] appear together as one step.
         player.next(&board);
         assert_eq!(player.step, 2);
-        assert_eq!(player.sub, 0);
         // Frame 100 follows nearest node (brain = node 2), so it is now revealed.
         assert!(player.is_free_revealed(&board, &rects, sample_free_id(100)));
         assert!(!player.is_free_revealed(&board, &rects, sample_free_id(101)));
 
-        // Brain reveals item 0 immediately, then items 1 and 2 on extra presses.
-        let brain = sample_node_id(2);
-        assert!(player.is_item_revealed(&board, brain, 0));
-        assert!(!player.is_item_revealed(&board, brain, 1));
-        assert!(!player.is_item_revealed(&board, brain, 2));
-
+        // Next moves directly to step 3 (tools.ts), and prev steps cleanly back to step 2.
         player.next(&board);
-        assert_eq!((player.step, player.sub), (2, 1));
-        assert!(player.is_item_revealed(&board, brain, 1));
-        assert!(!player.is_item_revealed(&board, brain, 2));
-
-        player.next(&board);
-        assert_eq!((player.step, player.sub), (2, 2));
-        assert!(player.is_item_revealed(&board, brain, 2));
-
-        // Prev retracts items one by one.
-        player.prev(&board);
-        assert_eq!((player.step, player.sub), (2, 1));
-        assert!(!player.is_item_revealed(&board, brain, 2));
-
-        // Advance to step 3 (tools.ts), then prev back to step 2 -> step 2 fully expanded (sub=2).
-        player.next(&board);
-        player.next(&board);
-        assert_eq!((player.step, player.sub), (3, 0));
-        player.prev(&board);
-        assert_eq!((player.step, player.sub), (2, 2));
+        assert_eq!(player.step, 3);
+        player.prev();
+        assert_eq!(player.step, 2);
 
         // Jump to end (step 7 = summary), then next enters overview.
         player.go_end(&board);
@@ -544,31 +449,29 @@ mod tests {
     }
 
     #[test]
-    fn hold_f_preview_all_restore_and_ghost_jump() {
+    fn latched_preview_all_toggle_and_ghost_jump() {
         let board = sample_board();
         let mut player = PlayerState::start(&board, 1).unwrap();
         let future_node = sample_node_id(10); // Step 7 (unrevealed).
 
-        // Hold F -> preview_all + overview, future node is Ghost.
-        player.begin_preview_all();
+        // Long-press F latches preview_all + overview; future node is Ghost.
+        assert!(player.enter_preview_all());
+        assert!(!player.enter_preview_all());
         assert!(player.preview_all);
         assert!(player.overview);
         assert_eq!(player.node_visual(&board, future_node), NodePlayVisual::Ghost);
 
-        // Release F without clicking -> restores prior non-overview state.
-        player.end_preview_all();
+        // Short-press F returns cleanly back to the previous step.
+        player.toggle_overview();
         assert!(!player.preview_all);
         assert!(!player.overview);
         assert_eq!(player.step, 1);
 
-        // Hold F again and click future ghost node -> jumps to step 7; release F stays at step 7.
-        player.begin_preview_all();
+        // Long-press F again and click future ghost node -> jumps directly to step 7.
+        assert!(player.enter_preview_all());
         assert!(player.click_node(&board, future_node));
         assert_eq!(player.step, 7);
         assert!(!player.preview_all);
-        assert!(!player.overview);
-        player.end_preview_all();
-        assert_eq!(player.step, 7);
         assert!(!player.overview);
     }
 

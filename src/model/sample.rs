@@ -64,11 +64,11 @@ pub fn sample_board() -> Board {
             style: StyleId::soft(),
             content: NodeContent::Text {
                 size: TextSize::L,
-                tag: String::new(),
-                title: "AI Agent\n是怎么工作的？".into(),
-                body: "从一个问题开始，拆成三块，再拼回去。".into(),
-                items: Vec::new(),
-                breaks: Vec::new(),
+                markdown: "\
+# AI Agent
+# 是怎么工作的？
+从一个问题开始，拆成三块，再拼回去。"
+                    .into(),
             },
         },
         // 1: Opening question sticky note
@@ -81,11 +81,13 @@ pub fn sample_board() -> Board {
             rotation: -2.5,
             style: StyleId::sticky(),
             content: NodeContent::Sticky {
-                tag: "先问一个问题".into(),
-                title: "聊天机器人只会回答，Agent 为什么能把事做完？".into(),
+                markdown: "\
+> 先问一个问题
+# 聊天机器人只会回答，Agent 为什么能把事做完？"
+                    .into(),
             },
         },
-        // 2: Brain card (line-by-line reveal)
+        // 2: Brain card
         Node {
             id: n(2),
             x: 530.0,
@@ -96,15 +98,13 @@ pub fn sample_board() -> Board {
             style: StyleId::default_slot(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: "大脑".into(),
-                title: "大模型负责「想」".into(),
-                body: String::new(),
-                items: vec![
-                    "**理解**你的目标".into(),
-                    "把大任务拆成小步骤".into(),
-                    "决定下一步用哪个工具".into(),
-                ],
-                breaks: vec![1, 2],
+                markdown: "\
+> 大脑
+# 大模型负责「想」
+1. **理解**你的目标
+2. 把大任务拆成小步骤
+3. 决定下一步用哪个工具"
+                    .into(),
             },
         },
         // 3: Tools card (body + list items)
@@ -118,16 +118,15 @@ pub fn sample_board() -> Board {
             style: StyleId::default_slot(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: "手脚".into(),
-                title: "工具负责「做」".into(),
-                body: "模型通过 `tool_use` 调用外部能力：".into(),
-                items: vec![
-                    "搜索网页".into(),
-                    "读写文件".into(),
-                    "运行代码".into(),
-                    "调用 API".into(),
-                ],
-                breaks: Vec::new(),
+                markdown: "\
+> 手脚
+# 工具负责「做」
+模型通过 `tool_use` 调用外部能力：
+1. 搜索网页
+2. 读写文件
+3. 运行代码
+4. 调用 API"
+                    .into(),
             },
         },
         // 4: Memory card
@@ -141,11 +140,11 @@ pub fn sample_board() -> Board {
             style: StyleId::default_slot(),
             content: NodeContent::Text {
                 size: TextSize::S,
-                tag: "记忆".into(),
-                title: "上下文负责「记」".into(),
-                body: "把每一步的**结果**记下来，下一轮还能接着用。".into(),
-                items: Vec::new(),
-                breaks: Vec::new(),
+                markdown: "\
+> 记忆
+# 上下文负责「记」
+把每一步的**结果**记下来，下一轮还能接着用。"
+                    .into(),
             },
         },
         // 5: Core loop card (dark text card with body + list)
@@ -159,15 +158,14 @@ pub fn sample_board() -> Board {
             style: StyleId::dark(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: "核心 · 循环".into(),
-                title: "思考 → 行动 → 观察".into(),
-                body: "一直转，直到目标完成。".into(),
-                items: vec![
-                    "**思考**：下一步做什么".into(),
-                    "**行动**：调用一个工具".into(),
-                    "**观察**：看结果对不对".into(),
-                ],
-                breaks: Vec::new(),
+                markdown: "\
+> 核心 · 循环
+# 思考 → 行动 → 观察
+一直转，直到目标完成。
+1. **思考**：下一步做什么
+2. **行动**：调用一个工具
+3. **观察**：看结果对不对"
+                    .into(),
             },
         },
         // 6: Example image card (placeholder)
@@ -182,8 +180,10 @@ pub fn sample_board() -> Board {
             content: NodeContent::Image {
                 asset: None,
                 crop: None,
-                caption: "举个例子：让它修一个 bug".into(),
-                sub: "读报错 → 改代码 → 跑测试 → 再看结果".into(),
+                markdown: "\
+# 举个例子：让它修一个 bug
+读报错 → 改代码 → 跑测试 → 再看结果"
+                    .into(),
             },
         },
         // 7: Python code block
@@ -201,10 +201,9 @@ pub fn sample_board() -> Board {
                 title: "写成代码，就这么几行".into(),
                 file: "agent.py".into(),
                 line_numbers: true,
-                breaks: Vec::new(),
             },
         },
-        // 8: Shell output code block (line-by-line reveal)
+        // 8: Shell output code block
         Node {
             id: n(8),
             x: 2400.0,
@@ -219,7 +218,6 @@ pub fn sample_board() -> Board {
                 title: "终端".into(),
                 file: "zsh".into(),
                 line_numbers: false,
-                breaks: vec![1, 2, 3],
             },
         },
         // 9: TypeScript tool definition code block
@@ -237,7 +235,6 @@ pub fn sample_board() -> Board {
                 title: "一个工具长这样".into(),
                 file: "tools.ts".into(),
                 line_numbers: false,
-                breaks: Vec::new(),
             },
         },
         // 10: One-line summary card
@@ -251,11 +248,11 @@ pub fn sample_board() -> Board {
             style: StyleId::accent(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: "一句话总结".into(),
-                title: "Agent =\n模型 + 工具 + 循环".into(),
-                body: String::new(),
-                items: Vec::new(),
-                breaks: Vec::new(),
+                markdown: "\
+> 一句话总结
+# Agent =
+# 模型 + 工具 + 循环"
+                    .into(),
             },
         },
     ];
@@ -355,11 +352,6 @@ mod tests {
         assert_eq!(board.frees.len(), 3);
         assert_eq!(board.edges.len(), 13);
         assert_eq!(board.steps.len(), 8);
-
-        // Step 2 (index 2): tools + brain (breaks = [1, 2]) + memory => 2 extra presses.
-        assert_eq!(board.step_presses(2), 2);
-        // Step 6 (index 6): zsh (4 lines, breaks = [1, 2, 3]) => 3 extra presses.
-        assert_eq!(board.step_presses(6), 3);
 
         // Verify derived display names.
         assert_eq!(

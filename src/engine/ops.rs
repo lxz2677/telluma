@@ -155,7 +155,6 @@ impl BoardStore {
         if matches!(node.content, NodeContent::Code { .. }) {
             node.style = StyleId::dark();
         }
-        sanitize_node_breaks(&mut node);
         let id = node.id;
         self.mutate(|board| {
             board.nodes.push(node);
@@ -279,65 +278,23 @@ impl BoardStore {
         });
     }
 
-    /// Update tag, title, and body fields of a text card.
-    pub fn set_text_fields(&mut self, id: NodeId, tag: String, title: String, body: String) {
+    /// Update the Markdown content of a `Text`, `Sticky`, or `Image` card.
+    pub fn set_node_markdown(&mut self, id: NodeId, markdown: String) {
         self.mutate(|board| {
-            if let Some(Node {
-                content:
-                    NodeContent::Text {
-                        tag: t,
-                        title: ti,
-                        body: b,
-                        ..
-                    },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-            {
-                *t = tag;
-                *ti = title;
-                *b = body;
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
+                match &mut node.content {
+                    NodeContent::Text { markdown: slot, .. }
+                    | NodeContent::Sticky { markdown: slot }
+                    | NodeContent::Image { markdown: slot, .. } => {
+                        *slot = markdown;
+                    }
+                    NodeContent::Code { .. } => {}
+                }
             }
         });
     }
 
-    /// Update tag and title fields of a sticky note.
-    pub fn set_sticky_fields(&mut self, id: NodeId, tag: String, title: String) {
-        self.mutate(|board| {
-            if let Some(Node {
-                content:
-                    NodeContent::Sticky {
-                        tag: t,
-                        title: ti,
-                    },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-            {
-                *t = tag;
-                *ti = title;
-            }
-        });
-    }
-
-    /// Update caption and subtitle fields of an image card.
-    pub fn set_image_fields(&mut self, id: NodeId, caption: String, sub: String) {
-        self.mutate(|board| {
-            if let Some(Node {
-                content:
-                    NodeContent::Image {
-                        caption: c,
-                        sub: s,
-                        ..
-                    },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-            {
-                *c = caption;
-                *s = sub;
-            }
-        });
-    }
-
-    /// Update title, filename, and source code of a code block, trimming out-of-bounds breaks.
+    /// Update title, filename, and source code of a code block.
     pub fn set_code_fields(&mut self, id: NodeId, title: String, file: String, code: String) {
         self.mutate(|board| {
             if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id)
@@ -351,154 +308,6 @@ impl BoardStore {
                 *ti = title;
                 *fi = file;
                 *c = code;
-                sanitize_node_breaks(node);
-            }
-        });
-    }
-
-    /// Update the text of a specific list item on a text card.
-    pub fn set_text_item(&mut self, id: NodeId, index: usize, text: String) {
-        self.mutate(|board| {
-            if let Some(Node {
-                content: NodeContent::Text { items, .. },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-                && let Some(item) = items.get_mut(index)
-            {
-                *item = text;
-            }
-        });
-    }
-
-    /// Insert a new list item after `after_index` on a text card and update `breaks`.
-    ///
-    /// Rules (`docs/data-model.md`):
-    /// - All breaks `> after_index` shift by `+1`;
-    /// - If the node was in line-by-line mode (`old_len >= 2`, `breaks.len() == old_len - 1`,
-    ///   and `0` is not in `breaks`), add a break at `after_index + 1` to preserve line-by-line.
-    pub fn insert_text_item_after(
-        &mut self,
-        id: NodeId,
-        after_index: usize,
-        text: String,
-    ) -> Option<usize> {
-        self.mutate(|board| {
-            let Node {
-                content: NodeContent::Text { items, breaks, .. },
-                ..
-            } = board.nodes.iter_mut().find(|n| n.id == id)?
-            else {
-                return None;
-            };
-            if after_index >= items.len() {
-                return None;
-            }
-
-            let old_len = items.len();
-            let was_line_by_line =
-                old_len >= 2 && breaks.len() == old_len - 1 && !breaks.contains(&0);
-
-            let new_index = after_index + 1;
-            items.insert(new_index, text);
-
-            for b in breaks.iter_mut() {
-                if *b > after_index {
-                    *b += 1;
-                }
-            }
-            if was_line_by_line {
-                breaks.push(new_index);
-                breaks.sort_unstable();
-                breaks.dedup();
-            }
-
-            Some(new_index)
-        })
-    }
-
-    /// Remove list item `index` on a text card and adjust `breaks` (drop `== index`, shift `> index` by `-1`).
-    pub fn remove_text_item(&mut self, id: NodeId, index: usize) -> bool {
-        self.mutate(|board| {
-            let Some(Node {
-                content: NodeContent::Text { items, breaks, .. },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-            else {
-                return false;
-            };
-            if index >= items.len() {
-                return false;
-            }
-            items.remove(index);
-            remove_break_for_deleted_item(breaks, index);
-            true
-        })
-    }
-
-    /// Remove blank list items on exit from text editing while keeping `breaks` consistent.
-    pub fn prune_empty_text_items(&mut self, id: NodeId) {
-        self.mutate(|board| {
-            let Some(Node {
-                content: NodeContent::Text { items, breaks, .. },
-                ..
-            }) = board.nodes.iter_mut().find(|n| n.id == id)
-            else {
-                return;
-            };
-            for idx in (0..items.len()).rev() {
-                if items[idx].trim().is_empty() {
-                    items.remove(idx);
-                    remove_break_for_deleted_item(breaks, idx);
-                }
-            }
-        });
-    }
-
-    // =========================================================================
-    // Pause points (reveal settings)
-    // =========================================================================
-
-    /// Reveal all items at once (clear all pause points).
-    pub fn set_breaks_all_at_once(&mut self, id: NodeId) {
-        self.mutate(|board| {
-            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id)
-                && let Some(breaks) = node_breaks_mut(node)
-            {
-                breaks.clear();
-            }
-        });
-    }
-
-    /// Reveal items line-by-line (`[1, 2, ..., n - 1]`).
-    pub fn set_breaks_line_by_line(&mut self, id: NodeId) {
-        self.mutate(|board| {
-            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
-                let count = node.item_count();
-                if let Some(breaks) = node_breaks_mut(node) {
-                    *breaks = (1..count).collect();
-                }
-            }
-        });
-    }
-
-    /// Toggle the pause point immediately before `item_index`.
-    pub fn toggle_break(&mut self, id: NodeId, item_index: usize) {
-        self.mutate(|board| {
-            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
-                let count = node.item_count();
-                if item_index >= count {
-                    return;
-                }
-                if let Some(breaks) = node_breaks_mut(node) {
-                    match breaks.binary_search(&item_index) {
-                        Ok(pos) => {
-                            breaks.remove(pos);
-                        }
-                        Err(pos) => {
-                            breaks.insert(pos, item_index);
-                        }
-                    }
-                }
             }
         });
     }
@@ -842,33 +651,6 @@ impl BoardStore {
     }
 }
 
-fn node_breaks_mut(node: &mut Node) -> Option<&mut Vec<usize>> {
-    match &mut node.content {
-        NodeContent::Text { breaks, .. } | NodeContent::Code { breaks, .. } => Some(breaks),
-        NodeContent::Sticky { .. } | NodeContent::Image { .. } => None,
-    }
-}
-
-fn sanitize_node_breaks(node: &mut Node) {
-    let count = node.item_count();
-    if let Some(breaks) = node_breaks_mut(node) {
-        breaks.retain(|&b| b < count);
-        breaks.sort_unstable();
-        breaks.dedup();
-    }
-}
-
-fn remove_break_for_deleted_item(breaks: &mut Vec<usize>, deleted_index: usize) {
-    breaks.retain(|&b| b != deleted_index);
-    for b in breaks.iter_mut() {
-        if *b > deleted_index {
-            *b -= 1;
-        }
-    }
-    breaks.sort_unstable();
-    breaks.dedup();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,11 +668,7 @@ mod tests {
             style: StyleId::default_slot(),
             content: NodeContent::Text {
                 size: TextSize::M,
-                tag: String::new(),
-                title: title.into(),
-                body: String::new(),
-                items: Vec::new(),
-                breaks: Vec::new(),
+                markdown: format!("# {title}"),
             },
         }
     }
@@ -929,8 +707,8 @@ mod tests {
 
         // Simulate entering text editing and typing multiple updates.
         store.begin_edit();
-        store.set_text_fields(id, String::new(), "第一稿".into(), String::new());
-        store.set_text_fields(id, String::new(), "最终稿".into(), "正文".into());
+        store.set_node_markdown(id, "# 第一稿".into());
+        store.set_node_markdown(id, "# 最终稿\n正文".into());
         assert!(store.finish_edit());
         assert!(store.revision() > rev_after_add);
 
@@ -940,39 +718,13 @@ mod tests {
 
         // A transaction with no net change must not record an undo step.
         store.begin_edit();
-        store.set_text_fields(id, String::new(), "初始".into(), String::new());
+        store.set_node_markdown(id, "# 初始".into());
         assert!(!store.finish_edit());
     }
 
     #[test]
-    fn text_items_insertion_deletion_and_prune_maintain_breaks() {
+    fn code_block_enforces_dark_style_and_updates_fields() {
         let mut store = BoardStore::new(sample_board());
-        // Brain node: 3 items, breaks = [1, 2] (line-by-line mode).
-        let brain = sample_node_id(2);
-
-        // Inserting after item 1 keeps line-by-line mode: [1, 2, 3].
-        let new_idx = store.insert_text_item_after(brain, 1, "新步骤".into());
-        assert_eq!(new_idx, Some(2));
-        assert_eq!(store.board().node(brain).unwrap().breaks(), &[1, 2, 3]);
-        assert!(store.board().validate().is_ok());
-
-        // Insert a blank item and prune it on edit exit.
-        store.insert_text_item_after(brain, 2, "   ".into());
-        assert_eq!(store.board().node(brain).unwrap().breaks(), &[1, 2, 3, 4]);
-        store.prune_empty_text_items(brain);
-        assert_eq!(store.board().node(brain).unwrap().item_count(), 4);
-        assert_eq!(store.board().node(brain).unwrap().breaks(), &[1, 2, 3]);
-
-        // Removing item 1 adjusts breaks back to [1, 2].
-        assert!(store.remove_text_item(brain, 1));
-        assert_eq!(store.board().node(brain).unwrap().breaks(), &[1, 2]);
-        assert!(store.board().validate().is_ok());
-    }
-
-    #[test]
-    fn code_edit_trims_out_of_bounds_breaks_and_enforces_dark_style() {
-        let mut store = BoardStore::new(sample_board());
-        // Shell node: 4 lines, breaks = [1, 2, 3].
         let zsh = sample_node_id(8);
 
         // Changing style on a code block is a no-op and must not record undo history.
@@ -980,9 +732,8 @@ mod tests {
         assert!(!store.can_undo());
         assert_eq!(store.board().node(zsh).unwrap().style, StyleId::dark());
 
-        // Shortening to 2 lines trims breaks to [1].
         store.set_code_fields(zsh, "终端".into(), "zsh".into(), "line1\nline2".into());
-        assert_eq!(store.board().node(zsh).unwrap().breaks(), &[1]);
+        assert!(store.can_undo());
         assert!(store.board().validate().is_ok());
     }
 

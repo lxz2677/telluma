@@ -44,6 +44,52 @@ pub fn icon_chevron_right(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Render a playback-order list icon (3 stepped bars with small leading dots).
+pub fn icon_list_order(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        for y in [7.0_f32, 12.0, 17.0] {
+            pb.move_to(norm(b, 5.0, y));
+            pb.line_to(norm(b, 5.2, y));
+            pb.move_to(norm(b, 9.5, y));
+            pb.line_to(norm(b, 19.0, y));
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Render a clean `×` close / collapse icon.
+pub fn icon_close(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        pb.move_to(norm(b, 6.5, 6.5));
+        pb.line_to(norm(b, 17.5, 17.5));
+        pb.move_to(norm(b, 17.5, 6.5));
+        pb.line_to(norm(b, 6.5, 17.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Render a subtle 6-dot vertical drag grip handle.
+pub fn icon_grip(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(2.0);
+        for y in [7.5_f32, 12.0, 16.5] {
+            for x in [9.5_f32, 14.5] {
+                pb.move_to(norm(b, x, y));
+                pb.line_to(norm(b, x + 0.1, y));
+            }
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render a four-corner overview / fit-all frame icon.
 pub fn icon_overview(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {
