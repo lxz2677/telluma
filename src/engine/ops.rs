@@ -1,12 +1,15 @@
 //! Single mutation gateway for [`Board`], maintaining invariants and undo snapshots.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use uuid::Uuid;
 
 use crate::model::{
     Board, CodeLang, Corner, Edge, EdgeId, FreeContent, FreeElement, FreeId, Node, NodeContent,
     NodeId, Side, StyleId, TextSize,
 };
 
+use super::editor::Selectable;
 use super::history::History;
 
 /// Stateful owner of the active [`Board`] and its undo/redo [`History`].
@@ -183,6 +186,7 @@ impl BoardStore {
                     group.retain(|id| !target.contains(id));
                 }
                 board.steps.retain(|group| !group.is_empty());
+                prune_singleton_groups(board);
             }
             removed
         })
@@ -470,7 +474,11 @@ impl BoardStore {
         self.mutate(|board| {
             let before = board.frees.len();
             board.frees.retain(|f| !target.contains(&f.id));
-            before - board.frees.len()
+            let removed = before - board.frees.len();
+            if removed > 0 {
+                prune_singleton_groups(board);
+            }
+            removed
         })
     }
 
@@ -663,6 +671,137 @@ impl BoardStore {
             board.signature.position = position;
         });
     }
+
+    // =========================================================================
+    // Lock-grouping & batch alignment / distribution
+    // =========================================================================
+
+    /// Lock 2 or more selected nodes/free elements together under a shared `group_id` so clicking
+    /// and dragging any member moves the entire locked unit together. Undoable in one step.
+    pub fn group_items(&mut self, items: &[Selectable]) -> Option<Uuid> {
+        let mut unique: Vec<Selectable> = Vec::with_capacity(items.len());
+        for &item in items {
+            if !unique.contains(&item) {
+                unique.push(item);
+            }
+        }
+        if unique.len() < 2 {
+            return None;
+        }
+        let gid = Uuid::new_v4();
+        self.mutate(|board| {
+            for &item in &unique {
+                match item {
+                    Selectable::Node(id) => {
+                        if let Some(n) = board.nodes.iter_mut().find(|n| n.id == id) {
+                            n.group_id = Some(gid);
+                        }
+                    }
+                    Selectable::Free(id) => {
+                        if let Some(f) = board.frees.iter_mut().find(|f| f.id == id) {
+                            f.group_id = Some(gid);
+                        }
+                    }
+                }
+            }
+            prune_singleton_groups(board);
+        });
+        Some(gid)
+    }
+
+    /// Unlock (clear `group_id`) for all selected nodes/free elements. Undoable in one step.
+    pub fn ungroup_items(&mut self, items: &[Selectable]) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        self.mutate(|board| {
+            let mut changed = false;
+            for &item in items {
+                match item {
+                    Selectable::Node(id) => {
+                        if let Some(n) = board.nodes.iter_mut().find(|n| n.id == id)
+                            && n.group_id.take().is_some()
+                        {
+                            changed = true;
+                        }
+                    }
+                    Selectable::Free(id) => {
+                        if let Some(f) = board.frees.iter_mut().find(|f| f.id == id)
+                            && f.group_id.take().is_some()
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                prune_singleton_groups(board);
+            }
+            changed
+        })
+    }
+
+    /// Apply per-item `(dx, dy)` world offsets in a single undoable step (used for align & distribute).
+    pub fn apply_item_deltas(&mut self, deltas: &[(Selectable, f32, f32)]) -> bool {
+        if deltas.is_empty() {
+            return false;
+        }
+        self.mutate(|board| {
+            let mut changed = false;
+            for &(item, dx, dy) in deltas {
+                if dx.abs() <= f32::EPSILON && dy.abs() <= f32::EPSILON {
+                    continue;
+                }
+                match item {
+                    Selectable::Node(id) => {
+                        if let Some(n) = board.nodes.iter_mut().find(|n| n.id == id) {
+                            n.x += dx;
+                            n.y += dy;
+                            changed = true;
+                        }
+                    }
+                    Selectable::Free(id) => {
+                        if let Some(f) = board.frees.iter_mut().find(|f| f.id == id) {
+                            f.x += dx;
+                            f.y += dy;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            changed
+        })
+    }
+}
+
+/// Clear any lock-group ID left on fewer than 2 surviving board elements so lone items never stay
+/// spuriously marked as grouped after deletion or partial ungrouping.
+fn prune_singleton_groups(board: &mut Board) {
+    let mut counts: HashMap<Uuid, usize> = HashMap::new();
+    for n in &board.nodes {
+        if let Some(gid) = n.group_id {
+            *counts.entry(gid).or_insert(0) += 1;
+        }
+    }
+    for f in &board.frees {
+        if let Some(gid) = f.group_id {
+            *counts.entry(gid).or_insert(0) += 1;
+        }
+    }
+    for n in &mut board.nodes {
+        if let Some(gid) = n.group_id
+            && counts.get(&gid).copied().unwrap_or(0) < 2
+        {
+            n.group_id = None;
+        }
+    }
+    for f in &mut board.frees {
+        if let Some(gid) = f.group_id
+            && counts.get(&gid).copied().unwrap_or(0) < 2
+        {
+            f.group_id = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -680,6 +819,7 @@ mod tests {
             min_h: 0.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: format!("# {title}"),
@@ -841,6 +981,7 @@ mod tests {
             y: 20.0,
             w: 100.0,
             h: 50.0,
+            group_id: None,
             content: FreeContent::Shape {
                 shape: ShapeKind::Ellipse,
             },
@@ -850,5 +991,62 @@ mod tests {
         assert_eq!(store.delete_frees(&[free_id]), 1);
         assert!(store.board().free(free_id).is_none());
         assert!(store.board().validate().is_ok());
+    }
+
+    #[test]
+    fn lock_group_align_distribute_and_undo_work_across_cards_and_frees() {
+        use super::super::editor::{
+            AlignAxis, DistributeAxis, compute_align_deltas, compute_distribute_deltas,
+            expand_item_group, selection_shared_group,
+        };
+        use super::super::camera::Rect;
+
+        let mut store = BoardStore::new(sample_board());
+        let n0 = Selectable::Node(sample_node_id(0));
+        let n1 = Selectable::Node(sample_node_id(1));
+        let f1 = Selectable::Free(sample_free_id(101));
+
+        // Group card + free label together.
+        let gid = store.group_items(&[n0, f1]).expect("group 2 items");
+        assert_eq!(selection_shared_group(store.board(), &[n0, f1]), Some(gid));
+        let expanded = expand_item_group(store.board(), n0);
+        assert_eq!(expanded.len(), 2);
+        assert!(expanded.contains(&n0) && expanded.contains(&f1));
+
+        // Undo clears group cleanly.
+        assert!(store.undo());
+        assert_eq!(selection_shared_group(store.board(), &[n0, f1]), None);
+        assert!(store.redo());
+        assert_eq!(selection_shared_group(store.board(), &[n0, f1]), Some(gid));
+
+        // Deleting one member auto-prunes the singleton group from the survivor.
+        store.delete_frees(&[sample_free_id(101)]);
+        assert_eq!(store.board().node(sample_node_id(0)).unwrap().group_id, None);
+        assert!(store.undo());
+        assert_eq!(store.board().node(sample_node_id(0)).unwrap().group_id, Some(gid));
+
+        // Ungroup explicitly.
+        assert!(store.ungroup_items(&[n0, f1]));
+        assert_eq!(selection_shared_group(store.board(), &[n0, f1]), None);
+
+        // Align & distribute pure delta math + single-step undoable apply.
+        let items = vec![
+            (n0, Rect::new(100.0, 20.0, 200.0, 100.0)),
+            (n1, Rect::new(350.0, 80.0, 100.0, 100.0)),
+            (f1, Rect::new(700.0, 200.0, 100.0, 40.0)),
+        ];
+        let align_left = compute_align_deltas(&items, AlignAxis::Left);
+        assert_eq!(align_left, vec![(n1, -250.0, 0.0), (f1, -600.0, 0.0)]);
+
+        // Total horizontal span = 800 - 100 = 700, total widths = 400 => equal gap = 150.
+        // Middle item `n1` moves from x=350 to x=100+200+150 = 450 (+100).
+        let dist_h = compute_distribute_deltas(&items, DistributeAxis::Horizontal);
+        assert_eq!(dist_h, vec![(n1, 100.0, 0.0)]);
+
+        let prev_x = store.board().node(sample_node_id(1)).unwrap().x;
+        assert!(store.apply_item_deltas(&dist_h));
+        assert_eq!(store.board().node(sample_node_id(1)).unwrap().x, prev_x + 100.0);
+        assert!(store.undo());
+        assert_eq!(store.board().node(sample_node_id(1)).unwrap().x, prev_x);
     }
 }

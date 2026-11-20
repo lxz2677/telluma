@@ -19,14 +19,16 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use crate::engine::{
-    AssetStore, BoardStore, Camera, CameraTransition, CodeSpan, DRAG_MOVE_THRESHOLD_SCREEN_PX,
-    DocumentSession, EditTool, EdgeGeometry, EdgePlayVisual, EditorState, EscapeOutcome, HitTarget,
-    PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
-    Selectable, Size2, SnapGuide, classify_pasted_text, compute_edges, compute_resize_snap,
-    compute_resized_rect, compute_snap, default_documents_dir, default_free_for_tool,
-    default_node_for_tool, display_name_from_path, ensure_telluma_extension, highlight_code_lines,
-    hit_test, is_supported_image_extension, load_archive, node_port_world_pos,
-    point_in_rotated_rect, rename_board_file, save_archive,
+    AlignAxis, AssetStore, BoardStore, Camera, CameraTransition, CodeSpan,
+    DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, DocumentSession, EditTool, EdgeGeometry,
+    EdgePlayVisual, EditorState, EscapeOutcome, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
+    PastedTextKind, PlayerState, Point2, Rect, ResizeHandle, Selectable, Size2, SnapGuide,
+    classify_pasted_text, compute_align_deltas, compute_distribute_deltas, compute_edges,
+    compute_resize_snap, compute_resized_rect, compute_snap, default_documents_dir,
+    default_free_for_tool, default_node_for_tool, display_name_from_path, ensure_telluma_extension,
+    expand_item_group, highlight_code_lines, hit_test, is_supported_image_extension, load_archive,
+    node_port_world_pos, point_in_rotated_rect, rename_board_file, save_archive,
+    selection_shared_group,
 };
 use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
@@ -114,6 +116,8 @@ actions!(
         ToolSticky,
         ConnectSelected,
         MergeSelectedStep,
+        ToggleLockGroup,
+        UnlockGroup,
         ToggleOrderPanel,
         PlayNext,
         PlayPrev,
@@ -156,6 +160,8 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("s", ToolSticky, Some("Edit")),
         KeyBinding::new("l", ConnectSelected, Some("Edit")),
         KeyBinding::new("g", MergeSelectedStep, Some("Edit")),
+        KeyBinding::new("cmd-g", ToggleLockGroup, Some("Edit")),
+        KeyBinding::new("shift-cmd-g", UnlockGroup, Some("Edit")),
         KeyBinding::new("cmd-\\", ToggleOrderPanel, Some("Edit")),
         // Playback mode
         KeyBinding::new("right", PlayNext, Some("Play")),
@@ -1041,12 +1047,13 @@ impl CanvasView {
             col
         };
 
-        let edit_rows: [(&str, &str); 9] = [
+        let edit_rows: [(&str, &str); 10] = [
             ("选择工具", "V"),
             ("新建文本 / 图片 / 代码 / 便签", "T / I / C / S"),
             ("编辑卡片文字（完成）", "⏎（⌘⏎）"),
             ("按多选顺序连线", "L"),
             ("将多选卡片合为同一步", "G"),
+            ("锁定 / 解锁多选组合", "⌘G / ⇧⌘G"),
             ("智能粘贴（图片 / 代码 / 文本）", "⌘V"),
             ("撤销 / 重做", "⌘Z / ⇧⌘Z"),
             ("全选 / 删除选中", "⌘A / ⌫"),
@@ -1601,6 +1608,7 @@ impl CanvasView {
                     min_h: 0.0,
                     rotation: 0.0,
                     style: StyleId::dark(),
+                    group_id: None,
                     content: NodeContent::Code {
                         lang,
                         code,
@@ -1617,6 +1625,7 @@ impl CanvasView {
                     min_h: 0.0,
                     rotation: 0.0,
                     style: StyleId::default_slot(),
+                    group_id: None,
                     content: NodeContent::Text {
                         size: TextSize::M,
                         markdown,
@@ -1656,6 +1665,7 @@ impl CanvasView {
             min_h: 0.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Image {
                 asset: Some(asset_key),
                 markdown: String::new(),
@@ -1727,6 +1737,7 @@ impl CanvasView {
                 min_h: 0.0,
                 rotation: 0.0,
                 style: StyleId::default_slot(),
+                group_id: None,
                 content: NodeContent::Image {
                     asset: Some(key),
                     markdown: String::new(),
@@ -3284,7 +3295,8 @@ impl CanvasView {
             | HitTarget::Port(nid, _)
             | HitTarget::Resize(Selectable::Node(nid), _) => {
                 if !self.editor.is_node_selected(nid) {
-                    self.editor.select_only(Selectable::Node(nid));
+                    let grp = expand_item_group(self.store.board(), Selectable::Node(nid));
+                    self.editor.select_many(grp);
                 }
                 self.active_menu = Some(ActiveMenu::ContextSelection {
                     screen_pos: screen_pt,
@@ -3292,7 +3304,8 @@ impl CanvasView {
             }
             HitTarget::Free(fid) | HitTarget::Resize(Selectable::Free(fid), _) => {
                 if !self.editor.is_free_selected(fid) {
-                    self.editor.select_only(Selectable::Free(fid));
+                    let grp = expand_item_group(self.store.board(), Selectable::Free(fid));
+                    self.editor.select_many(grp);
                 }
                 self.active_menu = Some(ActiveMenu::ContextSelection {
                     screen_pos: screen_pt,
@@ -3351,11 +3364,22 @@ impl CanvasView {
         screen_pos: Point<Pixels>,
         shift_held: bool,
     ) {
-        let was_multi = self.editor.selected.len() > 1 && self.editor.selected.contains(&item);
+        let group_members = expand_item_group(self.store.board(), item);
+        let all_in_selection = group_members.iter().all(|m| self.editor.selected.contains(m));
+        let was_multi = self.editor.selected.len() > group_members.len() && all_in_selection;
         if shift_held {
-            self.editor.toggle_select(item);
-        } else if !self.editor.selected.contains(&item) {
-            self.editor.select_only(item);
+            self.editor.selected_edge = None;
+            if all_in_selection {
+                self.editor.selected.retain(|s| !group_members.contains(s));
+            } else {
+                for m in group_members {
+                    if !self.editor.selected.contains(&m) {
+                        self.editor.selected.push(m);
+                    }
+                }
+            }
+        } else if !all_in_selection {
+            self.editor.select_many(group_members);
         }
 
         if let Some(bounds) = self
@@ -3798,8 +3822,9 @@ impl CanvasView {
                 if started_tx {
                     self.store.finish_edit();
                 } else if was_multi_before_click && !shift_held {
-                    // Pure click without dragging on an already-selected multi-selection narrows to it.
-                    self.editor.select_only(clicked_item);
+                    // Pure click without dragging on an already-selected multi-selection narrows to the clicked item/group.
+                    let grp = expand_item_group(self.store.board(), clicked_item);
+                    self.editor.select_many(grp);
                 }
             }
             DragSession::ConnectWire {
@@ -4179,6 +4204,93 @@ impl CanvasView {
     }
 
     /// Build the floating selection toolbar if edit-mode selection is active and not dragging.
+    fn selected_item_rects(&self) -> Vec<(Selectable, Rect)> {
+        let board = self.store.board();
+        self.editor
+            .selected
+            .iter()
+            .filter_map(|&item| match item {
+                Selectable::Node(nid) => self
+                    .node_rects_cache
+                    .get(&nid)
+                    .copied()
+                    .map(|r| (item, r)),
+                Selectable::Free(fid) => board
+                    .free(fid)
+                    .map(|f| (item, Rect::new(f.x, f.y, f.w, f.h))),
+            })
+            .collect()
+    }
+
+    fn align_selected(&mut self, axis: AlignAxis, cx: &mut Context<Self>) {
+        let items = self.selected_item_rects();
+        let deltas = compute_align_deltas(&items, axis);
+        if self.store.apply_item_deltas(&deltas) {
+            self.sync_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    fn distribute_selected(&mut self, axis: DistributeAxis, cx: &mut Context<Self>) {
+        let items = self.selected_item_rects();
+        let deltas = compute_distribute_deltas(&items, axis);
+        if self.store.apply_item_deltas(&deltas) {
+            self.sync_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_lock_selected(&mut self, cx: &mut Context<Self>) {
+        if self.editor.selected.len() < 2 {
+            return;
+        }
+        let selected = self.editor.selected.clone();
+        if selection_shared_group(self.store.board(), &selected).is_some() {
+            if self.store.ungroup_items(&selected) {
+                self.sync_autosave(cx);
+                self.show_toast("已解除锁定", cx);
+                cx.notify();
+            }
+        } else if self.store.group_items(&selected).is_some() {
+            self.sync_autosave(cx);
+            self.show_toast("已锁定，拖动时将联动移动", cx);
+            cx.notify();
+        }
+    }
+
+    fn unlock_selected(&mut self, cx: &mut Context<Self>) {
+        let selected = self.editor.selected.clone();
+        if self.store.ungroup_items(&selected) {
+            self.sync_autosave(cx);
+            self.show_toast("已解除锁定", cx);
+            cx.notify();
+        }
+    }
+
+    fn on_toggle_lock_group(
+        &mut self,
+        _: &ToggleLockGroup,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        self.toggle_lock_selected(cx);
+    }
+
+    fn on_unlock_group(
+        &mut self,
+        _: &UnlockGroup,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        self.unlock_selected(cx);
+    }
+
     fn build_floating_toolbar(
         &self,
         cam: Camera,
@@ -4258,12 +4370,11 @@ impl CanvasView {
                 }
             } else {
                 let node_count = self.editor.selected_nodes().len();
-                if node_count == 0 {
-                    return None;
-                }
+                let is_locked = selection_shared_group(board, &self.editor.selected).is_some();
                 FloatingToolbarKind::Multi {
                     count: self.editor.selected.len(),
                     node_count,
+                    is_locked,
                 }
             };
             (bounds, kind)
@@ -4287,6 +4398,9 @@ impl CanvasView {
         let e_sides = entity.clone();
         let e_edge_lbl = entity.clone();
         let e_rev = entity.clone();
+        let e_align = entity.clone();
+        let e_dist = entity.clone();
+        let e_lock = entity.clone();
         let e_conn = entity.clone();
         let e_merge = entity.clone();
         let e_play = entity;
@@ -4346,6 +4460,21 @@ impl CanvasView {
                         } else {
                             cx.notify();
                         }
+                    });
+                }),
+                on_align: Box::new(move |axis, _window, cx| {
+                    let _ = e_align.update(cx, |view, cx| {
+                        view.align_selected(axis, cx);
+                    });
+                }),
+                on_distribute: Box::new(move |axis, _window, cx| {
+                    let _ = e_dist.update(cx, |view, cx| {
+                        view.distribute_selected(axis, cx);
+                    });
+                }),
+                on_toggle_lock: Box::new(move |_window, cx| {
+                    let _ = e_lock.update(cx, |view, cx| {
+                        view.toggle_lock_selected(cx);
                     });
                 }),
                 on_connect_chain: Box::new(move |_window, cx| {
@@ -4855,6 +4984,8 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_tool_sticky))
             .on_action(cx.listener(Self::on_connect_selected))
             .on_action(cx.listener(Self::on_merge_selected_step))
+            .on_action(cx.listener(Self::on_toggle_lock_group))
+            .on_action(cx.listener(Self::on_unlock_group))
             .on_action(cx.listener(Self::on_toggle_order_panel))
             .on_action(cx.listener(Self::on_play_next))
             .on_action(cx.listener(Self::on_play_prev))

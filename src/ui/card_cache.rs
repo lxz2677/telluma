@@ -299,6 +299,25 @@ fn build_card_plan(
 }
 
 /// Shared layout parameters for rendering Markdown blocks inside `Text`, `Sticky`, and `Image` cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineCodeTone {
+    Light,
+    Dark,
+    Accent,
+}
+
+impl InlineCodeTone {
+    fn from_style(style: &crate::theme::CardStyleDef) -> Self {
+        if style.id.as_str() == StyleId::DARK_ID || style.bg.l < 0.30 {
+            Self::Dark
+        } else if style.id.as_str() == StyleId::ACCENT_ID || style.text.l > 0.85 {
+            Self::Accent
+        } else {
+            Self::Light
+        }
+    }
+}
+
 struct MarkdownRenderMetrics {
     x: f32,
     start_y: f32,
@@ -319,7 +338,7 @@ struct MarkdownRenderMetrics {
     title_color: [f32; 4],
     body_color: [f32; 4],
     num_color: [f32; 4],
-    is_dark: bool,
+    code_tone: InlineCodeTone,
 }
 
 /// Lay out `markdown` blocks into draw ops, returning `(ops, total_height)`.
@@ -441,7 +460,7 @@ fn layout_markdown_blocks(
             }
             MarkdownBlock::Paragraph(body) => {
                 let lh = m.body_size * m.body_line_height;
-                let (plain, spans) = build_inline_spans(&body, m.is_dark, template);
+                let (plain, spans) = build_inline_spans(&body, m.code_tone, template);
                 let (_, h) = measure_text_block(&TextRasterSpec {
                     text: &plain,
                     mono: false,
@@ -470,7 +489,7 @@ fn layout_markdown_blocks(
                 y += h;
             }
             MarkdownBlock::BulletItem(text) => {
-                let (plain, spans) = build_inline_spans(&text, m.is_dark, template);
+                let (plain, spans) = build_inline_spans(&text, m.code_tone, template);
                 let (_, th) = measure_text_block(&TextRasterSpec {
                     text: &plain,
                     mono: false,
@@ -514,7 +533,7 @@ fn layout_markdown_blocks(
                 y += row_h;
             }
             MarkdownBlock::OrderedItem { number, text } => {
-                let (plain, spans) = build_inline_spans(&text, m.is_dark, template);
+                let (plain, spans) = build_inline_spans(&text, m.code_tone, template);
                 let (_, th) = measure_text_block(&TextRasterSpec {
                     text: &plain,
                     mono: false,
@@ -602,10 +621,12 @@ fn plan_text_card(
             body_color: hsla_to_rgba(style.body),
             num_color: hsla_to_rgba(if is_dark {
                 template.highlight
+            } else if style.id.as_str() == StyleId::ACCENT_ID {
+                style.text.opacity(0.85)
             } else {
                 template.list_number
             }),
-            is_dark,
+            code_tone: InlineCodeTone::from_style(style),
         },
         template,
     );
@@ -666,10 +687,12 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
             body_color: hsla_to_rgba(style.body),
             num_color: hsla_to_rgba(if is_dark {
                 template.highlight
+            } else if style.id.as_str() == StyleId::ACCENT_ID {
+                style.text.opacity(0.85)
             } else {
                 template.list_number
             }),
-            is_dark,
+            code_tone: InlineCodeTone::from_style(style),
         },
         template,
     );
@@ -735,10 +758,12 @@ fn plan_image_card(
         body_color: hsla_to_rgba(style.tag),
         num_color: hsla_to_rgba(if is_dark {
             template.highlight
+        } else if style.id.as_str() == StyleId::ACCENT_ID {
+            style.text.opacity(0.85)
         } else {
             template.list_number
         }),
-        is_dark,
+        code_tone: InlineCodeTone::from_style(style),
     };
 
     // Measure Markdown caption block first so stretching `min_h` expands the image box cleanly.
@@ -1116,20 +1141,17 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
 
 fn build_inline_spans(
     input: &str,
-    is_dark: bool,
+    tone: InlineCodeTone,
     template: &Template,
 ) -> (String, Vec<TextSpanStyle>) {
     let parsed = parse_inline_markup(input);
-    let code_bg = hsla_to_rgba(if is_dark {
-        gpui::white().opacity(0.12)
-    } else {
-        template.inline_code_bg
-    });
-    let code_fg = hsla_to_rgba(if is_dark {
-        template.code_theme.colors.keyword
-    } else {
-        template.inline_code_fg
-    });
+    let (code_bg_hsla, code_fg_hsla) = match tone {
+        InlineCodeTone::Dark => (gpui::white().opacity(0.12), template.code_theme.colors.keyword),
+        InlineCodeTone::Accent => (gpui::black().opacity(0.18), gpui::white()),
+        InlineCodeTone::Light => (template.inline_code_bg, template.inline_code_fg),
+    };
+    let code_bg = hsla_to_rgba(code_bg_hsla);
+    let code_fg = hsla_to_rgba(code_fg_hsla);
 
     let spans = parsed
         .spans

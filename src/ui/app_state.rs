@@ -27,6 +27,7 @@ actions!(
         QuitApp,
         OpenSettings,
         OpenWelcome,
+        OpenGuide,
         ToggleShortcuts,
         CloseActiveWindow,
         ClearRecentFiles,
@@ -67,6 +68,9 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
     });
     cx.on_action(|_: &OpenWelcome, cx| {
         open_welcome_window(cx);
+    });
+    cx.on_action(|_: &OpenGuide, cx| {
+        let _ = open_sample_canvas(cx);
     });
     cx.on_action(|_: &ToggleShortcuts, cx| {
         cx.defer(|cx| {
@@ -190,7 +194,7 @@ pub fn sync_app_menus(cx: &mut App) {
 
     cx.set_menus(vec![
         Menu::new("Telluma").items([
-            MenuItem::action("欢迎窗口", OpenWelcome),
+            MenuItem::action("Welcome", OpenWelcome),
             MenuItem::separator(),
             MenuItem::action("设置…", OpenSettings),
             MenuItem::separator(),
@@ -231,7 +235,10 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::action("从选中处播放", PlayFromSelected),
         ]),
         Menu::new("窗口").items([MenuItem::action("欢迎窗口", OpenWelcome)]),
-        Menu::new("帮助").items([MenuItem::action("快捷键", ToggleShortcuts)]),
+        Menu::new("帮助").items([
+            MenuItem::action("使用指南", OpenGuide),
+            MenuItem::action("快捷键", ToggleShortcuts),
+        ]),
     ]);
 }
 
@@ -399,10 +406,10 @@ pub fn open_new_empty_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
     open_canvas_window(board, AssetStore::new(), session, cx)
 }
 
-/// Open the built-in 9-card Chinese sample canvas as a draft.
+/// Open the built-in interactive onboarding guide canvas ("Telluma 使用指南") as a draft.
 pub fn open_sample_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
-    let board = crate::model::sample::sample_board();
-    let session = DocumentSession::new_draft(0, Some("示例画布".into()));
+    let board = crate::model::sample::guide_board();
+    let session = DocumentSession::new_draft(0, Some("Telluma 使用指南".into()));
     open_canvas_window(board, AssetStore::new(), session, cx)
 }
 

@@ -138,13 +138,15 @@ struct CanvasSignature {
 
 ```text
 我的画布.telluma（标准 ZIP 文件）
+  manifest.json           文件包元数据（format_version / board_version / app_version）
   document.json           Document 序列化结果（serde_json，带 version）
   assets/<sha256>.<ext>   导入的图片，以内容哈希命名去重（内部路径统一使用 /）
   thumbnail.png           缩略图，欢迎窗口「最近打开」用；保存时生成，约 480×300
 ```
 
+- `manifest.json` 记录顶层文件包格式版本（`format_version`，从 `1` 开始）、内部画板文档版本（`board_version`）和创建它的 Telluma 版本号（`app_version`），便于后续做容器级兼容与迁移；缺省 `manifest.json` 的旧版 `.telluma` 文件默认按 `format_version = 1` 兼容读取。
 - 图片本身已压缩，在 ZIP 内采用 `Stored` 无损直存（零重复压缩开销）；保存时先写临时文件再原子替换，防止中途崩溃写坏原文件。
 - 图片导入时**复制**进 `.telluma` 文件内，原图移动、删除都不影响画布。
-- 读旧版本文件时按 `version` 迁移。不认识的字段**直接忽略**，重新保存时不会写回（第一版简化处理，不做未知字段保留）。
-- 读到比当前 App 更新的 `version` 时**不打开**，提示「这个画布是用更新版本的 Telluma 创建的，请升级后再打开」，避免旧版本保存时丢掉新字段。
+- 读旧版本文件时按 `format_version` / `version` 迁移。不认识的字段**直接忽略**，重新保存时不会写回（第一版简化处理，不做未知字段保留）。
+- 读到比当前 App 更新的 `format_version` 或 `version` 时**不打开**，提示「这个画布是用更新版本的 Telluma 创建的，请升级后再打开」，避免旧版本保存时丢掉新字段。
 - 自动保存、新建未命名画布的规则见 [app-shell.md](app-shell.md)。

@@ -218,6 +218,14 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     }
 }
 
+/// Set the OS Dock / taskbar application icon to Telluma's brand emblem at runtime.
+pub fn install_app_icon() {
+    #[cfg(target_os = "macos")]
+    {
+        mac::install_app_icon();
+    }
+}
+
 /// Temporarily hide the OS mouse cursor until the pointer moves (`NSCursor.setHiddenUntilMouseMoves`).
 pub fn hide_cursor_until_mouse_moves() {
     #[cfg(target_os = "macos")]

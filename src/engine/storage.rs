@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! my-board.telluma
+//! ├── manifest.json          # Archive container metadata (`format_version`, `board_version`, `app_version`)
 //! ├── document.json          # Serialized `Board` (UTF-8 JSON with `version`)
 //! ├── thumbnail.png          # Optional ~480x300 PNG preview for the Welcome window
 //! └── assets/<sha256>.<ext>  # Deduplicated embedded images stored uncompressed (`Stored`)
@@ -18,15 +19,20 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::model::{Board, LoadError, NodeContent, TemplateId};
+use crate::model::{BOARD_VERSION, Board, LoadError, NodeContent, TemplateId};
 
 /// File extension (without leading dot) for Telluma canvas archives.
 pub const FILE_EXTENSION: &str = "telluma";
+/// Current `.telluma` ZIP container format version (independent of inner `BOARD_VERSION`).
+pub const ARCHIVE_FORMAT_VERSION: u32 = 1;
+/// Archive entry name for container version & app metadata.
+pub const MANIFEST_ENTRY: &str = "manifest.json";
 /// Archive entry name for the serialized [`Board`] JSON document.
 pub const DOCUMENT_ENTRY: &str = "document.json";
 /// Archive entry name for the optional Welcome-window preview thumbnail PNG.
@@ -36,6 +42,43 @@ pub const ASSETS_PREFIX: &str = "assets/";
 /// Default display title for untitled draft boards.
 pub const UNTITLED_TITLE: &str = "未命名";
 
+/// Top-level container metadata persisted as `manifest.json` inside every `.telluma` archive.
+///
+/// Enables clean forward/backward format migrations when Telluma's archive layout evolves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveManifest {
+    #[serde(default = "default_archive_format_version")]
+    pub format_version: u32,
+    #[serde(default = "default_board_version")]
+    pub board_version: u32,
+    #[serde(default)]
+    pub app_version: String,
+}
+
+const fn default_archive_format_version() -> u32 {
+    ARCHIVE_FORMAT_VERSION
+}
+
+const fn default_board_version() -> u32 {
+    BOARD_VERSION
+}
+
+impl Default for ArchiveManifest {
+    fn default() -> Self {
+        Self::current()
+    }
+}
+
+impl ArchiveManifest {
+    pub fn current() -> Self {
+        Self {
+            format_version: ARCHIVE_FORMAT_VERSION,
+            board_version: BOARD_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+}
+
 /// Errors returned when reading or writing a `.telluma` archive.
 #[derive(Debug)]
 pub enum StorageError {
@@ -44,6 +87,7 @@ pub enum StorageError {
     Json(serde_json::Error),
     Board(LoadError),
     MissingDocument,
+    UnsupportedArchiveVersion { found: u32, supported: u32 },
 }
 
 impl fmt::Display for StorageError {
@@ -54,6 +98,10 @@ impl fmt::Display for StorageError {
             Self::Json(err) => write!(f, "序列化画布失败：{err}"),
             Self::Board(err) => write!(f, "{err}"),
             Self::MissingDocument => write!(f, "文件包缺少 {DOCUMENT_ENTRY}，无法打开"),
+            Self::UnsupportedArchiveVersion { found, supported } => write!(
+                f,
+                "这个文件包由更新版本的 Telluma 创建（文件包版本 {found}，当前仅支持至 {supported}），请升级后再打开"
+            ),
         }
     }
 }
@@ -142,6 +190,7 @@ impl AssetStore {
 /// Full decoded contents of a `.telluma` archive.
 #[derive(Debug, Clone)]
 pub struct TellumaArchive {
+    pub manifest: ArchiveManifest,
     pub board: Board,
     pub assets: AssetStore,
     pub thumbnail_png: Option<Vec<u8>>,
@@ -150,6 +199,7 @@ pub struct TellumaArchive {
 /// Lightweight metadata extracted from a `.telluma` archive for the Welcome window recent list.
 #[derive(Debug, Clone)]
 pub struct ArchiveMeta {
+    pub manifest: ArchiveManifest,
     pub template: TemplateId,
     pub node_count: usize,
     pub step_count: usize,
@@ -397,6 +447,7 @@ pub fn save_archive(
         fs::create_dir_all(parent)?;
     }
 
+    let manifest_json = serde_json::to_string_pretty(&ArchiveManifest::current())?;
     let json = board.to_json_pretty()?;
     let referenced = referenced_assets(board);
     let mut sorted_keys: BTreeSet<&String> = referenced.iter().collect();
@@ -410,6 +461,9 @@ pub fn save_archive(
         let json_opts = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .unix_permissions(0o644);
+        zip.start_file(MANIFEST_ENTRY, json_opts)?;
+        zip.write_all(manifest_json.as_bytes())?;
+
         zip.start_file(DOCUMENT_ENTRY, json_opts)?;
         zip.write_all(json.as_bytes())?;
 
@@ -448,6 +502,7 @@ pub fn load_archive(path: &Path) -> Result<TellumaArchive, StorageError> {
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file)?;
 
+    let manifest = read_and_validate_manifest(&mut zip)?;
     let json = read_zip_string(&mut zip, DOCUMENT_ENTRY)?.ok_or(StorageError::MissingDocument)?;
     let board = Board::from_json_str(&json)?;
 
@@ -460,7 +515,7 @@ pub fn load_archive(path: &Path) -> Result<TellumaArchive, StorageError> {
             continue;
         }
         let raw_name = entry.name().to_string();
-        if raw_name == DOCUMENT_ENTRY {
+        if raw_name == MANIFEST_ENTRY || raw_name == DOCUMENT_ENTRY {
             continue;
         }
         if raw_name == THUMBNAIL_ENTRY {
@@ -477,6 +532,7 @@ pub fn load_archive(path: &Path) -> Result<TellumaArchive, StorageError> {
     }
 
     Ok(TellumaArchive {
+        manifest,
         board,
         assets,
         thumbnail_png,
@@ -488,16 +544,39 @@ pub fn peek_archive_meta(path: &Path) -> Result<ArchiveMeta, StorageError> {
     let file = File::open(path)?;
     let mut zip = ZipArchive::new(file)?;
 
+    let manifest = read_and_validate_manifest(&mut zip)?;
     let json = read_zip_string(&mut zip, DOCUMENT_ENTRY)?.ok_or(StorageError::MissingDocument)?;
     let board = Board::from_json_str(&json)?;
     let thumbnail_png = read_zip_bytes(&mut zip, THUMBNAIL_ENTRY)?;
 
     Ok(ArchiveMeta {
+        manifest,
         template: board.template,
         node_count: board.nodes.len(),
         step_count: board.steps.len(),
         thumbnail_png,
     })
+}
+
+fn read_and_validate_manifest(zip: &mut ZipArchive<File>) -> Result<ArchiveManifest, StorageError> {
+    let Some(raw) = read_zip_string(zip, MANIFEST_ENTRY)? else {
+        // Legacy `.telluma` files created before `manifest.json` default cleanly to v1.
+        return Ok(ArchiveManifest::default());
+    };
+    #[derive(Deserialize)]
+    struct VersionProbe {
+        #[serde(default = "default_archive_format_version")]
+        format_version: u32,
+    }
+    let probe: VersionProbe = serde_json::from_str(&raw)?;
+    if probe.format_version > ARCHIVE_FORMAT_VERSION {
+        return Err(StorageError::UnsupportedArchiveVersion {
+            found: probe.format_version,
+            supported: ARCHIVE_FORMAT_VERSION,
+        });
+    }
+    let manifest: ArchiveManifest = serde_json::from_str(&raw)?;
+    Ok(manifest)
 }
 
 fn read_zip_string(zip: &mut ZipArchive<File>, name: &str) -> Result<Option<String>, StorageError> {
@@ -623,6 +702,7 @@ mod tests {
             min_h: 0.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Image {
                 asset: Some(used_key.clone()),
                 markdown: "# 架构图".into(),
@@ -638,6 +718,9 @@ mod tests {
         assert!(path.is_file());
 
         let loaded = load_archive(&path).expect("load archive");
+        assert_eq!(loaded.manifest.format_version, ARCHIVE_FORMAT_VERSION);
+        assert_eq!(loaded.manifest.board_version, BOARD_VERSION);
+        assert_eq!(loaded.manifest.app_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(loaded.board, board);
         assert_eq!(loaded.assets.get(&used_key), Some(img_bytes.as_slice()));
         assert!(
@@ -735,6 +818,69 @@ mod tests {
         assert_eq!(renamed, dir.join("新标题.telluma"));
         assert!(!orig.exists());
         assert!(renamed.is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_roundtrip_future_rejection_and_legacy_fallback() {
+        let dir = unique_test_dir("manifest");
+
+        // 1. Saved archive contains `manifest.json` with current versions.
+        let saved_path = dir.join("current.telluma");
+        let board = sample_board();
+        save_archive(&saved_path, &board, &AssetStore::new(), None).expect("save current archive");
+
+        let loaded = load_archive(&saved_path).expect("load current archive");
+        assert_eq!(loaded.manifest.format_version, ARCHIVE_FORMAT_VERSION);
+        assert_eq!(loaded.manifest.board_version, BOARD_VERSION);
+        assert_eq!(loaded.manifest.app_version, env!("CARGO_PKG_VERSION"));
+
+        let meta = peek_archive_meta(&saved_path).expect("peek current archive");
+        assert_eq!(meta.manifest, loaded.manifest);
+
+        // 2. Future archive format_version in `manifest.json` is rejected cleanly.
+        let future_path = dir.join("future-manifest.telluma");
+        {
+            let file = File::create(&future_path).expect("create future zip");
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(MANIFEST_ENTRY, opts).expect("start manifest");
+            zip.write_all(br#"{"format_version": 99, "board_version": 2, "app_version": "2.0.0"}"#)
+                .expect("write future manifest");
+            zip.start_file(DOCUMENT_ENTRY, opts).expect("start doc");
+            zip.write_all(board.to_json_pretty().expect("board json").as_bytes())
+                .expect("write doc");
+            zip.finish().expect("finish future zip");
+        }
+        let err = load_archive(&future_path).expect_err("must reject newer archive manifest");
+        assert!(matches!(
+            err,
+            StorageError::UnsupportedArchiveVersion {
+                found: 99,
+                supported: ARCHIVE_FORMAT_VERSION
+            }
+        ));
+        assert!(err.to_string().contains("更新版本"));
+        assert!(matches!(
+            peek_archive_meta(&future_path),
+            Err(StorageError::UnsupportedArchiveVersion { found: 99, .. })
+        ));
+
+        // 3. Legacy archive without `manifest.json` still loads cleanly as v1.
+        let legacy_path = dir.join("legacy.telluma");
+        {
+            let file = File::create(&legacy_path).expect("create legacy zip");
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zip.start_file(DOCUMENT_ENTRY, opts).expect("start doc");
+            zip.write_all(board.to_json_pretty().expect("board json").as_bytes())
+                .expect("write doc");
+            zip.finish().expect("finish legacy zip");
+        }
+        let legacy = load_archive(&legacy_path).expect("legacy archive should load");
+        assert_eq!(legacy.manifest.format_version, 1);
+        assert_eq!(legacy.board.nodes.len(), board.nodes.len());
 
         let _ = fs::remove_dir_all(&dir);
     }

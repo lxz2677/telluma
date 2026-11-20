@@ -911,6 +911,191 @@ fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f3
     pb.close();
 }
 
+/// Align left edges icon (left axis bar + two uneven horizontal bars).
+pub fn icon_align_left(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.5, 4.5));
+        pb.line_to(norm(b, 4.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 7.5 * s, oy + 6.5 * s, 12.0 * s, 4.2 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 7.5 * s, oy + 13.3 * s, 8.2 * s, 4.2 * s, 1.3 * s, color);
+    })
+}
+
+/// Align horizontal centers icon (vertical center axis + two centered horizontal bars).
+pub fn icon_align_center_h(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 12.0, 4.0));
+        pb.line_to(norm(b, 12.0, 20.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 5.0 * s, oy + 6.5 * s, 14.0 * s, 4.2 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 7.2 * s, oy + 13.3 * s, 9.6 * s, 4.2 * s, 1.3 * s, color);
+    })
+}
+
+/// Align right edges icon (right axis bar + two uneven horizontal bars).
+pub fn icon_align_right(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 19.5, 4.5));
+        pb.line_to(norm(b, 19.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 4.5 * s, oy + 6.5 * s, 12.0 * s, 4.2 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 8.3 * s, oy + 13.3 * s, 8.2 * s, 4.2 * s, 1.3 * s, color);
+    })
+}
+
+/// Align top edges icon (top axis bar + two uneven vertical bars).
+pub fn icon_align_top(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.5, 4.5));
+        pb.line_to(norm(b, 19.5, 4.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 6.5 * s, oy + 7.5 * s, 4.2 * s, 12.0 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 13.3 * s, oy + 7.5 * s, 4.2 * s, 8.2 * s, 1.3 * s, color);
+    })
+}
+
+/// Align vertical centers icon (horizontal center axis + two centered vertical bars).
+pub fn icon_align_center_v(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.0, 12.0));
+        pb.line_to(norm(b, 20.0, 12.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 6.5 * s, oy + 5.0 * s, 4.2 * s, 14.0 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 13.3 * s, oy + 7.2 * s, 4.2 * s, 9.6 * s, 1.3 * s, color);
+    })
+}
+
+/// Align bottom edges icon (bottom axis bar + two uneven vertical bars).
+pub fn icon_align_bottom(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.5, 19.5));
+        pb.line_to(norm(b, 19.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 6.5 * s, oy + 4.5 * s, 4.2 * s, 12.0 * s, 1.3 * s, color);
+        paint_rounded_badge(window, ox + 13.3 * s, oy + 8.3 * s, 4.2 * s, 8.2 * s, 1.3 * s, color);
+    })
+}
+
+/// Equal horizontal spacing distribution icon (left & right boundary guides + centered pill).
+pub fn icon_distribute_h(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.5, 4.5));
+        pb.line_to(norm(b, 4.5, 19.5));
+        pb.move_to(norm(b, 19.5, 4.5));
+        pb.line_to(norm(b, 19.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 9.7 * s, oy + 6.5 * s, 4.6 * s, 11.0 * s, 1.4 * s, color);
+    })
+}
+
+/// Equal vertical spacing distribution icon (top & bottom boundary guides + centered pill).
+pub fn icon_distribute_v(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 4.5, 4.5));
+        pb.line_to(norm(b, 19.5, 4.5));
+        pb.move_to(norm(b, 4.5, 19.5));
+        pb.line_to(norm(b, 19.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        paint_rounded_badge(window, ox + 6.5 * s, oy + 9.7 * s, 11.0 * s, 4.6 * s, 1.4 * s, color);
+    })
+}
+
+/// Closed padlock icon (locked together / group active).
+pub fn icon_lock(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.65);
+        // Body rounded rect
+        push_rounded_rect(&mut pb, ox + 5.5 * s, oy + 10.5 * s, 13.0 * s, 9.0 * s, 2.2 * s);
+        // Closed top shackle arch
+        pb.move_to(norm(b, 8.2, 10.5));
+        pb.line_to(norm(b, 8.2, 7.6));
+        pb.cubic_bezier_to(
+            norm(b, 15.8, 7.6),
+            norm(b, 8.2, 3.8),
+            norm(b, 15.8, 3.8),
+        );
+        pb.line_to(norm(b, 15.8, 10.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Open padlock icon (unlocked — click to lock selected items together).
+pub fn icon_unlock(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.65);
+        // Body rounded rect
+        push_rounded_rect(&mut pb, ox + 5.5 * s, oy + 10.5 * s, 13.0 * s, 9.0 * s, 2.2 * s);
+        // Open top shackle arch (right leg lifted cleanly)
+        pb.move_to(norm(b, 8.2, 10.5));
+        pb.line_to(norm(b, 8.2, 7.4));
+        pb.cubic_bezier_to(
+            norm(b, 15.8, 6.6),
+            norm(b, 8.2, 3.6),
+            norm(b, 14.5, 3.6),
+        );
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render the Telluma brand emblem (`52×52` viewBox): a hollow starting node connected by a
 /// graceful narrative curve to a glowing solid destination node ("把一件事讲清楚").
 pub fn icon_telluma_logo(size_px: f32, stroke_color: Hsla, node_fill: Hsla) -> AnyElement {

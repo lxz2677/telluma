@@ -8,13 +8,15 @@ use gpui::{
     point, prelude::*, px,
 };
 
-use crate::engine::{EditTool, Point2, Rect, Size2};
+use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
 use crate::model::{CodeLang, EdgeId, NodeId, Side, StyleId, TextSize};
 use crate::theme::{Template, UiTheme};
 
 use super::icons::{
-    icon_code, icon_cursor, icon_ellipse, icon_frame, icon_image, icon_play, icon_reverse,
-    icon_sticky, icon_text_card, icon_type,
+    icon_align_bottom, icon_align_center_h, icon_align_center_v, icon_align_left, icon_align_right,
+    icon_align_top, icon_code, icon_cursor, icon_distribute_h, icon_distribute_v, icon_ellipse,
+    icon_frame, icon_image, icon_lock, icon_play, icon_reverse, icon_sticky, icon_text_card,
+    icon_type, icon_unlock,
 };
 
 /// One item inside a floating popup / context menu.
@@ -333,6 +335,7 @@ pub enum FloatingToolbarKind {
     Multi {
         count: usize,
         node_count: usize,
+        is_locked: bool,
     },
     Edge {
         edge_id: EdgeId,
@@ -352,6 +355,9 @@ pub struct ToolbarCallbacks {
     pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
     pub on_edit_edge_label: Box<dyn Fn(EdgeId, &mut Window, &mut App)>,
     pub on_reverse_edge: Box<dyn Fn(EdgeId, &mut Window, &mut App)>,
+    pub on_align: Box<dyn Fn(AlignAxis, &mut Window, &mut App)>,
+    pub on_distribute: Box<dyn Fn(DistributeAxis, &mut Window, &mut App)>,
+    pub on_toggle_lock: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_connect_chain: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_merge_step: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_play_from_here: Box<dyn Fn(&mut Window, &mut App)>,
@@ -617,21 +623,93 @@ pub fn render_floating_toolbar(
                 .child(sep())
                 .child(play_btn());
         }
-        FloatingToolbarKind::Multi { count, node_count } => {
+        FloatingToolbarKind::Multi {
+            count,
+            node_count,
+            is_locked,
+        } => {
+            let on_align = Rc::new(cb.on_align);
+            let on_dist = Rc::new(cb.on_distribute);
+            let on_lock = Rc::new(cb.on_toggle_lock);
             let on_connect = Rc::new(cb.on_connect_chain);
             let on_merge = Rc::new(cb.on_merge_step);
-            bar = bar.child(
+
+            let icon_btn = |id: &'static str,
+                            active: bool,
+                            icon: AnyElement,
+                            on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
                 div()
-                    .px(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(text_muted)
-                    .child(format!("已选 {count} 个")),
-            );
+                    .id(id)
+                    .w(px(24.0))
+                    .h(px(22.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(active_bg))
+                    .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_click(window, cx);
+                    })
+                    .child(icon)
+            };
+
+            // 6 alignment icon buttons (left / center-h / right / top / center-v / bottom)
+            let align_specs: [(&str, AlignAxis, fn(f32, gpui::Hsla) -> AnyElement); 6] = [
+                ("ftb-align-left", AlignAxis::Left, icon_align_left),
+                ("ftb-align-ch", AlignAxis::CenterH, icon_align_center_h),
+                ("ftb-align-right", AlignAxis::Right, icon_align_right),
+                ("ftb-align-top", AlignAxis::Top, icon_align_top),
+                ("ftb-align-cv", AlignAxis::CenterV, icon_align_center_v),
+                ("ftb-align-bottom", AlignAxis::Bottom, icon_align_bottom),
+            ];
+            for (id, axis, icon_fn) in align_specs {
+                let cb_a = on_align.clone();
+                bar = bar.child(icon_btn(
+                    id,
+                    false,
+                    icon_fn(14.5, text_secondary),
+                    Rc::new(move |window, cx| cb_a(axis, window, cx)),
+                ));
+            }
+
+            // Equal-spacing distribution icons when 3+ items are selected
+            if count >= 3 {
+                let cb_dh = on_dist.clone();
+                let cb_dv = on_dist.clone();
+                bar = bar
+                    .child(sep())
+                    .child(icon_btn(
+                        "ftb-dist-h",
+                        false,
+                        icon_distribute_h(14.5, text_secondary),
+                        Rc::new(move |window, cx| cb_dh(DistributeAxis::Horizontal, window, cx)),
+                    ))
+                    .child(icon_btn(
+                        "ftb-dist-v",
+                        false,
+                        icon_distribute_v(14.5, text_secondary),
+                        Rc::new(move |window, cx| cb_dv(DistributeAxis::Vertical, window, cx)),
+                    ));
+            }
+
+            // Lock / Unlock group icon button (icon-only, highlighted when locked)
+            let lock_icon = if is_locked {
+                icon_lock(14.5, accent)
+            } else {
+                icon_unlock(14.5, text_secondary)
+            };
+            bar = bar
+                .child(sep())
+                .child(icon_btn("ftb-lock-group", is_locked, lock_icon, on_lock));
+
             if node_count >= 2 {
                 bar = bar
                     .child(sep())
                     .child(pill_btn("ftb-connect", "连线 L", false, on_connect))
-                    .child(pill_btn("ftb-merge", "合成一步 G", false, on_merge));
+                    .child(pill_btn("ftb-merge", "合步 G", false, on_merge));
             }
             if node_count >= 1 {
                 bar = bar.child(sep()).child(play_btn());

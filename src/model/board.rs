@@ -103,6 +103,9 @@ pub struct Node {
     /// Card style identifier resolved against the active template palette.
     #[serde(default)]
     pub style: StyleId,
+    /// Optional lock-group ID shared by elements that move together as one locked unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
     /// Kind-specific node payload.
     #[serde(flatten)]
     pub content: NodeContent,
@@ -193,6 +196,9 @@ pub struct FreeElement {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Optional lock-group ID shared by elements that move together as one locked unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
     #[serde(flatten)]
     pub content: FreeContent,
 }
@@ -371,6 +377,23 @@ impl Board {
         self.frees.iter().find(|f| f.id == id)
     }
 
+    /// Return all `(nodes, frees)` that share lock-group `group_id`.
+    pub fn group_members(&self, group_id: Uuid) -> (Vec<NodeId>, Vec<FreeId>) {
+        let nodes = self
+            .nodes
+            .iter()
+            .filter(|n| n.group_id == Some(group_id))
+            .map(|n| n.id)
+            .collect();
+        let frees = self
+            .frees
+            .iter()
+            .filter(|f| f.group_id == Some(group_id))
+            .map(|f| f.id)
+            .collect();
+        (nodes, frees)
+    }
+
     /// Look up an edge by ID.
     pub fn edge(&self, id: EdgeId) -> Option<&Edge> {
         self.edges.iter().find(|e| e.id == id)
@@ -482,6 +505,7 @@ mod tests {
             min_h: 0.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: md.trim_end().to_string(),
@@ -523,6 +547,7 @@ mod tests {
             min_h: 200.0,
             rotation: 0.0,
             style: StyleId::default_slot(), // Effective style for code nodes must still resolve to Dark.
+            group_id: None,
             content: NodeContent::Code {
                 lang: CodeLang::Python,
                 code: "line1\nline2\nline3".into(),
@@ -537,6 +562,7 @@ mod tests {
             y: 0.0,
             w: 500.0,
             h: 400.0,
+            group_id: None,
             content: FreeContent::Frame {
                 title: "拼图".into(),
             },

@@ -48,6 +48,274 @@ const tools = [
   },
 ];";
 
+const GUIDE_SHORTCUTS_SH: &str = "\
+$ ⌘⏎        # 从第一步开始播放
+$ ⌥⌘R       # 窗口调为最大 16:9（录屏推荐）
+$ ⌘\\        # 展开 / 收起左侧播放顺序面板
+$ ⌘,        # 打开设置（配置频道署名与播放偏好）
+✓ ⌘/        # 随时呼出完整快捷键一览";
+
+/// Construct the user-facing interactive onboarding guide board ("Telluma 使用指南").
+///
+/// Designed to be both readable at a glance in edit mode and playable step-by-step (`⌘⏎`) so
+/// first-time users learn Telluma's workflow by experiencing it directly.
+pub fn guide_board() -> Board {
+    let n = sample_node_id;
+
+    let nodes = vec![
+        // 0: Welcome title card
+        Node {
+            id: n(0),
+            x: -220.0,
+            y: -120.0,
+            w: 540.0,
+            min_h: 240.0,
+            rotation: 0.0,
+            style: StyleId::soft(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::L,
+                markdown: "\
+> 欢迎使用 Telluma
+# 用一张无限画布
+# 把一件事讲清楚
+先搭好结构，再按 `⌘⏎` 丝滑讲给观众看。"
+                    .into(),
+            },
+        },
+        // 1: Play-me-first sticky note
+        Node {
+            id: n(1),
+            x: -150.0,
+            y: 280.0,
+            w: 370.0,
+            min_h: 195.0,
+            rotation: -2.0,
+            style: StyleId::sticky(),
+            group_id: None,
+            content: NodeContent::Sticky {
+                markdown: "\
+> 试试按 ⌘⏎
+# 这张画布本身就是一份可播放的说明书
+按 `→` 或 `空格` 跟着镜头一步步看完；随时按 `Esc` 回到编辑模式。"
+                    .into(),
+            },
+        },
+        // 2: Step 1 — Create cards
+        Node {
+            id: n(2),
+            x: 500.0,
+            y: -110.0,
+            w: 420.0,
+            min_h: 230.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+> 第一步 · 建卡片
+# 双击空白或按快捷键
+1. 左侧工具条或按 `T / I / C / S` 建卡
+2. 按 `⌘V` 智能粘贴图片、代码或文本
+3. 拖入本地图片直接生成图片卡"
+                    .into(),
+            },
+        },
+        // 3: Step 2 — Connect & group
+        Node {
+            id: n(3),
+            x: 500.0,
+            y: 180.0,
+            w: 420.0,
+            min_h: 230.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+> 第二步 · 理结构
+# 拖拉连线与多卡分组
+1. 选中卡片后从**四周蓝点**拖出箭头
+2. 多选卡片按 `L` 一键按顺序连线
+3. 按 `G` 把多张卡片合为**同一步**揭示"
+                    .into(),
+            },
+        },
+        // 4: Step 3 — Order & Markdown edit
+        Node {
+            id: n(4),
+            x: 500.0,
+            y: 470.0,
+            w: 420.0,
+            min_h: 230.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+> 第三步 · 排节奏
+# 用「播放顺序」掌控讲述
+1. 按 `⌘\\` 展开左侧**播放顺序面板**
+2. 拖拽调整步骤先后、合并或拆分
+3. 双击任意卡片原地 **Markdown** 编辑"
+                    .into(),
+            },
+        },
+        // 5: Dark core card — Playback & recording tips
+        Node {
+            id: n(5),
+            x: 1140.0,
+            y: 145.0,
+            w: 460.0,
+            min_h: 260.0,
+            rotation: 0.0,
+            style: StyleId::dark(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+> 播放与录屏核心技巧
+# 丝滑飞镜 · 随心掌控
+1. 按 `→` / `空格` 下一步，`←` 回退一步
+2. 短按 `F` 看已讲全景，长按 `F` 锁存全图直达
+3. 按 `⌥⌘R` 一键调成最大 **16:9** 录屏窗口"
+                    .into(),
+            },
+        },
+        // 6: Code card — Quick shortcut cheatsheet
+        Node {
+            id: n(6),
+            x: 1780.0,
+            y: -60.0,
+            w: 480.0,
+            min_h: 230.0,
+            rotation: 0.0,
+            style: StyleId::dark(),
+            group_id: None,
+            content: NodeContent::Code {
+                title: "高频快捷键".into(),
+                file: "按 ⌘/ 查看全部".into(),
+                lang: CodeLang::Shell,
+                code: GUIDE_SHORTCUTS_SH.into(),
+                line_numbers: false,
+            },
+        },
+        // 7: Creator details — Signature & autosave
+        Node {
+            id: n(7),
+            x: 1780.0,
+            y: 330.0,
+            w: 480.0,
+            min_h: 240.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+> 创作者专属细节
+# 署名、重命名与自动保存
+1. 按 `⌘,` 配置 **YouTube / 𝕏 / 自定义 Logo** 署名
+2. 编辑态点角落署名可单画布开关或换角
+3. 点击顶部标题原地重命名，修改**自动保存**"
+                    .into(),
+            },
+        },
+        // 8: Accent closing CTA card
+        Node {
+            id: n(8),
+            x: 2450.0,
+            y: 135.0,
+            w: 480.0,
+            min_h: 230.0,
+            rotation: 0.0,
+            style: StyleId::accent(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::L,
+                markdown: "\
+> 现在就开始
+# 按 ⌘N 新建
+# 你的第一张画布
+随时按 `⌘/` 打开快捷键面板。"
+                    .into(),
+            },
+        },
+    ];
+
+    let frees = vec![
+        // Grouping frame wrapping the 3 workflow cards
+        FreeElement {
+            id: sample_free_id(100),
+            x: 470.0,
+            y: -165.0,
+            w: 480.0,
+            h: 910.0,
+            group_id: None,
+            content: FreeContent::Frame {
+                title: "三步上手".into(),
+            },
+        },
+        // Subtle floating label above the dark playback card
+        FreeElement {
+            id: sample_free_id(101),
+            x: 1140.0,
+            y: 96.0,
+            w: 140.0,
+            h: 24.0,
+            group_id: None,
+            content: FreeContent::Label {
+                text: "讲解与录屏".into(),
+            },
+        },
+    ];
+
+    let edge = |idx: u128, from: u128, to: u128, label: &str, from_side: Side, to_side: Side| Edge {
+        id: sample_edge_id(idx),
+        from: n(from),
+        to: n(to),
+        label: label.into(),
+        from_side,
+        to_side,
+    };
+
+    let edges = vec![
+        edge(0, 0, 1, "先体验播放", Side::Bottom, Side::Top),
+        edge(1, 1, 2, "", Side::Right, Side::Left),
+        edge(2, 1, 3, "", Side::Right, Side::Left),
+        edge(3, 1, 4, "", Side::Right, Side::Left),
+        edge(4, 2, 5, "", Side::Right, Side::Left),
+        edge(5, 3, 5, "开始讲", Side::Right, Side::Left),
+        edge(6, 4, 5, "", Side::Right, Side::Left),
+        edge(7, 5, 6, "快捷键", Side::Right, Side::Left),
+        edge(8, 5, 7, "录屏细节", Side::Right, Side::Left),
+        edge(9, 6, 8, "", Side::Right, Side::Left),
+        edge(10, 7, 8, "", Side::Right, Side::Left),
+    ];
+
+    let steps = vec![
+        vec![n(0)],
+        vec![n(1)],
+        vec![n(2), n(3), n(4)],
+        vec![n(5)],
+        vec![n(6), n(7)],
+        vec![n(8)],
+    ];
+
+    Board {
+        version: BOARD_VERSION,
+        template: TemplateId::Beige,
+        nodes,
+        frees,
+        edges,
+        steps,
+        signature: CanvasSignature::default(),
+    }
+}
+
 /// Construct the built-in sample board.
 pub fn sample_board() -> Board {
     let n = sample_node_id;
@@ -62,6 +330,7 @@ pub fn sample_board() -> Board {
             min_h: 260.0,
             rotation: 0.0,
             style: StyleId::soft(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
                 markdown: "\
@@ -80,6 +349,7 @@ pub fn sample_board() -> Board {
             min_h: 210.0,
             rotation: -2.5,
             style: StyleId::sticky(),
+            group_id: None,
             content: NodeContent::Sticky {
                 markdown: "\
 > 先问一个问题
@@ -96,6 +366,7 @@ pub fn sample_board() -> Board {
             min_h: 250.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: "\
@@ -116,6 +387,7 @@ pub fn sample_board() -> Board {
             min_h: 290.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: "\
@@ -138,6 +410,7 @@ pub fn sample_board() -> Board {
             min_h: 210.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::S,
                 markdown: "\
@@ -156,6 +429,7 @@ pub fn sample_board() -> Board {
             min_h: 300.0,
             rotation: 0.0,
             style: StyleId::dark(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: "\
@@ -177,6 +451,7 @@ pub fn sample_board() -> Board {
             min_h: 340.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Image {
                 asset: None,
                 crop: None,
@@ -195,6 +470,7 @@ pub fn sample_board() -> Board {
             min_h: 340.0,
             rotation: 0.0,
             style: StyleId::dark(),
+            group_id: None,
             content: NodeContent::Code {
                 lang: CodeLang::Python,
                 code: AGENT_PY.into(),
@@ -212,6 +488,7 @@ pub fn sample_board() -> Board {
             min_h: 230.0,
             rotation: 0.0,
             style: StyleId::dark(),
+            group_id: None,
             content: NodeContent::Code {
                 lang: CodeLang::Shell,
                 code: ZSH_LOG.into(),
@@ -229,6 +506,7 @@ pub fn sample_board() -> Board {
             min_h: 290.0,
             rotation: 0.0,
             style: StyleId::dark(),
+            group_id: None,
             content: NodeContent::Code {
                 lang: CodeLang::TypeScript,
                 code: TOOLS_TS.into(),
@@ -246,6 +524,7 @@ pub fn sample_board() -> Board {
             min_h: 230.0,
             rotation: 1.5,
             style: StyleId::accent(),
+            group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: "\
@@ -264,6 +543,7 @@ pub fn sample_board() -> Board {
             y: 20.0,
             w: 500.0,
             h: 910.0,
+            group_id: None,
             content: FreeContent::Frame {
                 title: "Agent 的三块拼图".into(),
             },
@@ -274,6 +554,7 @@ pub fn sample_board() -> Board {
             y: 368.0,
             w: 110.0,
             h: 44.0,
+            group_id: None,
             content: FreeContent::Label {
                 text: "拼回去".into(),
             },
@@ -284,6 +565,7 @@ pub fn sample_board() -> Board {
             y: -268.0,
             w: 210.0,
             h: 120.0,
+            group_id: None,
             content: FreeContent::Shape {
                 shape: ShapeKind::Ellipse,
             },
@@ -375,6 +657,17 @@ mod tests {
     #[test]
     fn sample_board_json_roundtrip() {
         let board = sample_board();
+        let json = board.to_json_pretty().unwrap();
+        let parsed = Board::from_json_str(&json).unwrap();
+        assert_eq!(board, parsed);
+    }
+
+    #[test]
+    fn guide_board_is_valid_and_roundtrips() {
+        let board = guide_board();
+        board.validate().expect("guide board must satisfy all invariants");
+        assert_eq!(board.nodes.len(), 9);
+        assert_eq!(board.steps.len(), 6);
         let json = board.to_json_pretty().unwrap();
         let parsed = Board::from_json_str(&json).unwrap();
         assert_eq!(board, parsed);

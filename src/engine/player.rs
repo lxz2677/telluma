@@ -58,6 +58,9 @@ pub struct PlayerState {
     pub peek: Option<NodeId>,
     /// Latched preview-all mode triggered by long-pressing `F` (shows unrevealed nodes as ghosts).
     pub preview_all: bool,
+    /// `true` when `overview` was reached naturally by advancing past the final step (so `Esc`
+    /// exits playback directly instead of flying back to the last card).
+    pub ending_overview: bool,
 }
 
 impl PlayerState {
@@ -72,6 +75,7 @@ impl PlayerState {
             overview: false,
             peek: None,
             preview_all: false,
+            ending_overview: false,
         })
     }
 
@@ -109,10 +113,11 @@ impl PlayerState {
         if self.overview {
             self.overview = false;
             self.preview_all = false;
+            self.ending_overview = false;
             return;
         }
 
-        // 3. Normal progression: next step -> overview at the very end.
+        // 3. Normal progression: next step -> closing overview at the very end.
         self.advance_progress(board);
     }
 
@@ -120,9 +125,11 @@ impl PlayerState {
         if self.step + 1 < board.steps.len() {
             self.step += 1;
             self.overview = false;
+            self.ending_overview = false;
             self.peek = None;
         } else {
             self.overview = true;
+            self.ending_overview = true;
         }
     }
 
@@ -131,6 +138,7 @@ impl PlayerState {
         if self.overview {
             self.overview = false;
             self.preview_all = false;
+            self.ending_overview = false;
         } else if self.peek.is_some() {
             self.peek = None;
         } else if self.step > 0 {
@@ -144,6 +152,7 @@ impl PlayerState {
         self.overview = false;
         self.peek = None;
         self.preview_all = false;
+        self.ending_overview = false;
     }
 
     /// Jump to the last step (`End`).
@@ -155,6 +164,7 @@ impl PlayerState {
         self.overview = false;
         self.peek = None;
         self.preview_all = false;
+        self.ending_overview = false;
     }
 
     /// Short-press `F` (triggered on key release `< 450ms`): toggle overview (also exits latched preview-all).
@@ -162,8 +172,10 @@ impl PlayerState {
         if self.overview || self.preview_all {
             self.overview = false;
             self.preview_all = false;
+            self.ending_overview = false;
         } else {
             self.overview = true;
+            self.ending_overview = false;
         }
     }
 
@@ -177,11 +189,19 @@ impl PlayerState {
         }
         self.preview_all = true;
         self.overview = true;
+        self.ending_overview = false;
         true
     }
 
-    /// Handle `Esc`: dismiss overview (and preview-all) -> clear peek -> exit playback mode.
+    /// Handle `Esc`:
+    /// - At the natural closing overview after the final step -> exit playback immediately;
+    /// - During manual overview / long-press `F` preview -> dismiss overview back to current step;
+    /// - While peeking an earlier node -> clear peek;
+    /// - Otherwise -> exit playback mode.
     pub fn escape(&mut self) -> EscapeOutcome {
+        if self.ending_overview && !self.preview_all {
+            return EscapeOutcome::ExitPlayMode;
+        }
         if self.overview || self.preview_all {
             self.overview = false;
             self.preview_all = false;
@@ -207,6 +227,7 @@ impl PlayerState {
             self.step = rank;
             self.preview_all = false;
             self.overview = false;
+            self.ending_overview = false;
             self.peek = None;
             return true;
         }
@@ -220,10 +241,12 @@ impl PlayerState {
             let changed = self.peek.is_some() || self.overview;
             self.peek = None;
             self.overview = false;
+            self.ending_overview = false;
             changed
         } else {
             let changed = self.overview || self.peek != Some(node_id);
             self.overview = false;
+            self.ending_overview = false;
             self.peek = Some(node_id);
             changed
         }
@@ -409,6 +432,9 @@ mod tests {
         assert!(!player.overview);
         player.next(&board);
         assert!(player.overview);
+        assert!(player.ending_overview);
+        // Pressing Esc at the closing overview exits playback mode directly in one press.
+        assert_eq!(player.escape(), EscapeOutcome::ExitPlayMode);
     }
 
     #[test]

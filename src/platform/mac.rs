@@ -30,14 +30,15 @@ use core_text::framesetter::CTFramesetter;
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorAttributeName};
 use gpui::{Hsla, RenderImage, Rgba, Window};
-use image::{Frame, RgbaImage};
-use objc2::MainThreadMarker;
+use image::{ColorType, Frame, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
+use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSColor, NSColorSpace, NSCursor, NSScreen, NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSColor, NSColorSpace, NSCursor, NSImage, NSScreen, NSView, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+use objc2_foundation::{NSData, NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{
@@ -718,6 +719,142 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     Some((cw as u32, ch as u32))
 }
 
+/// Render Telluma's `dim × dim` macOS Dock / app icon as a crisp Retina PNG using CoreGraphics.
+///
+/// Matches Apple's macOS icon grid (~9.8% transparent outer margin, `22.5%` squircle corner radius,
+/// soft shadow, vibrant `#007AFF` blue squircle, and Telluma's hollow-node → curve → illuminated
+/// warm-cream destination-node emblem).
+pub fn render_telluma_app_icon_png(dim: usize) -> Option<Vec<u8>> {
+    let w = dim.clamp(64, 1024);
+    let bytes_per_row = w * 4;
+    let color_space = CGColorSpace::create_device_rgb();
+    let mut ctx = CGContext::create_bitmap_context(
+        None,
+        w,
+        w,
+        8,
+        bytes_per_row,
+        &color_space,
+        kCGImageAlphaPremultipliedLast,
+    );
+
+    // Flip to y-down top-left coordinates matching our UI icon geometry.
+    ctx.translate(0.0, w as f64);
+    ctx.scale(1.0, -1.0);
+    ctx.set_allows_antialiasing(true);
+    ctx.set_should_antialias(true);
+
+    let wf = w as f64;
+    let pad = wf * 0.098;
+    let side = wf - pad * 2.0;
+    let r = side * 0.225;
+
+    // 1. Subtle macOS Dock drop shadow + vibrant Telluma accent blue squircle (`#007AFF`).
+    ctx.save();
+    trace_rounded_rect(&ctx, pad, pad + wf * 0.018, side, side, r);
+    ctx.set_rgb_fill_color(0.0, 0.24, 0.60, 0.24);
+    ctx.fill_path();
+    ctx.restore();
+
+    trace_rounded_rect(&ctx, pad, pad, side, side, r);
+    ctx.set_rgb_fill_color(0.0, 122.0 / 255.0, 1.0, 1.0);
+    ctx.fill_path();
+
+    // Subtle crisp inner highlight rim.
+    ctx.set_rgb_stroke_color(1.0, 1.0, 1.0, 0.20);
+    ctx.set_line_width((wf * 0.006).max(1.0));
+    trace_rounded_rect(
+        &ctx,
+        pad + wf * 0.004,
+        pad + wf * 0.004,
+        side - wf * 0.008,
+        side - wf * 0.008,
+        r - wf * 0.004,
+    );
+    ctx.stroke_path();
+
+    // 2. Telluma emblem in 52×52 logical space centered inside the squircle (`~64%` of squircle).
+    let mark_size = side * 0.64;
+    let ox = pad + (side - mark_size) * 0.5;
+    let oy = pad + (side - mark_size) * 0.5;
+    let s = mark_size / 52.0;
+    let pt = |x: f64, y: f64| CGPoint::new(ox + x * s, oy + y * s);
+
+    // Warm Telluma cream (`#faf9f5`) luminous halo behind destination node ("Luma").
+    let cream = (250.0 / 255.0, 249.0 / 255.0, 245.0 / 255.0);
+    trace_circle(&ctx, ox + 35.5 * s, oy + 34.5 * s, 11.4 * s);
+    ctx.set_rgb_fill_color(cream.0, cream.1, cream.2, 0.24);
+    ctx.fill_path();
+
+    // Hollow starting node + curved narrative connector.
+    ctx.set_rgb_stroke_color(1.0, 1.0, 1.0, 0.94);
+    ctx.set_line_width(3.3 * s);
+    ctx.set_line_cap(core_graphics::context::CGLineCap::CGLineCapRound);
+    trace_circle(&ctx, ox + 17.5 * s, oy + 17.5 * s, 7.8 * s);
+    ctx.stroke_path();
+
+    let c_start = pt(23.5, 22.8);
+    let c1 = pt(27.4, 24.4);
+    let c2 = pt(29.4, 26.4);
+    let c_end = pt(30.6, 28.8);
+    ctx.begin_path();
+    ctx.move_to_point(c_start.x, c_start.y);
+    ctx.add_curve_to_point(c1.x, c1.y, c2.x, c2.y, c_end.x, c_end.y);
+    ctx.stroke_path();
+
+    // Solid illuminated destination node (warm Telluma beige `#faf9f5`).
+    trace_circle(&ctx, ox + 35.5 * s, oy + 34.5 * s, 8.2 * s);
+    ctx.set_rgb_fill_color(cream.0, cream.1, cream.2, 1.0);
+    ctx.fill_path();
+
+    // Unpremultiply RGBA for standard PNG encoding.
+    let raw = ctx.data();
+    let mut rgba = vec![0u8; w * w * 4];
+    for (src, dst) in raw.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 0 {
+            dst.copy_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            dst.copy_from_slice(src);
+        } else {
+            let af = a as f32 / 255.0;
+            dst[0] = ((src[0] as f32 / af).round().clamp(0.0, 255.0)) as u8;
+            dst[1] = ((src[1] as f32 / af).round().clamp(0.0, 255.0)) as u8;
+            dst[2] = ((src[2] as f32 / af).round().clamp(0.0, 255.0)) as u8;
+            dst[3] = a;
+        }
+    }
+
+    let mut png_bytes = Vec::with_capacity(w * w / 4);
+    let encoder = PngEncoder::new(&mut png_bytes);
+    encoder
+        .write_image(&rgba, w as u32, w as u32, ColorType::Rgba8.into())
+        .ok()?;
+    Some(png_bytes)
+}
+
+fn trace_circle(ctx: &CGContext, cx: f64, cy: f64, r: f64) {
+    trace_rounded_rect(ctx, cx - r, cy - r, r * 2.0, r * 2.0, r);
+}
+
+/// Set the macOS Dock & ⌘Tab app-switcher icon to Telluma's brand logo (replaces generic `EXEC`).
+pub fn install_app_icon() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(png) = render_telluma_app_icon_png(512) else {
+        return;
+    };
+    let data = NSData::with_bytes(&png);
+    let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    unsafe {
+        app.setApplicationIconImage(Some(&img));
+    }
+}
+
 /// Hide the macOS mouse cursor until the pointer moves (used on keyboard playback flip).
 pub fn hide_cursor_until_mouse_moves() {
     NSCursor::setHiddenUntilMouseMoves(true);
@@ -814,5 +951,12 @@ mod tests {
         let accent = system_accent_color().expect("macOS NSColor.controlAccentColor should resolve");
         assert!(accent.h.is_finite() && accent.s.is_finite() && accent.l.is_finite());
         assert!(accent.a > 0.9);
+    }
+
+    #[test]
+    fn renders_telluma_app_icon_png() {
+        let png = render_telluma_app_icon_png(512).expect("icon png should render");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.len() > 2_000, "unexpectedly tiny icon png: {} bytes", png.len());
     }
 }

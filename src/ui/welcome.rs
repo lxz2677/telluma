@@ -323,7 +323,7 @@ impl Render for WelcomeView {
                             }
                         }),
                     )
-                    .child("打开示例画布"),
+                    .child("打开使用指南"),
             )
             // Bottom-left Settings entry
             .child(

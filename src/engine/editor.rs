@@ -1050,6 +1050,7 @@ pub fn default_node_for_tool(
         min_h,
         rotation,
         style,
+        group_id: None,
         content,
     })
 }
@@ -1087,8 +1088,176 @@ pub fn default_free_for_tool(tool: EditTool, anchor_world: Point2) -> Option<Fre
         y: anchor_world.y - h * 0.5,
         w,
         h,
+        group_id: None,
         content,
     })
+}
+
+/// Alignment axis for arranging 2+ selected canvas elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignAxis {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    CenterV,
+    Bottom,
+}
+
+/// Equal-spacing distribution axis for arranging 3+ selected canvas elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributeAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Compute per-item `(dx, dy)` world offsets to align `items` along `axis`.
+pub fn compute_align_deltas(
+    items: &[(Selectable, Rect)],
+    axis: AlignAxis,
+) -> Vec<(Selectable, f32, f32)> {
+    if items.len() < 2 {
+        return Vec::new();
+    }
+    let min_x = items.iter().map(|(_, r)| r.x).fold(f32::INFINITY, f32::min);
+    let max_r = items
+        .iter()
+        .map(|(_, r)| r.right())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = items.iter().map(|(_, r)| r.y).fold(f32::INFINITY, f32::min);
+    let max_b = items
+        .iter()
+        .map(|(_, r)| r.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mid_x = (min_x + max_r) * 0.5;
+    let mid_y = (min_y + max_b) * 0.5;
+
+    items
+        .iter()
+        .filter_map(|&(item, r)| {
+            let (dx, dy) = match axis {
+                AlignAxis::Left => (min_x - r.x, 0.0),
+                AlignAxis::CenterH => (mid_x - (r.x + r.w * 0.5), 0.0),
+                AlignAxis::Right => (max_r - r.right(), 0.0),
+                AlignAxis::Top => (0.0, min_y - r.y),
+                AlignAxis::CenterV => (0.0, mid_y - (r.y + r.h * 0.5)),
+                AlignAxis::Bottom => (0.0, max_b - r.bottom()),
+            };
+            if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                Some((item, dx.round(), dy.round()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Compute per-item `(dx, dy)` world offsets to equalize spacing between 3+ selected elements,
+/// keeping the two outermost items anchored in place.
+pub fn compute_distribute_deltas(
+    items: &[(Selectable, Rect)],
+    axis: DistributeAxis,
+) -> Vec<(Selectable, f32, f32)> {
+    if items.len() < 3 {
+        return Vec::new();
+    }
+    let mut sorted = items.to_vec();
+    match axis {
+        DistributeAxis::Horizontal => {
+            sorted.sort_by(|a, b| {
+                a.1.x
+                    .partial_cmp(&b.1.x)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let first = sorted[0].1;
+            let last = sorted[sorted.len() - 1].1;
+            let total_span = last.right() - first.x;
+            let total_w: f32 = sorted.iter().map(|(_, r)| r.w).sum();
+            let gap = (total_span - total_w) / (sorted.len() - 1) as f32;
+
+            let mut cursor = first.x;
+            let mut deltas = Vec::new();
+            for &(item, r) in &sorted {
+                let dx = (cursor - r.x).round();
+                if dx.abs() > 0.01 {
+                    deltas.push((item, dx, 0.0));
+                }
+                cursor += r.w + gap;
+            }
+            deltas
+        }
+        DistributeAxis::Vertical => {
+            sorted.sort_by(|a, b| {
+                a.1.y
+                    .partial_cmp(&b.1.y)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let first = sorted[0].1;
+            let last = sorted[sorted.len() - 1].1;
+            let total_span = last.bottom() - first.y;
+            let total_h: f32 = sorted.iter().map(|(_, r)| r.h).sum();
+            let gap = (total_span - total_h) / (sorted.len() - 1) as f32;
+
+            let mut cursor = first.y;
+            let mut deltas = Vec::new();
+            for &(item, r) in &sorted {
+                let dy = (cursor - r.y).round();
+                if dy.abs() > 0.01 {
+                    deltas.push((item, 0.0, dy));
+                }
+                cursor += r.h + gap;
+            }
+            deltas
+        }
+    }
+}
+
+/// Return all canvas items belonging to the same lock-group as `item` (or just `[item]` if unlocked).
+pub fn expand_item_group(board: &Board, item: Selectable) -> Vec<Selectable> {
+    let gid = match item {
+        Selectable::Node(id) => board.node(id).and_then(|n| n.group_id),
+        Selectable::Free(id) => board.free(id).and_then(|f| f.group_id),
+    };
+    let Some(gid) = gid else {
+        return vec![item];
+    };
+    let (nodes, frees) = board.group_members(gid);
+    let mut out = Vec::with_capacity(nodes.len() + frees.len());
+    // Put clicked `item` first so selection ordering stays predictable.
+    out.push(item);
+    for nid in nodes {
+        let s = Selectable::Node(nid);
+        if s != item {
+            out.push(s);
+        }
+    }
+    for fid in frees {
+        let s = Selectable::Free(fid);
+        if s != item {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// If all selected items (`len >= 2`) share one identical lock-group ID, return `Some(group_id)`.
+pub fn selection_shared_group(board: &Board, selected: &[Selectable]) -> Option<uuid::Uuid> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let mut shared: Option<uuid::Uuid> = None;
+    for &item in selected {
+        let gid = match item {
+            Selectable::Node(id) => board.node(id).and_then(|n| n.group_id),
+            Selectable::Free(id) => board.free(id).and_then(|f| f.group_id),
+        }?;
+        match shared {
+            None => shared = Some(gid),
+            Some(existing) if existing == gid => {}
+            Some(_) => return None,
+        }
+    }
+    shared
 }
 
 /// Classification result for pasted clipboard text (`⌘V`).
@@ -1424,6 +1593,7 @@ mod tests {
             min_h: 120.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Sticky {
                 markdown: "# A".into(),
             },
@@ -1436,6 +1606,7 @@ mod tests {
             min_h: 120.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
+            group_id: None,
             content: NodeContent::Sticky {
                 markdown: "# B".into(),
             },
@@ -1446,6 +1617,7 @@ mod tests {
             y: 500.0,
             w: 200.0,
             h: 100.0,
+            group_id: None,
             content: FreeContent::Shape {
                 shape: ShapeKind::Ellipse,
             },

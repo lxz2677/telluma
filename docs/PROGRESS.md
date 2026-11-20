@@ -14,10 +14,11 @@
 | **Phase 3** | 画布编辑交互（选择、缩放、吸附对齐、连线、左侧工具条、浮动工具栏、右键菜单） | ✅ 完成 | `2fda79f` |
 | **Phase 4** | 无框实时 Markdown 编辑、可收起「播放顺序」面板、播放与编辑体验打磨 | ✅ 完成 | `cdd8e93` |
 | **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | `2d008f7` |
-| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | *(本提交)* |
+| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | `24ab482` |
+| **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（领先 `origin/main`；除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，57/57 单元测试全绿**。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，61/61 单元测试全绿**。
 
 ---
 
@@ -93,6 +94,10 @@
 7. **署名存储与排版**：
    - 当前采用「方案 A」：署名内容与自定义图标仅存本机全局 `settings.json` + `icons/`，`.telluma` 仅存单画布可见性与角落覆盖（未来如需分发带作者署名的公开课件，再按可选快照字段无痛扩展）；
    - 顶栏顺序为「通用 · 署名 · 播放」；支持官方风格内置矢量图标（YouTube / 𝕏 / B 站 / 抖音 / 小红书 / 网站 / 邮箱）与自定义 Logo 上传；支持纵向（默认，等宽图标槽垂直对齐）与横向排列切换。
+8. **多选浮条纯图标化与锁定成组**：
+   - 多选浮动工具栏的对齐（6 向）、等距分布（水平/垂直，≥3 项时出现）与锁定/解锁按钮全部采用直观纯图标，不堆砌文字标签；
+   - 锁定成组支持任意卡片与自由元素混编（如把自由标题文字锁在卡片上方一起移动），点击任一成员整体选中拖动，双击仍可直接原地编辑该成员。
+9. **文件包双层版本号**：`.telluma` ZIP 顶层固定写入 `manifest.json`（`format_version` / `board_version` / `app_version`），独立于内部 `document.json` 的 `version`，便于后续容器级结构演进与旧文件向后兼容。
 
 ---
 
@@ -107,7 +112,7 @@ src/
     board.rs              Board / Node / Edge / FreeElement / 校验
     markdown.rs           轻量 Markdown 块与行内语法解析（Text/Sticky/Image 共享）
     settings.rs           跨平台全局设置、最近文件列表与署名配置（settings.json）
-    sample.rs             内置 9 卡片中文示例画布
+    sample.rs             内置示例画布（测试夹具 `sample_board` + 交互式「Telluma 使用指南」`guide_board`）
   engine/                 纯逻辑引擎（零 GPUI 依赖，全部配单元测试）
     camera.rs             对数缩放插值、自适应飞镜时长、网格参数
     geometry.rs           贝塞尔连线、自动选边、障碍避让、弧长裁剪
@@ -158,8 +163,21 @@ src/
    - 收紧浮动工具栏高度至 `30px` 与合理间距，并将图片卡浮动栏「选图/换图」文字替换为直观的矢量图片图标；
    - 播放长距离首次跳转丝滑优化：进入播放时一次性预热全部 `Standard (2x)` 卡片/标签纹理，飞镜期间锁 `2x` 不在途中触发 `4x` 主线程重绘。
 
-### 后续演进方向（v1 核心 6 阶段已全部完成）
-- macOS `.app` 打包与正式应用图标（`.icns`）+ `.telluma` 文件类型关联双击打开；
+### Phase 6.5：创作者高频体验打磨与工程健壮性（✅ 已完成）
+1. **交互式「Telluma 使用指南」示例画布**：
+   - 在 [sample.rs](../src/model/sample.rs) 新增 `guide_board()` 作为欢迎页「打开使用指南」与顶部菜单 `帮助 › 使用指南` 的内置说明书画布（完整覆盖核心概念、编辑排版、锁定排布与播放录屏技巧），保留原 `sample_board()` 作为引擎单测夹具；
+   - 新增 `InlineCodeTone::Accent`（[card_cache.rs](../src/ui/card_cache.rs)），解决暖橙强调色卡片上行内代码胶囊与背景撞色问题。
+2. **锁定成组（`⌘G` / `⇧⌘G`）+ 多选对齐与等距分布图标栏**：
+   - 在 `Node` 与 `FreeElement` 新增可选 `group_id: Option<Uuid>`（[board.rs](../src/model/board.rs)），[editor.rs](../src/engine/editor.rs) 与 [ops.rs](../src/engine/ops.rs) 实现纯逻辑成组/解锁、单成员残组自动清理、6 向对齐与水平/垂直等距分布（全部支持撤销/重做）；
+   - [icons.rs](../src/ui/icons.rs) 与 [edit_chrome.rs](../src/ui/edit_chrome.rs) 在多选浮动栏加入纯图标对齐、分布与锁定/解锁按钮，点击组内任一卡片/标签即可联动拖拽，双击照常编辑单个元素。
+3. **片尾全景单按 `Esc` 直接退出播放**：
+   - [player.rs](../src/engine/player.rs) 新增 `ending_overview` 状态：正常播完所有步骤进入片尾全景后，按一次 `Esc` 直接退出播放模式；演播中途手动短按/长按 `F` 查看全景时仍保持第一次 `Esc` 回到当前卡片、第二次退出。
+4. **程序坞实时图标与 `.telluma` 顶层版本清单**：
+   - [mac.rs](../src/platform/mac.rs) 新增 CoreGraphics 512×512 图标渲染与 `NSApplication::setApplicationIconImage` 注入，`cargo run` 启动时程序坞与 `⌘Tab` 立即显示 Telluma 图标而非 `EXEC`；
+   - [storage.rs](../src/engine/storage.rs) 为 `.telluma` ZIP 新增 `manifest.json`（`format_version`、`board_version`、`app_version`），兼容读取无清单旧文件并在遇到更高 `format_version` 时给出友好升级提示。
+
+### 后续演进方向（v1 核心 6 阶段及首批打磨已全部完成）
+- macOS `.app` 打包（导出 `.icns`、`Info.plist` 声明 `.telluma` 文件类型关联双击打开）；
 - Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
 - 扩展画布模板、导出或更多创作者细节打磨。
 

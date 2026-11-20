@@ -10,6 +10,7 @@ use telluma::ui::{
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        telluma::platform::install_app_icon();
         let settings_store = init_app_settings(cx);
         let _theme_store = init_ui_theme(cx);
 

@@ -13,15 +13,17 @@ pub use camera::{
     Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM, Point2, Rect, Size2,
 };
 pub use editor::{
-    DRAG_MOVE_THRESHOLD_SCREEN_PX, EDGE_HIT_DISTANCE_SCREEN_PX, EditTool, EditorState,
-    FRAME_BORDER_HIT_SCREEN_PX, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind,
-    RESIZE_CORNER_INWARD_SCREEN_PX, RESIZE_CORNER_OUTWARD_SCREEN_PX, RESIZE_EDGE_INWARD_SCREEN_PX,
-    ResizeHandle, SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX, Selectable, SnapGuide,
-    SnapResult, aspect_fit_rect, classify_pasted_text, compute_resize_snap, compute_resized_rect,
-    compute_snap, default_free_for_tool, default_node_for_tool, frame_title_pill_rect, hit_test,
-    hit_test_edge, hit_test_frame, hit_test_port, hit_test_resize, is_supported_image_extension,
-    node_port_world_pos, point_in_rotated_rect, port_diameter_screen_px, port_hit_radius_screen_px,
-    port_outset_screen_px, resize_edge_outward_screen_px,
+    AlignAxis, DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, EDGE_HIT_DISTANCE_SCREEN_PX,
+    EditTool, EditorState, FRAME_BORDER_HIT_SCREEN_PX, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
+    PastedTextKind, RESIZE_CORNER_INWARD_SCREEN_PX, RESIZE_CORNER_OUTWARD_SCREEN_PX,
+    RESIZE_EDGE_INWARD_SCREEN_PX, ResizeHandle, SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX,
+    Selectable, SnapGuide, SnapResult, aspect_fit_rect, classify_pasted_text,
+    compute_align_deltas, compute_distribute_deltas, compute_resize_snap, compute_resized_rect,
+    compute_snap, default_free_for_tool, default_node_for_tool, expand_item_group,
+    frame_title_pill_rect, hit_test, hit_test_edge, hit_test_frame, hit_test_port, hit_test_resize,
+    is_supported_image_extension, node_port_world_pos, point_in_rotated_rect,
+    port_diameter_screen_px, port_hit_radius_screen_px, port_outset_screen_px,
+    resize_edge_outward_screen_px, selection_shared_group,
 };
 pub use geometry::{
     EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,
@@ -35,8 +37,9 @@ pub use history::{History, MAX_HISTORY_LEN};
 pub use ops::BoardStore;
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
 pub use storage::{
-    ArchiveMeta, AssetStore, DocumentSession, FILE_EXTENSION, StorageError, TellumaArchive,
-    app_support_dir, default_documents_dir, display_name_from_path, drafts_dir,
-    ensure_telluma_extension, import_signature_icon, load_archive, peek_archive_meta,
-    rename_board_file, save_archive, settings_file_path, signature_icons_dir,
+    ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DocumentSession,
+    FILE_EXTENSION, StorageError, TellumaArchive, app_support_dir, default_documents_dir,
+    display_name_from_path, drafts_dir, ensure_telluma_extension, import_signature_icon,
+    load_archive, peek_archive_meta, rename_board_file, save_archive, settings_file_path,
+    signature_icons_dir,
 };

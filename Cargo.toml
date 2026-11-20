@@ -35,9 +35,9 @@ core-graphics = "0.24"
 core-text = "21"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSColor", "NSColorSpace", "NSCursor", "NSScreen", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSColor", "NSColorSpace", "NSCursor", "NSImage", "NSScreen", "NSView", "NSWindow"] }
 objc2-core-foundation = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSNotification", "NSOperation", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSGeometry", "NSNotification", "NSOperation", "NSString"] }
 raw-window-handle = "0.6"
 
 # Optimize third-party crates (GPUI, Taffy, Lyon, Tree-sitter) in dev builds so interactive
