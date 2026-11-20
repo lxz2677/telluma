@@ -258,18 +258,28 @@ impl Camera {
     }
 
     /// Compute the play-mode focus camera framing `bounds` (`docs/play-mode.md`).
+    ///
+    /// Single-node steps frame cleanly at 45% width / 55% height (capped at `1.6x`).
+    /// Multi-node steps expand horizontally to 75% width and vertically to 88% of the HUD-safe
+    /// band (`vh - 140px`), keeping tall card stacks and enclosing frame titles clear of both
+    /// the top window edge and the bottom playback HUD.
     pub fn focus_bounds(viewport: Size2, bounds: Rect, multi_node: bool) -> Self {
         let vw = viewport.w.max(1.0);
         let vh = viewport.h.max(1.0);
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
 
-        let f = 0.45_f32;
-        let g = if multi_node { 0.3_f32 } else { 0.0_f32 };
-        let s = (vw * (f + g) / bw)
-            .min(vh * (f + 0.1 + g) / bh)
-            .min(1.6)
-            .max(MIN_ZOOM);
+        let s = if multi_node {
+            (vw * 0.75 / bw)
+                .min((vh - 140.0).max(1.0) * 0.88 / bh)
+                .min(1.6)
+                .max(MIN_ZOOM)
+        } else {
+            (vw * 0.45 / bw)
+                .min(vh * 0.55 / bh)
+                .min(1.6)
+                .max(MIN_ZOOM)
+        };
 
         let center = bounds.center();
         Self {
@@ -578,13 +588,19 @@ mod tests {
         assert!(approx_eq(center_screen.x, 720.0));
         assert!(approx_eq(center_screen.y, 440.0));
 
-        // Multi-node focus adds g = 0.3 for wider framing.
+        // Multi-node focus frames 75% width and 88% of the HUD-safe vertical band (`vh - 140`).
         let group = Rect::new(500.0, 60.0, 440.0, 830.0);
         let cam_multi = Camera::focus_bounds(viewport, group, true);
         let expected_s = (1440.0 * 0.75 / 440.0_f32)
-            .min(900.0 * 0.85 / 830.0)
+            .min((900.0 - 140.0) * 0.88 / 830.0)
             .min(1.6);
         assert!(approx_eq(cam_multi.s, expected_s));
+        let group_screen = cam_multi.world_rect_to_screen(group);
+        assert!(group_screen.y >= 60.0, "top edge must have clear margin");
+        assert!(
+            group_screen.bottom() <= viewport.h - 70.0,
+            "bottom edge must stay clear of playback HUD"
+        );
 
         // Overview caps scale at 1.2 and reserves 140px vertical space.
         let big = Rect::new(-200.0, -380.0, 3740.0, 1310.0);

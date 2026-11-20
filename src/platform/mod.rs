@@ -218,6 +218,19 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     }
 }
 
+/// Render Telluma's `dim × dim` square brand app icon as PNG bytes.
+pub fn render_app_icon_png(dim: usize) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::render_telluma_app_icon_png(dim)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dim;
+        None
+    }
+}
+
 /// Set the OS Dock / taskbar application icon to Telluma's brand emblem at runtime.
 pub fn install_app_icon() {
     #[cfg(target_os = "macos")]

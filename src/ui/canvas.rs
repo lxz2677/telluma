@@ -1244,6 +1244,11 @@ impl CanvasView {
         self.doc_session.display_title()
     }
 
+    /// Backing `.telluma` file path when this canvas is tied to a saved document.
+    pub fn document_path(&self) -> Option<&std::path::Path> {
+        (!self.doc_session.is_draft).then_some(self.doc_session.path.as_path())
+    }
+
     fn record_session_in_settings(&self, cx: &mut Context<Self>) {
         let Some(store) = global_settings(cx) else {
             return;

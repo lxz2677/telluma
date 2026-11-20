@@ -1,9 +1,11 @@
 //! Playback state machine: step/sub-item progression, peek, overview, preview-all,
 //! visibility queries, and target camera calculation (pure logic; no GPUI dependency).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::model::{Board, Edge, FreeId, NodeId};
+use uuid::Uuid;
+
+use crate::model::{Board, Edge, FreeContent, FreeElement, FreeId, NodeId};
 
 use super::camera::{Camera, Rect, Size2};
 use super::geometry::nearest_node_for_free;
@@ -364,7 +366,7 @@ impl PlayerState {
             }
             for free in &board.frees {
                 if self.is_free_revealed(board, node_rects, free.id) {
-                    rects.push(Rect::new(free.x, free.y, free.w, free.h));
+                    rects.push(free_visual_rect(free));
                 }
             }
             match Rect::union_all(rects) {
@@ -373,16 +375,83 @@ impl PlayerState {
             }
         } else {
             let focus = self.focus_nodes(board);
-            let rects: Vec<Rect> = focus
+            let focus_set: HashSet<NodeId> = focus.iter().copied().collect();
+            let focus_groups: HashSet<Uuid> = board
+                .nodes
+                .iter()
+                .filter(|n| focus_set.contains(&n.id))
+                .filter_map(|n| n.group_id)
+                .collect();
+
+            let mut rects: Vec<Rect> = focus
                 .iter()
                 .filter_map(|id| node_rects.get(id).copied())
                 .collect();
+
+            for free in &board.frees {
+                let locked_with_focus = free
+                    .group_id
+                    .is_some_and(|gid| focus_groups.contains(&gid));
+                let companion = match &free.content {
+                    FreeContent::Frame { .. } => {
+                        let frame_rect = Rect::new(free.x, free.y, free.w, free.h);
+                        let mut has_focus_inside = false;
+                        let mut has_other_revealed_inside = false;
+                        for node in &board.nodes {
+                            let Some(&nr) = node_rects.get(&node.id) else {
+                                continue;
+                            };
+                            if frame_rect.contains(nr.center()) {
+                                if focus_set.contains(&node.id) {
+                                    has_focus_inside = true;
+                                } else if self.is_node_revealed(board, node.id) {
+                                    has_other_revealed_inside = true;
+                                }
+                            }
+                        }
+                        has_focus_inside && !has_other_revealed_inside
+                    }
+                    FreeContent::Label { .. } => {
+                        nearest_node_for_free(board, node_rects, free.id).is_some_and(|nearest| {
+                            focus_set.contains(&nearest)
+                                && node_rects.get(&nearest).is_some_and(|nr| {
+                                    rect_edge_distance(
+                                        Rect::new(free.x, free.y, free.w, free.h),
+                                        *nr,
+                                    ) <= 140.0
+                                })
+                        })
+                    }
+                    FreeContent::Shape { .. } => false,
+                };
+
+                if locked_with_focus || companion {
+                    rects.push(free_visual_rect(free));
+                }
+            }
+
             match Rect::union_all(rects) {
                 Some(bounds) => Camera::focus_bounds(viewport, bounds, focus.len() > 1),
                 None => Camera::centered_origin(viewport),
             }
         }
     }
+}
+
+/// Visual bounding rect of a free element, adding top headroom for a `Frame`'s floating title pill.
+fn free_visual_rect(free: &FreeElement) -> Rect {
+    let top_pad = match free.content {
+        FreeContent::Frame { ref title } if !title.trim().is_empty() => 18.0,
+        _ => 0.0,
+    };
+    Rect::new(free.x, free.y - top_pad, free.w, free.h + top_pad)
+}
+
+/// Euclidean distance between the closest edges of two axis-aligned rects (`0.0` if overlapping).
+fn rect_edge_distance(a: Rect, b: Rect) -> f32 {
+    let dx = (a.x - b.right()).max(b.x - a.right()).max(0.0);
+    let dy = (a.y - b.bottom()).max(b.y - a.bottom()).max(0.0);
+    dx.hypot(dy)
 }
 
 #[cfg(test)]
@@ -514,5 +583,47 @@ mod tests {
 
         // Overview frames nodes 0..=4 plus frame 100, so it zooms out further than step 2 focus.
         assert!(over_cam.s < focus_cam.s);
+    }
+
+    #[test]
+    fn focus_camera_includes_enclosing_frame_and_nearby_labels_without_clipping() {
+        let board = crate::model::sample::guide_board();
+        let rects = node_rects_from_min_h(&board);
+        let viewport = Size2::new(1504.0, 846.0);
+
+        // Step 2: 3 vertical workflow cards wrapped by frame 100 ("三步上手").
+        let step2 = PlayerState::start(&board, 2).unwrap();
+        let cam2 = step2.target_camera(&board, &rects, viewport);
+        let frame = board
+            .frees
+            .iter()
+            .find(|f| f.id == sample_free_id(100))
+            .expect("guide frame");
+        let frame_screen = cam2.world_rect_to_screen(free_visual_rect(frame));
+        assert!(
+            frame_screen.y >= 40.0,
+            "frame title pill must not clip at top: y={}",
+            frame_screen.y
+        );
+        assert!(
+            frame_screen.bottom() <= viewport.h - 70.0,
+            "frame bottom must clear HUD: bottom={}",
+            frame_screen.bottom()
+        );
+
+        // Step 3: dark card 5 + nearby label 101 ("讲解与录屏").
+        let step3 = PlayerState::start(&board, 3).unwrap();
+        let cam3 = step3.target_camera(&board, &rects, viewport);
+        let label = board
+            .frees
+            .iter()
+            .find(|f| f.id == sample_free_id(101))
+            .expect("guide label");
+        let label_screen = cam3.world_rect_to_screen(Rect::new(label.x, label.y, label.w, label.h));
+        assert!(
+            label_screen.y >= 60.0,
+            "attached label must be comfortably visible: y={}",
+            label_screen.y
+        );
     }
 }

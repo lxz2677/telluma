@@ -40,6 +40,6 @@ pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DocumentSession,
     FILE_EXTENSION, StorageError, TellumaArchive, app_support_dir, default_documents_dir,
     display_name_from_path, drafts_dir, ensure_telluma_extension, import_signature_icon,
-    load_archive, peek_archive_meta, rename_board_file, save_archive, settings_file_path,
-    signature_icons_dir,
+    load_archive, parse_open_url_to_path, peek_archive_meta, rename_board_file, save_archive,
+    settings_file_path, signature_icons_dir,
 };

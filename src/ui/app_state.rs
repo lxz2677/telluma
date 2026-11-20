@@ -413,8 +413,28 @@ pub fn open_sample_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
     open_canvas_window(board, AssetStore::new(), session, cx)
 }
 
-/// Open an existing `.telluma` file from disk in a new Canvas window and record it in recents.
+/// Open an existing `.telluma` file from disk in a Canvas window (focusing an existing window if
+/// that exact file is already open) and record it in recents.
 pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle<CanvasView>, String> {
+    let target_canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    for handle in cx.windows() {
+        if let Some(existing) = handle.downcast::<CanvasView>() {
+            let matches = existing
+                .read_with(cx, |view, _| {
+                    view.document_path().is_some_and(|p| {
+                        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == target_canon
+                    })
+                })
+                .unwrap_or(false);
+            if matches {
+                let _ = existing.update(cx, |_, window, _| {
+                    window.activate_window();
+                });
+                return Ok(existing);
+            }
+        }
+    }
+
     let archive = load_archive(&path).map_err(|e| e.to_string())?;
     let step_count = archive.board.steps.len();
     let session = DocumentSession::from_file(path.clone(), 0);
@@ -430,6 +450,17 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
 
     open_canvas_window(archive.board, archive.assets, session, cx)
         .ok_or_else(|| "无法打开画布窗口".to_string())
+}
+
+/// Close the Welcome window if it is currently open (e.g. after opening a file from Finder).
+pub fn close_welcome_window(cx: &mut App) {
+    for handle in cx.windows() {
+        if let Some(existing) = handle.downcast::<WelcomeView>() {
+            let _ = existing.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
 }
 
 /// Open (or focus existing) Welcome window (`880 × 560` per `docs/app-shell.md`).

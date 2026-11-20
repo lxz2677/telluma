@@ -17,8 +17,8 @@ pub mod thumbnail;
 pub mod welcome;
 
 pub use app_state::{
-    CloseActiveWindow, OpenSettings, OpenWelcome, QuitApp, current_ui_theme, global_ui_theme,
-    init_app_settings, init_ui_theme, open_canvas_from_path, open_canvas_window,
+    CloseActiveWindow, OpenSettings, OpenWelcome, QuitApp, close_welcome_window, current_ui_theme,
+    global_ui_theme, init_app_settings, init_ui_theme, open_canvas_from_path, open_canvas_window,
     open_new_empty_canvas, open_sample_canvas, open_settings_window, open_welcome_window,
     register_app_shell_keybindings, sync_app_menus,
 };

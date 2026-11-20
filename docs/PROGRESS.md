@@ -15,10 +15,11 @@
 | **Phase 4** | 无框实时 Markdown 编辑、可收起「播放顺序」面板、播放与编辑体验打磨 | ✅ 完成 | `cdd8e93` |
 | **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | `2d008f7` |
 | **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | `24ab482` |
-| **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | *(本提交)* |
+| **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | `3512962` |
+| **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | *(本提交)* |
 
-- **当前分支**：`main`（领先 `origin/main`；除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，61/61 单元测试全绿**。
+- **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，63/63 单元测试全绿**。
 
 ---
 
@@ -176,8 +177,19 @@ src/
    - [mac.rs](../src/platform/mac.rs) 新增 CoreGraphics 512×512 图标渲染与 `NSApplication::setApplicationIconImage` 注入，`cargo run` 启动时程序坞与 `⌘Tab` 立即显示 Telluma 图标而非 `EXEC`；
    - [storage.rs](../src/engine/storage.rs) 为 `.telluma` ZIP 新增 `manifest.json`（`format_version`、`board_version`、`app_version`），兼容读取无清单旧文件并在遇到更高 `format_version` 时给出友好升级提示。
 
-### 后续演进方向（v1 核心 6 阶段及首批打磨已全部完成）
-- macOS `.app` 打包（导出 `.icns`、`Info.plist` 声明 `.telluma` 文件类型关联双击打开）；
+### Phase 7：macOS `.app` + `.dmg` 正式打包、文件关联与聚焦留白优化（✅ 已完成）
+1. **一键 macOS `arm64` 打包流程**：
+   - 新增 [scripts/package-macos.sh](../scripts/package-macos.sh)、[packaging/macos/Info.plist.template](../packaging/macos/Info.plist.template) 与 [examples/export_icon.rs](../examples/export_icon.rs)；
+   - 从 `Cargo.toml` 自动读取版本号，编译 `lto = "thin"` + `strip = "symbols"` Release 二进制，导出 `1024×1024` 图标生成多分辨率 `AppIcon.icns`，组装 `dist/Telluma.app`（~17 MB）并打包为带 `Applications` 拖放快捷方式的 `dist/Telluma-<version>-arm64.dmg`（~6.3 MB）；默认采用免费本地 Ad-hoc 签名，并预留 `SIGN_IDENTITY` / `NOTARY_PROFILE` 环境变量以便未来升级为 Apple Developer ID 公证版。
+2. **`.telluma` 访达双击文件关联与原生生命周期**：
+   - `Info.plist` 声明 `com.telluma.board`（`UTExportedTypeDeclarations` + `CFBundleDocumentTypes`）；
+   - [storage.rs](../src/engine/storage.rs) 新增 `parse_open_url_to_path`（UTF-8 百分比解码），[main.rs](../src/main.rs) 接入 `on_open_urls`（访达双击 / 拖入程序坞图标 / 命令行传参）与 `on_reopen`（关闭全部窗口后点程序坞重开欢迎页），[app_state.rs](../src/ui/app_state.rs) 对已打开同路径文件直接聚焦防重复开窗。
+3. **播放聚焦附属框/标签与多卡纵向安全留白**：
+   - [player.rs](../src/engine/player.rs) 的 `target_camera` 自动纳入当前步骤的外层分组框（含顶部 `18px` 标题胶囊高度）、锁定成组的自由元素与紧贴卡片的文字标签；
+   - [camera.rs](../src/engine/camera.rs) 多卡步骤改为按 HUD 安全高度（`vh - 140`）的 `88%` 适配，确保高卡片组顶部标题不被裁切、底部不被播放控制条遮挡。
+
+### 后续演进方向
+- 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；
 - Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
 - 扩展画布模板、导出或更多创作者细节打磨。
 

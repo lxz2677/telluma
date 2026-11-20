@@ -430,6 +430,73 @@ pub fn display_name_from_path(path: &Path) -> String {
         .to_string()
 }
 
+/// Parse an OS open-URL string (e.g. macOS Finder `file:///Users/.../%E6%BC%94%E7%A4%BA.telluma`)
+/// or raw filesystem path into a `.telluma` [`PathBuf`].
+///
+/// Returns `None` for non-file URL schemes or files without a `.telluma` extension.
+pub fn parse_open_url_to_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let path_str = if let Some(rest) = trimmed.strip_prefix("file://") {
+        let raw_path = if let Some(after_host) = rest.strip_prefix("localhost/") {
+            format!("/{after_host}")
+        } else if rest.starts_with('/') {
+            rest.to_string()
+        } else {
+            return None;
+        };
+        let without_query = raw_path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(raw_path.as_str());
+        percent_decode_utf8(without_query)?
+    } else if trimmed.contains("://") {
+        return None;
+    } else {
+        trimmed.to_string()
+    };
+
+    let path = PathBuf::from(path_str);
+    let is_telluma = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
+    is_telluma.then_some(path)
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Atomically write a `.telluma` single-file ZIP archive to `path`.
 ///
 /// Only assets referenced by `board` are written (avoiding dead-asset bloat). Images and the
@@ -883,5 +950,33 @@ mod tests {
         assert_eq!(legacy.board.nodes.len(), board.nodes.len());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_file_urls_and_cli_paths_for_telluma_extension() {
+        assert_eq!(
+            parse_open_url_to_path("file:///Users/demo/My%20Board.telluma"),
+            Some(PathBuf::from("/Users/demo/My Board.telluma"))
+        );
+        assert_eq!(
+            parse_open_url_to_path(
+                "file:///Users/demo/%E6%88%91%E7%9A%84%E7%94%BB%E5%B8%83.TELLUMA"
+            ),
+            Some(PathBuf::from("/Users/demo/我的画布.TELLUMA"))
+        );
+        assert_eq!(
+            parse_open_url_to_path("file://localhost/tmp/deck.telluma"),
+            Some(PathBuf::from("/tmp/deck.telluma"))
+        );
+        assert_eq!(
+            parse_open_url_to_path("/tmp/direct/path.telluma"),
+            Some(PathBuf::from("/tmp/direct/path.telluma"))
+        );
+        assert_eq!(parse_open_url_to_path("file:///tmp/image.png"), None);
+        assert_eq!(
+            parse_open_url_to_path("https://example.com/a.telluma"),
+            None
+        );
+        assert_eq!(parse_open_url_to_path("file:///tmp/bad%2.telluma"), None);
     }
 }

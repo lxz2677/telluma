@@ -44,3 +44,7 @@ raw-window-handle = "0.6"
 # animations run smoothly while keeping incremental rebuilds of `telluma` fast.
 [profile.dev.package."*"]
 opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
