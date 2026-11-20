@@ -1,0 +1,1404 @@
+//! Pure-logic edit-mode state machine, hit-testing, alignment snapping, and default factories.
+//!
+//! Zero GPUI dependency — every interaction rule in `docs/edit-mode.md` is unit-tested directly.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::model::{
+    Board, CodeLang, EdgeId, FreeContent, FreeElement, FreeId, Node, NodeContent, NodeId,
+    ShapeKind, Side, StyleId, TextSize,
+};
+
+use super::camera::{Camera, Point2, Rect};
+use super::geometry::EdgeGeometry;
+
+/// Screen-pixel threshold for alignment snapping (`docs/edit-mode.md`).
+pub const SNAP_THRESHOLD_SCREEN_PX: f32 = 6.0;
+/// World-pixel extension added to each end of an alignment guide line.
+pub const SNAP_GUIDE_EXTEND_PX: f32 = 20.0;
+/// Screen-pixel outward offset placing a node's 4 floating connection ports cleanly outside its border.
+pub const PORT_OUTSET_SCREEN_PX: f32 = 18.0;
+/// Screen-pixel hit radius around each floating connection port (`12px` dot, zero overlap with border resize).
+pub const PORT_HIT_RADIUS_SCREEN_PX: f32 = 10.0;
+/// Screen-pixel hover bridge halo around a hovered card so crossing to a floating port never flickers.
+pub const PORT_HOVER_HALO_SCREEN_PX: f32 = 28.0;
+/// Screen-pixel hit distance from an edge curve.
+pub const EDGE_HIT_DISTANCE_SCREEN_PX: f32 = 9.0;
+/// Screen-pixel hit band around a `Frame` border so interior clicks pass through.
+pub const FRAME_BORDER_HIT_SCREEN_PX: f32 = 14.0;
+/// Screen-pixel drag threshold before a pointer drag counts as a move (and records undo).
+pub const DRAG_MOVE_THRESHOLD_SCREEN_PX: f32 = 2.0;
+/// Screen-pixel drag threshold before dragging from a connection port starts drawing a wire.
+pub const PORT_DRAG_THRESHOLD_SCREEN_PX: f32 = 6.0;
+/// Screen-pixel hit radius around each of the 4 visible corner resize handles.
+pub const RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX: f32 = 11.0;
+/// Screen-pixel hit band along all 4 borders of a single-selected resizable element.
+pub const RESIZE_EDGE_HIT_BAND_SCREEN_PX: f32 = 7.0;
+
+/// Unified 8-direction resize handle for any single-selected resizable element (`Node`, `Frame`, `Shape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeHandle {
+    NorthWest,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+}
+
+impl ResizeHandle {
+    /// The 4 visible corner handles (clockwise from top-left).
+    pub const CORNERS: [Self; 4] = [
+        Self::NorthWest,
+        Self::NorthEast,
+        Self::SouthEast,
+        Self::SouthWest,
+    ];
+
+    /// World-space position of this handle on an axis-aligned `rect`.
+    pub fn anchor_point(self, rect: Rect) -> Point2 {
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        match self {
+            Self::NorthWest => Point2::new(rect.x, rect.y),
+            Self::North => Point2::new(cx, rect.y),
+            Self::NorthEast => Point2::new(rect.right(), rect.y),
+            Self::East => Point2::new(rect.right(), cy),
+            Self::SouthEast => Point2::new(rect.right(), rect.bottom()),
+            Self::South => Point2::new(cx, rect.bottom()),
+            Self::SouthWest => Point2::new(rect.x, rect.bottom()),
+            Self::West => Point2::new(rect.x, cy),
+        }
+    }
+
+    pub const fn moves_left(self) -> bool {
+        matches!(self, Self::NorthWest | Self::West | Self::SouthWest)
+    }
+
+    pub const fn moves_right(self) -> bool {
+        matches!(self, Self::NorthEast | Self::East | Self::SouthEast)
+    }
+
+    pub const fn moves_top(self) -> bool {
+        matches!(self, Self::NorthWest | Self::North | Self::NorthEast)
+    }
+
+    pub const fn moves_bottom(self) -> bool {
+        matches!(self, Self::SouthWest | Self::South | Self::SouthEast)
+    }
+}
+
+/// Active tool in the edit-mode vertical toolbar (`docs/edit-mode.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditTool {
+    #[default]
+    Select,
+    Text,
+    Image,
+    Code,
+    Sticky,
+    Label,
+    Frame,
+    Shape,
+}
+
+impl EditTool {
+    /// Whether clicking the canvas with this tool places a new element.
+    pub const fn is_creation_tool(self) -> bool {
+        !matches!(self, Self::Select)
+    }
+}
+
+/// A selectable canvas entity participating in ordered multi-selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Selectable {
+    Node(NodeId),
+    Free(FreeId),
+}
+
+/// Result of hit-testing a screen-space pointer position in edit mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitTarget {
+    Port(NodeId, Side),
+    Resize(Selectable, ResizeHandle),
+    Node(NodeId),
+    Free(FreeId),
+    Edge(EdgeId),
+    Empty,
+}
+
+/// One alignment snap guide line (`#FF2D55`, 1 screen px) in world coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SnapGuide {
+    Vertical { x: f32, y1: f32, y2: f32 },
+    Horizontal { y: f32, x1: f32, x2: f32 },
+}
+
+/// Outcome of [`compute_snap`]: adjusted world delta and visible alignment guides.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SnapResult {
+    pub dx: f32,
+    pub dy: f32,
+    pub guides: Vec<SnapGuide>,
+}
+
+/// Pure edit-mode UI state (never persisted in undo snapshots per `docs/edit-mode.md`).
+#[derive(Debug, Clone, Default)]
+pub struct EditorState {
+    pub tool: EditTool,
+    /// Ordered multi-selection of nodes and free elements (click order drives `L` chain connect).
+    pub selected: Vec<Selectable>,
+    /// Single selected edge (mutually exclusive with `selected`).
+    pub selected_edge: Option<EdgeId>,
+    pub hovered_node: Option<NodeId>,
+    pub hovered_edge: Option<EdgeId>,
+    pub hovered_port: Option<(NodeId, Side)>,
+    pub hovered_resize: Option<(Selectable, ResizeHandle)>,
+}
+
+impl EditorState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_tool(&mut self, tool: EditTool) {
+        self.tool = tool;
+    }
+
+    pub fn is_node_selected(&self, id: NodeId) -> bool {
+        self.selected.contains(&Selectable::Node(id))
+    }
+
+    pub fn is_free_selected(&self, id: FreeId) -> bool {
+        self.selected.contains(&Selectable::Free(id))
+    }
+
+    pub fn is_edge_selected(&self, id: EdgeId) -> bool {
+        self.selected_edge == Some(id)
+    }
+
+    pub fn is_empty_selection(&self) -> bool {
+        self.selected.is_empty() && self.selected_edge.is_none()
+    }
+
+    /// Return all selected node IDs in exact selection order (used by `L` chain connect).
+    pub fn selected_nodes(&self) -> Vec<NodeId> {
+        self.selected
+            .iter()
+            .filter_map(|item| match item {
+                Selectable::Node(id) => Some(*id),
+                Selectable::Free(_) => None,
+            })
+            .collect()
+    }
+
+    /// Return all selected free-element IDs in exact selection order.
+    pub fn selected_frees(&self) -> Vec<FreeId> {
+        self.selected
+            .iter()
+            .filter_map(|item| match item {
+                Selectable::Free(id) => Some(*id),
+                Selectable::Node(_) => None,
+            })
+            .collect()
+    }
+
+    /// Return the node ID if and only if that single node is the entire selection.
+    pub fn single_selected_node(&self) -> Option<NodeId> {
+        if self.selected.len() == 1
+            && self.selected_edge.is_none()
+            && let Selectable::Node(id) = self.selected[0]
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Return the free-element ID if and only if that single free element is the entire selection.
+    pub fn single_selected_free(&self) -> Option<FreeId> {
+        if self.selected.len() == 1
+            && self.selected_edge.is_none()
+            && let Selectable::Free(id) = self.selected[0]
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the 4 side connection ports should be shown for `node_id` (`docs/edit-mode.md`).
+    pub fn ports_visible_for_node(&self, node_id: NodeId) -> bool {
+        self.hovered_node == Some(node_id) || self.single_selected_node() == Some(node_id)
+    }
+
+    /// Select exactly one canvas item (replacing any previous selection or edge selection).
+    pub fn select_only(&mut self, item: Selectable) {
+        self.selected.clear();
+        self.selected.push(item);
+        self.selected_edge = None;
+    }
+
+    /// Toggle `item` in multi-selection (`Shift+click`), preserving existing selection order.
+    pub fn toggle_select(&mut self, item: Selectable) {
+        self.selected_edge = None;
+        if let Some(pos) = self.selected.iter().position(|x| *x == item) {
+            self.selected.remove(pos);
+        } else {
+            self.selected.push(item);
+        }
+    }
+
+    /// Select a single edge (clears node/free selection).
+    pub fn select_edge(&mut self, id: EdgeId) {
+        self.selected.clear();
+        self.selected_edge = Some(id);
+    }
+
+    /// Clear all node, free-element, and edge selections.
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.selected_edge = None;
+    }
+
+    /// Handle `Esc` in edit mode: clear selection and return to [`EditTool::Select`].
+    /// Returns `true` if any state changed.
+    pub fn escape(&mut self) -> bool {
+        let changed = !self.is_empty_selection() || self.tool != EditTool::Select;
+        self.clear_selection();
+        self.tool = EditTool::Select;
+        changed
+    }
+
+    /// Drop any selected or hovered IDs that no longer exist in `board` (e.g. after delete/undo).
+    pub fn prune_missing(&mut self, board: &Board) {
+        self.selected.retain(|item| match item {
+            Selectable::Node(id) => board.node(*id).is_some(),
+            Selectable::Free(id) => board.free(*id).is_some(),
+        });
+        if let Some(eid) = self.selected_edge
+            && board.edge(eid).is_none()
+        {
+            self.selected_edge = None;
+        }
+        if let Some(nid) = self.hovered_node
+            && board.node(nid).is_none()
+        {
+            self.hovered_node = None;
+        }
+        if let Some(eid) = self.hovered_edge
+            && board.edge(eid).is_none()
+        {
+            self.hovered_edge = None;
+        }
+        if let Some((nid, _)) = self.hovered_port
+            && board.node(nid).is_none()
+        {
+            self.hovered_port = None;
+        }
+        if let Some((item, _)) = self.hovered_resize {
+            let exists = match item {
+                Selectable::Node(nid) => board.node(nid).is_some(),
+                Selectable::Free(fid) => board.free(fid).is_some(),
+            };
+            if !exists {
+                self.hovered_resize = None;
+            }
+        }
+    }
+
+    /// World-space union bounding rectangle of all selected nodes and free elements.
+    pub fn selection_bounds(
+        &self,
+        board: &Board,
+        node_rects: &HashMap<NodeId, Rect>,
+    ) -> Option<Rect> {
+        let iter = self.selected.iter().filter_map(|item| match item {
+            Selectable::Node(id) => node_rects.get(id).copied(),
+            Selectable::Free(id) => board
+                .free(*id)
+                .map(|f| Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0))),
+        });
+        Rect::union_all(iter)
+    }
+}
+
+// =============================================================================
+// Hit-testing & port geometry
+// =============================================================================
+
+/// Compute the world-space position of a node's floating connection port on `side`,
+/// placed `PORT_OUTSET_SCREEN_PX` outside the card border (physically separated from border resizing)
+/// and rotated cleanly around the card's center.
+pub fn node_port_world_pos(rect: Rect, rotation_deg: f32, side: Side, cam_s: f32) -> Point2 {
+    let center = rect.center();
+    let outset = PORT_OUTSET_SCREEN_PX / cam_s.max(0.05);
+    let local = match side {
+        Side::Top => Point2::new(0.0, -(rect.h * 0.5 + outset)),
+        Side::Right => Point2::new(rect.w * 0.5 + outset, 0.0),
+        Side::Bottom => Point2::new(0.0, rect.h * 0.5 + outset),
+        Side::Left => Point2::new(-(rect.w * 0.5 + outset), 0.0),
+        Side::Auto => Point2::new(0.0, 0.0),
+    };
+    if rotation_deg.abs() <= 0.01 {
+        return Point2::new(center.x + local.x, center.y + local.y);
+    }
+    let (sin_a, cos_a) = rotation_deg.to_radians().sin_cos();
+    Point2::new(
+        center.x + local.x * cos_a - local.y * sin_a,
+        center.y + local.x * sin_a + local.y * cos_a,
+    )
+}
+
+/// Transform `world_pt` into the unrotated local frame of `rect` rotated clockwise by `rotation_deg`.
+fn world_to_local_unrotated(world_pt: Point2, rect: Rect, rotation_deg: f32) -> Point2 {
+    if rotation_deg.abs() <= 0.01 {
+        return world_pt;
+    }
+    let center = rect.center();
+    let dx = world_pt.x - center.x;
+    let dy = world_pt.y - center.y;
+    let (sin_a, cos_a) = (-rotation_deg).to_radians().sin_cos();
+    Point2::new(
+        center.x + dx * cos_a - dy * sin_a,
+        center.y + dx * sin_a + dy * cos_a,
+    )
+}
+
+/// Test whether `world_pt` falls inside a rectangle rotated clockwise by `rotation_deg` around its center.
+pub fn point_in_rotated_rect(world_pt: Point2, rect: Rect, rotation_deg: f32) -> bool {
+    rect.contains(world_to_local_unrotated(world_pt, rect, rotation_deg))
+}
+
+/// Test whether `world_pt` stays within the hover bridge halo surrounding a card's floating ports,
+/// preventing ports from disappearing while moving the cursor across the 18px gap from the card border.
+pub fn point_in_node_port_halo(
+    world_pt: Point2,
+    rect: Rect,
+    rotation_deg: f32,
+    cam_s: f32,
+) -> bool {
+    let halo = PORT_HOVER_HALO_SCREEN_PX / cam_s.max(0.05);
+    let expanded = Rect::new(
+        rect.x - halo,
+        rect.y - halo,
+        rect.w + halo * 2.0,
+        rect.h + halo * 2.0,
+    );
+    expanded.contains(world_to_local_unrotated(world_pt, rect, rotation_deg))
+}
+
+/// Estimate the world-space rectangle of a `Frame`'s top-left title pill for hit-testing.
+pub fn frame_title_pill_rect(free: &FreeElement) -> Option<Rect> {
+    let FreeContent::Frame { title } = &free.content else {
+        return None;
+    };
+    if title.is_empty() {
+        return None;
+    }
+    // Approximate pill width cleanly from character classes (CJK ≈ 13pt, ASCII ≈ 7.5pt + 24pt pad).
+    let text_w: f32 = title
+        .chars()
+        .map(|ch| if ch.is_ascii() { 8.0 } else { 13.5 })
+        .sum();
+    let pill_w = (text_w + 26.0).max(48.0);
+    let pill_h = 28.0;
+    Some(Rect::new(
+        free.x + 24.0,
+        free.y - pill_h * 0.5,
+        pill_w,
+        pill_h,
+    ))
+}
+
+/// Hit-test a `Frame` element: hits ONLY within `FRAME_BORDER_HIT_SCREEN_PX` of its 4 borders
+/// or inside its title pill (clicking interior empty space passes through per `docs/edit-mode.md`).
+pub fn hit_test_frame(free: &FreeElement, world_pt: Point2, cam_s: f32) -> bool {
+    if !matches!(free.content, FreeContent::Frame { .. }) {
+        return false;
+    }
+    if let Some(pill) = frame_title_pill_rect(free)
+        && pill.contains(world_pt)
+    {
+        return true;
+    }
+
+    let tol = FRAME_BORDER_HIT_SCREEN_PX / cam_s.max(0.05);
+    let outer = Rect::new(
+        free.x - tol,
+        free.y - tol,
+        free.w + tol * 2.0,
+        free.h + tol * 2.0,
+    );
+    if !outer.contains(world_pt) {
+        return false;
+    }
+
+    let inner_w = free.w - tol * 2.0;
+    let inner_h = free.h - tol * 2.0;
+    if inner_w <= 0.0 || inner_h <= 0.0 {
+        return true;
+    }
+    let inner = Rect::new(free.x + tol, free.y + tol, inner_w, inner_h);
+    !inner.contains(world_pt)
+}
+
+/// Hit-test visible connection ports on hovered / single-selected nodes (`13` screen px radius).
+pub fn hit_test_port(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    editor: &EditorState,
+    world_pt: Point2,
+    cam_s: f32,
+) -> Option<(NodeId, Side)> {
+    let radius_sq = (PORT_HIT_RADIUS_SCREEN_PX / cam_s.max(0.05)).powi(2);
+    let mut best: Option<(f32, NodeId, Side)> = None;
+
+    for node in board.nodes.iter().rev() {
+        if !editor.ports_visible_for_node(node.id) {
+            continue;
+        }
+        let Some(&rect) = node_rects.get(&node.id) else {
+            continue;
+        };
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let p = node_port_world_pos(rect, node.rotation, side, cam_s);
+            let d2 = (world_pt.x - p.x).powi(2) + (world_pt.y - p.y).powi(2);
+            if d2 <= radius_sq && best.is_none_or(|(bd, _, _)| d2 < bd) {
+                best = Some((d2, node.id, side));
+            }
+        }
+    }
+
+    best.map(|(_, nid, side)| (nid, side))
+}
+
+/// Hit-test all edge curves (and their label pills) within `9` screen px (`docs/edit-mode.md`).
+pub fn hit_test_edge(
+    board: &Board,
+    edges: &[EdgeGeometry],
+    world_pt: Point2,
+    cam_s: f32,
+) -> Option<EdgeId> {
+    let tol = EDGE_HIT_DISTANCE_SCREEN_PX / cam_s.max(0.05);
+    let tol_sq = tol * tol;
+    let mut best: Option<(f32, EdgeId)> = None;
+
+    for geo in edges.iter().rev() {
+        // Check label pill first if the edge carries text.
+        if let Some(edge) = board.edge(geo.edge_id)
+            && !edge.label.is_empty()
+        {
+            let text_w: f32 = edge
+                .label
+                .chars()
+                .map(|ch| if ch.is_ascii() { 8.5 } else { 14.5 })
+                .sum();
+            let pill_w = (text_w + 26.0).max(44.0);
+            let pill_h = 30.0;
+            let pill_rect = Rect::new(
+                geo.label_center.x - pill_w * 0.5,
+                geo.label_center.y - pill_h * 0.5,
+                pill_w,
+                pill_h,
+            );
+            if pill_rect.contains(world_pt) {
+                return Some(geo.edge_id);
+            }
+        }
+
+        // Minimum squared distance across the 40 segments of the 41-point Bezier polyline.
+        let mut min_d2 = f32::INFINITY;
+        for seg in geo.samples.windows(2) {
+            let d2 = dist_sq_point_to_segment(world_pt, seg[0], seg[1]);
+            if d2 < min_d2 {
+                min_d2 = d2;
+            }
+        }
+        if min_d2 <= tol_sq && best.is_none_or(|(bd, _)| min_d2 < bd) {
+            best = Some((min_d2, geo.edge_id));
+        }
+    }
+
+    best.map(|(_, id)| id)
+}
+
+/// Unified 8-direction resize hit-test for any single-selected resizable element (`Node`, `Frame`,
+/// or `Shape`):
+/// - The 4 corner handles (`NW / NE / SE / SW`) are checked first (`11` screen px radius).
+/// - All 4 edges (`N / E / S / W`) are checked next (`7` screen px band along each border).
+/// - For `Frame`, its title pill is excluded so grabbing the title pill always moves the Frame.
+pub fn hit_test_resize(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    editor: &EditorState,
+    world_pt: Point2,
+    cam_s: f32,
+) -> Option<(Selectable, ResizeHandle)> {
+    if editor.tool != EditTool::Select || editor.selected.len() != 1 || editor.selected_edge.is_some()
+    {
+        return None;
+    }
+
+    let (item, rect, rotation) = match editor.selected[0] {
+        Selectable::Free(fid) => {
+            let free = board.free(fid)?;
+            if !matches!(
+                free.content,
+                FreeContent::Frame { .. } | FreeContent::Shape { .. }
+            ) {
+                return None;
+            }
+            if let Some(pill) = frame_title_pill_rect(free)
+                && pill.contains(world_pt)
+            {
+                return None;
+            }
+            (
+                Selectable::Free(fid),
+                Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0)),
+                0.0,
+            )
+        }
+        Selectable::Node(nid) => {
+            let node = board.node(nid)?;
+            let rect = *node_rects.get(&nid)?;
+            (Selectable::Node(nid), rect, node.rotation)
+        }
+    };
+
+    let local_pt = world_to_local_unrotated(world_pt, rect, rotation);
+    let scale = cam_s.max(0.05);
+
+    // 1. Check the 4 corners first (corners always take priority over straight edges).
+    let corner_r_sq = (RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX / scale).powi(2);
+    let mut best_corner: Option<(f32, ResizeHandle)> = None;
+    for handle in ResizeHandle::CORNERS {
+        let p = handle.anchor_point(rect);
+        let d2 = (local_pt.x - p.x).powi(2) + (local_pt.y - p.y).powi(2);
+        if d2 <= corner_r_sq && best_corner.is_none_or(|(bd, _)| d2 < bd) {
+            best_corner = Some((d2, handle));
+        }
+    }
+    if let Some((_, handle)) = best_corner {
+        return Some((item, handle));
+    }
+
+    // 2. Check all 4 border edges (N / E / S / W) within `RESIZE_EDGE_HIT_BAND_SCREEN_PX`.
+    let band = RESIZE_EDGE_HIT_BAND_SCREEN_PX / scale;
+    let in_x = local_pt.x >= rect.x - band && local_pt.x <= rect.right() + band;
+    let in_y = local_pt.y >= rect.y - band && local_pt.y <= rect.bottom() + band;
+    if !in_x || !in_y {
+        return None;
+    }
+
+    let edges = [
+        (ResizeHandle::North, (local_pt.y - rect.y).abs()),
+        (ResizeHandle::South, (local_pt.y - rect.bottom()).abs()),
+        (ResizeHandle::West, (local_pt.x - rect.x).abs()),
+        (ResizeHandle::East, (local_pt.x - rect.right()).abs()),
+    ];
+    let best_edge = edges
+        .into_iter()
+        .filter(|&(_, dist)| dist <= band)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+
+    best_edge.map(|(handle, _)| (item, handle))
+}
+
+/// Full edit-mode hit-test at screen coordinate `screen_pt`, ordered strictly front-to-back:
+/// `Port` → `Resize` → foreground `Free` (`Label`/`Shape`) → `Node` → `Edge` → background `Frame` → `Empty`.
+pub fn hit_test(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    edges: &[EdgeGeometry],
+    editor: &EditorState,
+    cam: Camera,
+    screen_pt: Point2,
+) -> HitTarget {
+    let world_pt = cam.screen_to_world(screen_pt);
+
+    // 1. Visible connection ports (only in Select tool).
+    if editor.tool == EditTool::Select
+        && let Some((nid, side)) = hit_test_port(board, node_rects, editor, world_pt, cam.s)
+    {
+        return HitTarget::Port(nid, side);
+    }
+
+    // 2. Resize handles on single-selected Frame / Shape / Card (after ports so ports always win).
+    if editor.tool == EditTool::Select
+        && let Some((item, handle)) = hit_test_resize(board, node_rects, editor, world_pt, cam.s)
+    {
+        return HitTarget::Resize(item, handle);
+    }
+
+    // 2. Foreground free elements (`Label` and `Shape` sit above nodes).
+    for free in board.frees.iter().rev() {
+        if matches!(free.content, FreeContent::Frame { .. }) {
+            continue;
+        }
+        let rect = Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0));
+        if rect.contains(world_pt) {
+            return HitTarget::Free(free.id);
+        }
+    }
+
+    // 3. Nodes (top-most first, respecting card rotation).
+    for node in board.nodes.iter().rev() {
+        if let Some(&rect) = node_rects.get(&node.id)
+            && point_in_rotated_rect(world_pt, rect, node.rotation)
+        {
+            return HitTarget::Node(node.id);
+        }
+    }
+
+    // 4. Edges (9 screen px around curve or inside label pill).
+    if let Some(eid) = hit_test_edge(board, edges, world_pt, cam.s) {
+        return HitTarget::Edge(eid);
+    }
+
+    // 5. Background grouping frames (border 14 screen px band or title pill only).
+    for free in board.frees.iter().rev() {
+        if hit_test_frame(free, world_pt, cam.s) {
+            return HitTarget::Free(free.id);
+        }
+    }
+
+    HitTarget::Empty
+}
+
+fn dist_sq_point_to_segment(p: Point2, a: Point2, b: Point2) -> f32 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    if len_sq <= 1e-6 {
+        return (p.x - a.x).powi(2) + (p.y - a.y).powi(2);
+    }
+    let t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a.x + abx * t;
+    let proj_y = a.y + aby * t;
+    (p.x - proj_x).powi(2) + (p.y - proj_y).powi(2)
+}
+
+// =============================================================================
+// Alignment snapping (`docs/edit-mode.md`)
+// =============================================================================
+
+/// Compute alignment snapping for a dragged selection rectangle proposed at `dragged_rect`.
+///
+/// Compares `dragged_rect`'s `(left, center_x, right)` and `(top, center_y, bottom)` against
+/// all unselected nodes, `Label`s, and `Frame`s (`Shape`s are excluded per spec).
+/// Returns world-space correction `(dx, dy)` and `#FF2D55` guide lines extending `20px` past both.
+pub fn compute_snap(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    dragged_items: &[Selectable],
+    dragged_rect: Rect,
+    cam_s: f32,
+    snap_disabled: bool,
+) -> SnapResult {
+    if snap_disabled {
+        return SnapResult::default();
+    }
+
+    let threshold = SNAP_THRESHOLD_SCREEN_PX / cam_s.max(0.05);
+    let dragged_set: HashSet<Selectable> = dragged_items.iter().copied().collect();
+
+    // Collect candidate snap target rectangles (exclude dragged items and Shape elements).
+    let mut targets: Vec<Rect> = Vec::with_capacity(board.nodes.len() + board.frees.len());
+    for node in &board.nodes {
+        if !dragged_set.contains(&Selectable::Node(node.id))
+            && let Some(&r) = node_rects.get(&node.id)
+        {
+            targets.push(r);
+        }
+    }
+    for free in &board.frees {
+        if !dragged_set.contains(&Selectable::Free(free.id))
+            && !matches!(free.content, FreeContent::Shape { .. })
+        {
+            targets.push(Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0)));
+        }
+    }
+
+    let drag_xs = [
+        dragged_rect.x,
+        dragged_rect.x + dragged_rect.w * 0.5,
+        dragged_rect.right(),
+    ];
+    let drag_ys = [
+        dragged_rect.y,
+        dragged_rect.y + dragged_rect.h * 0.5,
+        dragged_rect.bottom(),
+    ];
+
+    let mut best_x: Option<(f32, f32, f32, Rect)> = None; // (abs_err, dx, snap_x, target_rect)
+    let mut best_y: Option<(f32, f32, f32, Rect)> = None; // (abs_err, dy, snap_y, target_rect)
+
+    for target in targets {
+        let target_xs = [target.x, target.x + target.w * 0.5, target.right()];
+        for &dx_anchor in &drag_xs {
+            for &tx in &target_xs {
+                let delta = tx - dx_anchor;
+                let err = delta.abs();
+                if err <= threshold && best_x.is_none_or(|(be, _, _, _)| err < be) {
+                    best_x = Some((err, delta, tx, target));
+                }
+            }
+        }
+
+        let target_ys = [target.y, target.y + target.h * 0.5, target.bottom()];
+        for &dy_anchor in &drag_ys {
+            for &ty in &target_ys {
+                let delta = ty - dy_anchor;
+                let err = delta.abs();
+                if err <= threshold && best_y.is_none_or(|(be, _, _, _)| err < be) {
+                    best_y = Some((err, delta, ty, target));
+                }
+            }
+        }
+    }
+
+    let dx = best_x.map_or(0.0, |(_, d, _, _)| d);
+    let dy = best_y.map_or(0.0, |(_, d, _, _)| d);
+    let snapped_rect = Rect::new(
+        dragged_rect.x + dx,
+        dragged_rect.y + dy,
+        dragged_rect.w,
+        dragged_rect.h,
+    );
+
+    let mut guides = Vec::with_capacity(2);
+    if let Some((_, _, snap_x, target)) = best_x {
+        let y1 = snapped_rect.y.min(target.y) - SNAP_GUIDE_EXTEND_PX;
+        let y2 = snapped_rect.bottom().max(target.bottom()) + SNAP_GUIDE_EXTEND_PX;
+        guides.push(SnapGuide::Vertical { x: snap_x, y1, y2 });
+    }
+    if let Some((_, _, snap_y, target)) = best_y {
+        let x1 = snapped_rect.x.min(target.x) - SNAP_GUIDE_EXTEND_PX;
+        let x2 = snapped_rect.right().max(target.right()) + SNAP_GUIDE_EXTEND_PX;
+        guides.push(SnapGuide::Horizontal { y: snap_y, x1, x2 });
+    }
+
+    SnapResult { dx, dy, guides }
+}
+
+/// Compute a resized rectangle from `initial` given pointer delta `(dx, dy)` on `handle`.
+pub fn compute_resized_rect(
+    initial: Rect,
+    handle: ResizeHandle,
+    dx: f32,
+    dy: f32,
+    min_w: f32,
+    min_h: f32,
+    max_w: Option<f32>,
+) -> Rect {
+    let max_w = max_w.unwrap_or(f32::INFINITY).max(min_w);
+
+    let (x, w) = if handle.moves_left() {
+        let new_w = (initial.w - dx).clamp(min_w, max_w);
+        (initial.right() - new_w, new_w)
+    } else if handle.moves_right() {
+        let new_w = (initial.w + dx).clamp(min_w, max_w);
+        (initial.x, new_w)
+    } else {
+        (initial.x, initial.w)
+    };
+
+    let (y, h) = if handle.moves_top() {
+        let new_h = (initial.h - dy).max(min_h);
+        (initial.bottom() - new_h, new_h)
+    } else if handle.moves_bottom() {
+        let new_h = (initial.h + dy).max(min_h);
+        (initial.y, new_h)
+    } else {
+        (initial.y, initial.h)
+    };
+
+    Rect::new(x, y, w, h)
+}
+
+/// Apply alignment snapping to the active edge(s) being dragged during a resize gesture.
+///
+/// Only snaps the edge(s) controlled by `handle`, keeping the opposite anchor edge fixed.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_resize_snap(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    target_item: Selectable,
+    handle: ResizeHandle,
+    proposed: Rect,
+    min_w: f32,
+    min_h: f32,
+    max_w: Option<f32>,
+    cam_s: f32,
+    snap_disabled: bool,
+) -> (Rect, Vec<SnapGuide>) {
+    if snap_disabled {
+        return (proposed, Vec::new());
+    }
+
+    let threshold = SNAP_THRESHOLD_SCREEN_PX / cam_s.max(0.05);
+    let max_w = max_w.unwrap_or(f32::INFINITY).max(min_w);
+
+    let mut targets: Vec<Rect> = Vec::with_capacity(board.nodes.len() + board.frees.len());
+    for node in &board.nodes {
+        if target_item != Selectable::Node(node.id)
+            && let Some(&r) = node_rects.get(&node.id)
+        {
+            targets.push(r);
+        }
+    }
+    for free in &board.frees {
+        if target_item != Selectable::Free(free.id)
+            && !matches!(free.content, FreeContent::Shape { .. })
+        {
+            targets.push(Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0)));
+        }
+    }
+
+    let mut best_x: Option<(f32, f32, Rect)> = None; // (abs_err, snap_x, target_rect)
+    if handle.moves_left() || handle.moves_right() {
+        let moving_x = if handle.moves_left() {
+            proposed.x
+        } else {
+            proposed.right()
+        };
+        for &target in &targets {
+            for tx in [target.x, target.x + target.w * 0.5, target.right()] {
+                let err = (tx - moving_x).abs();
+                if err <= threshold && best_x.is_none_or(|(be, _, _)| err < be) {
+                    best_x = Some((err, tx, target));
+                }
+            }
+        }
+    }
+
+    let mut best_y: Option<(f32, f32, Rect)> = None; // (abs_err, snap_y, target_rect)
+    if handle.moves_top() || handle.moves_bottom() {
+        let moving_y = if handle.moves_top() {
+            proposed.y
+        } else {
+            proposed.bottom()
+        };
+        for &target in &targets {
+            for ty in [target.y, target.y + target.h * 0.5, target.bottom()] {
+                let err = (ty - moving_y).abs();
+                if err <= threshold && best_y.is_none_or(|(be, _, _)| err < be) {
+                    best_y = Some((err, ty, target));
+                }
+            }
+        }
+    }
+
+    let mut snapped = proposed;
+    let mut snapped_x_guide = None;
+    if let Some((_, snap_x, target)) = best_x {
+        if handle.moves_left() {
+            let new_w = (proposed.right() - snap_x).clamp(min_w, max_w);
+            let actual_x = proposed.right() - new_w;
+            if (actual_x - snap_x).abs() < 0.5 {
+                snapped.x = actual_x;
+                snapped.w = new_w;
+                snapped_x_guide = Some((snap_x, target));
+            }
+        } else if handle.moves_right() {
+            let new_w = (snap_x - proposed.x).clamp(min_w, max_w);
+            if ((proposed.x + new_w) - snap_x).abs() < 0.5 {
+                snapped.w = new_w;
+                snapped_x_guide = Some((snap_x, target));
+            }
+        }
+    }
+
+    let mut snapped_y_guide = None;
+    if let Some((_, snap_y, target)) = best_y {
+        if handle.moves_top() {
+            let new_h = (proposed.bottom() - snap_y).max(min_h);
+            let actual_y = proposed.bottom() - new_h;
+            if (actual_y - snap_y).abs() < 0.5 {
+                snapped.y = actual_y;
+                snapped.h = new_h;
+                snapped_y_guide = Some((snap_y, target));
+            }
+        } else if handle.moves_bottom() {
+            let new_h = (snap_y - proposed.y).max(min_h);
+            if ((proposed.y + new_h) - snap_y).abs() < 0.5 {
+                snapped.h = new_h;
+                snapped_y_guide = Some((snap_y, target));
+            }
+        }
+    }
+
+    let mut guides = Vec::with_capacity(2);
+    if let Some((snap_x, target)) = snapped_x_guide {
+        guides.push(SnapGuide::Vertical {
+            x: snap_x,
+            y1: snapped.y.min(target.y) - SNAP_GUIDE_EXTEND_PX,
+            y2: snapped.bottom().max(target.bottom()) + SNAP_GUIDE_EXTEND_PX,
+        });
+    }
+    if let Some((snap_y, target)) = snapped_y_guide {
+        guides.push(SnapGuide::Horizontal {
+            y: snap_y,
+            x1: snapped.x.min(target.x) - SNAP_GUIDE_EXTEND_PX,
+            x2: snapped.right().max(target.right()) + SNAP_GUIDE_EXTEND_PX,
+        });
+    }
+
+    (snapped, guides)
+}
+
+// =============================================================================
+// Spec-compliant default element factories (`docs/edit-mode.md:52-62`)
+// =============================================================================
+
+/// Create a new [`Node`] with spec defaults for a node creation [`EditTool`].
+///
+/// When `center_on_anchor` is `true`, centers the card on `anchor_world`; when `false`
+/// (drag-from-port "New & Connect"), places the card's top edge `30px` above `anchor_world`.
+pub fn default_node_for_tool(
+    tool: EditTool,
+    anchor_world: Point2,
+    center_on_anchor: bool,
+) -> Option<Node> {
+    let (w, min_h, rotation, style, content) = match tool {
+        EditTool::Text => (
+            400.0,
+            160.0,
+            0.0,
+            StyleId::default_slot(),
+            NodeContent::Text {
+                size: TextSize::M,
+                tag: String::new(),
+                title: "新的要点".into(),
+                body: String::new(),
+                items: Vec::new(),
+                breaks: Vec::new(),
+            },
+        ),
+        EditTool::Image => (
+            420.0,
+            260.0,
+            0.0,
+            StyleId::default_slot(),
+            NodeContent::Image {
+                asset: None,
+                caption: "图片说明".into(),
+                sub: String::new(),
+                crop: None,
+            },
+        ),
+        EditTool::Code => (
+            460.0,
+            160.0,
+            0.0,
+            StyleId::dark(),
+            NodeContent::Code {
+                lang: CodeLang::Python,
+                code: "print(\"hello\")".into(),
+                title: "代码".into(),
+                file: "main.py".into(),
+                line_numbers: true,
+                breaks: Vec::new(),
+            },
+        ),
+        EditTool::Sticky => (
+            300.0,
+            180.0,
+            -2.0,
+            StyleId::sticky(),
+            NodeContent::Sticky {
+                tag: String::new(),
+                title: "写点什么…".into(),
+            },
+        ),
+        _ => return None,
+    };
+
+    let x = anchor_world.x - w * 0.5;
+    let y = if center_on_anchor {
+        anchor_world.y - min_h * 0.5
+    } else {
+        anchor_world.y - 30.0
+    };
+
+    Some(Node {
+        id: NodeId::new(),
+        x,
+        y,
+        w,
+        min_h,
+        rotation,
+        style,
+        content,
+    })
+}
+
+/// Create a new [`FreeElement`] with spec defaults for `Label`, `Frame`, or `Shape` tools.
+pub fn default_free_for_tool(tool: EditTool, anchor_world: Point2) -> Option<FreeElement> {
+    let (w, h, content) = match tool {
+        EditTool::Label => (
+            140.0,
+            44.0,
+            FreeContent::Label {
+                text: "纯文字".into(),
+            },
+        ),
+        EditTool::Frame => (
+            520.0,
+            360.0,
+            FreeContent::Frame {
+                title: "分组".into(),
+            },
+        ),
+        EditTool::Shape => (
+            200.0,
+            120.0,
+            FreeContent::Shape {
+                shape: ShapeKind::Ellipse,
+            },
+        ),
+        _ => return None,
+    };
+
+    Some(FreeElement {
+        id: FreeId::new(),
+        x: anchor_world.x - w * 0.5,
+        y: anchor_world.y - h * 0.5,
+        w,
+        h,
+        content,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::compute_edges;
+    use crate::model::sample::{sample_board, sample_edge_id, sample_free_id, sample_node_id};
+
+    fn sample_rects(board: &Board) -> HashMap<NodeId, Rect> {
+        board
+            .nodes
+            .iter()
+            .map(|n| (n.id, Rect::new(n.x, n.y, n.w, n.min_h)))
+            .collect()
+    }
+
+    #[test]
+    fn ordered_selection_toggle_edge_exclusivity_and_prune() {
+        let board = sample_board();
+        let n0 = sample_node_id(0);
+        let n1 = sample_node_id(1);
+        let n2 = sample_node_id(2);
+        let f0 = sample_free_id(100);
+        let e0 = sample_edge_id(0);
+
+        let mut ed = EditorState::new();
+        assert!(ed.is_empty_selection());
+
+        // Shift-click preserves exact click order (n2 -> n0 -> n1).
+        ed.select_only(Selectable::Node(n2));
+        assert_eq!(ed.single_selected_node(), Some(n2));
+        assert!(ed.ports_visible_for_node(n2));
+
+        ed.toggle_select(Selectable::Node(n0));
+        ed.toggle_select(Selectable::Free(f0));
+        ed.toggle_select(Selectable::Node(n1));
+        assert_eq!(ed.selected_nodes(), vec![n2, n0, n1]);
+        assert_eq!(ed.selected_frees(), vec![f0]);
+        assert_eq!(ed.single_selected_node(), None);
+
+        // Removing middle item keeps order of remaining items.
+        ed.toggle_select(Selectable::Node(n0));
+        assert_eq!(ed.selected_nodes(), vec![n2, n1]);
+
+        // Selecting an edge clears node/free selection; selecting a node clears edge.
+        ed.select_edge(e0);
+        assert!(ed.is_edge_selected(e0));
+        assert!(ed.selected.is_empty());
+        ed.select_only(Selectable::Node(n0));
+        assert_eq!(ed.selected_edge, None);
+
+        // Esc clears selection and resets creation tool to Select.
+        ed.set_tool(EditTool::Code);
+        assert!(ed.escape());
+        assert!(ed.is_empty_selection());
+        assert_eq!(ed.tool, EditTool::Select);
+        assert!(!ed.escape());
+
+        // Prune drops missing IDs safely.
+        let ghost = NodeId::new();
+        ed.select_only(Selectable::Node(ghost));
+        ed.prune_missing(&board);
+        assert!(ed.is_empty_selection());
+    }
+
+    #[test]
+    fn frame_hit_test_hits_border_and_title_pill_but_passes_through_interior() {
+        let board = sample_board();
+        let frame = board.free(sample_free_id(100)).unwrap();
+
+        // Interior empty point well away from borders must NOT hit the frame.
+        assert!(!hit_test_frame(
+            frame,
+            Point2::new(frame.x + frame.w * 0.5, frame.y + frame.h * 0.5),
+            1.0
+        ));
+        // Point within 14px of left border hits.
+        assert!(hit_test_frame(
+            frame,
+            Point2::new(frame.x + 8.0, frame.y + 300.0),
+            1.0
+        ));
+        // Point on the top-left title pill hits.
+        assert!(hit_test_frame(
+            frame,
+            Point2::new(frame.x + 40.0, frame.y),
+            1.0
+        ));
+        // At 0.5x zoom, 14 screen px = 28 world px, so 22 world px from border hits at 0.5x but not 1.0x.
+        assert!(hit_test_frame(
+            frame,
+            Point2::new(frame.x + 22.0, frame.y + 300.0),
+            0.5
+        ));
+        assert!(!hit_test_frame(
+            frame,
+            Point2::new(frame.x + 22.0, frame.y + 300.0),
+            1.0
+        ));
+    }
+
+    #[test]
+    fn hit_test_respects_ports_rotated_sticky_edges_and_layer_priority() {
+        let board = sample_board();
+        let rects = sample_rects(&board);
+        let edges = compute_edges(&board, &rects);
+        let cam = Camera::new(1.0, 0.0, 0.0);
+
+        let mut ed = EditorState::new();
+        let n0 = sample_node_id(0);
+        let n1 = sample_node_id(1); // Sticky rotated -2.5 deg at (-140, 400, 340x210)
+
+        // Clicking inside title card hits node 0.
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, Point2::new(50.0, 0.0)),
+            HitTarget::Node(n0)
+        );
+
+        // Selecting node 0 exposes its 4 outer floating ports; clicking right floating port hits Right port.
+        ed.select_only(Selectable::Node(n0));
+        let right_port = node_port_world_pos(rects[&n0], 0.0, Side::Right, cam.s);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, right_port),
+            HitTarget::Port(n0, Side::Right)
+        );
+
+        // Clicking center of rotated sticky note hits n1.
+        let sticky_center = rects[&n1].center();
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, sticky_center),
+            HitTarget::Node(n1)
+        );
+
+        // Clicking an edge midpoint hits that edge.
+        let first_edge = &edges[0];
+        let mid_pt = first_edge.samples[first_edge.samples.len() / 2];
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, mid_pt),
+            HitTarget::Edge(first_edge.edge_id)
+        );
+
+        // Clicking empty far canvas returns Empty.
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, Point2::new(-999.0, -999.0)),
+            HitTarget::Empty
+        );
+    }
+
+    #[test]
+    fn alignment_snapping_snaps_within_6px_excludes_shapes_and_respects_cmd_disable() {
+        let mut board = Board::empty(crate::model::TemplateId::Beige);
+        let a = Node {
+            id: sample_node_id(0),
+            x: 100.0,
+            y: 100.0,
+            w: 200.0,
+            min_h: 120.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            content: NodeContent::Sticky {
+                tag: String::new(),
+                title: "A".into(),
+            },
+        };
+        let b = Node {
+            id: sample_node_id(1),
+            x: 400.0,
+            y: 300.0,
+            w: 200.0,
+            min_h: 120.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            content: NodeContent::Sticky {
+                tag: String::new(),
+                title: "B".into(),
+            },
+        };
+        let shape = FreeElement {
+            id: sample_free_id(1),
+            x: 103.0,
+            y: 500.0,
+            w: 200.0,
+            h: 100.0,
+            content: FreeContent::Shape {
+                shape: ShapeKind::Ellipse,
+            },
+        };
+        board.nodes = vec![a.clone(), b.clone()];
+        board.frees = vec![shape];
+        let rects = sample_rects(&board);
+
+        // Dragging B to x = 104 (4px from A's left edge x=100) snaps dx = -4 and emits a vertical guide.
+        let proposed = Rect::new(104.0, 290.0, 200.0, 120.0);
+        let res = compute_snap(
+            &board,
+            &rects,
+            &[Selectable::Node(b.id)],
+            proposed,
+            1.0,
+            false,
+        );
+        assert!((res.dx - (-4.0)).abs() < 1e-4);
+        assert_eq!(res.dy, 0.0);
+        assert_eq!(res.guides.len(), 1);
+        assert_eq!(
+            res.guides[0],
+            SnapGuide::Vertical {
+                x: 100.0,
+                y1: 100.0 - SNAP_GUIDE_EXTEND_PX,
+                y2: 410.0 + SNAP_GUIDE_EXTEND_PX,
+            }
+        );
+
+        // Holding Cmd disables snapping completely.
+        let disabled = compute_snap(
+            &board,
+            &rects,
+            &[Selectable::Node(b.id)],
+            proposed,
+            1.0,
+            true,
+        );
+        assert_eq!(disabled, SnapResult::default());
+
+        // Shapes must NOT act as snap targets (test near shape x=103 after removing A).
+        board.nodes.retain(|n| n.id == b.id);
+        let rects_no_a = sample_rects(&board);
+        let near_shape = compute_snap(
+            &board,
+            &rects_no_a,
+            &[Selectable::Node(b.id)],
+            Rect::new(104.0, 290.0, 200.0, 120.0),
+            1.0,
+            false,
+        );
+        assert_eq!(near_shape, SnapResult::default());
+    }
+
+    #[test]
+    fn default_factories_match_edit_mode_spec() {
+        let p = Point2::new(500.0, 400.0);
+        let text = default_node_for_tool(EditTool::Text, p, true).unwrap();
+        assert_eq!(text.w, 400.0);
+        assert_eq!(text.display_name(), "新的要点");
+
+        // Drag-to-empty places top edge 30px above drop point.
+        let code = default_node_for_tool(EditTool::Code, p, false).unwrap();
+        assert_eq!(code.w, 460.0);
+        assert_eq!(code.y, 370.0);
+        assert_eq!(code.style, StyleId::dark());
+
+        let sticky = default_node_for_tool(EditTool::Sticky, p, true).unwrap();
+        assert_eq!(sticky.w, 300.0);
+        assert_eq!(sticky.rotation, -2.0);
+
+        let frame = default_free_for_tool(EditTool::Frame, p).unwrap();
+        assert_eq!((frame.w, frame.h), (520.0, 360.0));
+        assert!(default_node_for_tool(EditTool::Select, p, true).is_none());
+    }
+
+    #[test]
+    fn resize_hit_test_and_geometry_respect_ports_frames_and_clamping() {
+        let board = sample_board();
+        let rects = sample_rects(&board);
+        let edges = compute_edges(&board, &rects);
+        let cam = Camera::new(1.0, 0.0, 0.0);
+
+        // 1. Selected Frame exposes 8 corner + edge-midpoint handles; title pill still drags/moves.
+        let mut ed = EditorState::new();
+        let fid = sample_free_id(100);
+        let frame = board.free(fid).unwrap();
+        ed.select_only(Selectable::Free(fid));
+
+        let south_pt = Point2::new(frame.x + frame.w * 0.5, frame.y + frame.h);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, south_pt),
+            HitTarget::Resize(Selectable::Free(fid), ResizeHandle::South)
+        );
+        let se_pt = Point2::new(frame.x + frame.w, frame.y + frame.h);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, se_pt),
+            HitTarget::Resize(Selectable::Free(fid), ResizeHandle::SouthEast)
+        );
+        // Clicking the title pill still hits the Frame itself (for moving), not a resize handle.
+        let pill_pt = Point2::new(frame.x + 40.0, frame.y);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, pill_pt),
+            HitTarget::Free(fid)
+        );
+
+        // 2. Selected Card uses the exact same 4-corner + 4-edge resize model, with zero conflict
+        //    against the outer floating connection ports (18px outside border).
+        let n0 = sample_node_id(0);
+        let r0 = rects[&n0];
+        ed.select_only(Selectable::Node(n0));
+        let port_right = node_port_world_pos(r0, 0.0, Side::Right, cam.s);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, port_right),
+            HitTarget::Port(n0, Side::Right)
+        );
+        // Right edge midpoint on the card border itself is clean East resize (not blocked by port!).
+        let right_border_mid = Point2::new(r0.right(), r0.y + r0.h * 0.5);
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, right_border_mid),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::East)
+        );
+        // Bottom-right corner of card hits SouthEast diagonal resize!
+        let card_se = Point2::new(r0.right(), r0.bottom());
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, card_se),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::SouthEast)
+        );
+        // Bottom edge of card hits South vertical resize!
+        let card_south = Point2::new(r0.x + r0.w * 0.5, r0.bottom());
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, card_south),
+            HitTarget::Resize(Selectable::Node(n0), ResizeHandle::South)
+        );
+
+        // 3. compute_resized_rect anchors opposite edges and clamps cleanly.
+        let base = Rect::new(100.0, 200.0, 300.0, 200.0);
+        let stretched_south =
+            compute_resized_rect(base, ResizeHandle::South, 50.0, 120.0, 160.0, 100.0, None);
+        assert_eq!(stretched_south, Rect::new(100.0, 200.0, 300.0, 320.0));
+
+        let shrunk_west =
+            compute_resized_rect(base, ResizeHandle::West, 250.0, 0.0, 200.0, 100.0, Some(900.0));
+        assert_eq!(shrunk_west, Rect::new(200.0, 200.0, 200.0, 200.0));
+    }
+}

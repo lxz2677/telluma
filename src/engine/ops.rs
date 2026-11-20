@@ -212,6 +212,20 @@ impl BoardStore {
         });
     }
 
+    /// Update a node's position, width, and minimum height in world coordinates.
+    pub fn set_node_geometry(&mut self, id: NodeId, x: f32, y: f32, w: f32, min_h: f32) {
+        let clamped_w = w.max(180.0);
+        let clamped_min_h = min_h.max(0.0);
+        self.mutate(|board| {
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
+                node.x = x;
+                node.y = y;
+                node.w = clamped_w;
+                node.min_h = clamped_min_h;
+            }
+        });
+    }
+
     /// Change a node's style ID (ignored for code blocks, which always use `"dark"`).
     pub fn set_node_style(&mut self, id: NodeId, style: StyleId) {
         self.mutate(|board| {
@@ -647,6 +661,20 @@ impl BoardStore {
                     }
                     FreeContent::Shape { .. } => {}
                 }
+            }
+        });
+    }
+
+    /// Update a free element's position and size in world coordinates.
+    pub fn set_free_geometry(&mut self, id: FreeId, x: f32, y: f32, w: f32, h: f32) {
+        let clamped_w = w.max(40.0);
+        let clamped_h = h.max(40.0);
+        self.mutate(|board| {
+            if let Some(free) = board.frees.iter_mut().find(|f| f.id == id) {
+                free.x = x;
+                free.y = y;
+                free.w = clamped_w;
+                free.h = clamped_h;
             }
         });
     }

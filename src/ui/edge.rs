@@ -24,6 +24,8 @@ pub struct EdgeRenderSpec<'a> {
     pub label: &'a str,
     pub color: Hsla,
     pub stroke_width: f32,
+    /// Optional translucent halo drawn behind the curve when selected in edit mode.
+    pub selected_glow: Option<Hsla>,
     /// Curve draw-in progress in `0.0..=1.0`.
     pub draw_progress: f32,
     /// Arrowhead opacity in `0.0..=1.0`.
@@ -37,6 +39,7 @@ struct PaintableEdgeStroke {
     geometry: EdgeGeometry,
     color: Hsla,
     stroke_width: f32,
+    selected_glow: Option<Hsla>,
     draw_progress: f32,
     arrow_opacity: f32,
 }
@@ -66,6 +69,7 @@ pub fn render_edges_layer(
                 geometry: spec.geometry.clone(),
                 color: spec.color,
                 stroke_width: spec.stroke_width,
+                selected_glow: spec.selected_glow,
                 draw_progress: spec.draw_progress.clamp(0.0, 1.0),
                 arrow_opacity: spec.arrow_opacity.clamp(0.0, 1.0),
             });
@@ -177,30 +181,38 @@ fn paint_edge_stroke_and_arrow(
 
     // 1. Curve stroke (full cubic Bezier when complete, arc-length-trimmed polyline during draw-in).
     if edge.draw_progress > 0.0 {
-        let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-            line_width: stroke_px,
-            line_cap: LineCap::Round,
-            ..Default::default()
-        }));
-
-        if edge.draw_progress >= 1.0 {
-            let s = to_screen(bounds, cam, edge.geometry.start);
-            let c1 = to_screen(bounds, cam, edge.geometry.ctrl1);
-            let c2 = to_screen(bounds, cam, edge.geometry.ctrl2);
-            let e = to_screen(bounds, cam, edge.geometry.end);
-            builder.move_to(s);
-            builder.cubic_bezier_to(e, c1, c2);
-        } else {
-            let pts = edge.geometry.trimmed_polyline(edge.draw_progress);
-            if pts.len() >= 2 {
-                builder.move_to(to_screen(bounds, cam, pts[0]));
-                for &pt in &pts[1..] {
-                    builder.line_to(to_screen(bounds, cam, pt));
+        let build_curve = |line_width: f32| {
+            let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width,
+                line_cap: LineCap::Round,
+                ..Default::default()
+            }));
+            if edge.draw_progress >= 1.0 {
+                let s = to_screen(bounds, cam, edge.geometry.start);
+                let c1 = to_screen(bounds, cam, edge.geometry.ctrl1);
+                let c2 = to_screen(bounds, cam, edge.geometry.ctrl2);
+                let e = to_screen(bounds, cam, edge.geometry.end);
+                builder.move_to(s);
+                builder.cubic_bezier_to(e, c1, c2);
+            } else {
+                let pts = edge.geometry.trimmed_polyline(edge.draw_progress);
+                if pts.len() >= 2 {
+                    builder.move_to(to_screen(bounds, cam, pts[0]));
+                    for &pt in &pts[1..] {
+                        builder.line_to(to_screen(bounds, cam, pt));
+                    }
                 }
             }
-        }
+            builder.build().ok()
+        };
 
-        if let Ok(path) = builder.build() {
+        // Optional translucent selection halo behind the main curve.
+        if let Some(glow) = edge.selected_glow
+            && let Some(path) = build_curve(stroke_px + 8.0)
+        {
+            window.paint_path(path, glow);
+        }
+        if let Some(path) = build_curve(stroke_px) {
             window.paint_path(path, edge.color);
         }
     }

@@ -47,7 +47,7 @@ pub struct UiTheme {
     pub toolbar_text_2: Hsla,
     /// Unselected step-order badge fill (`#48484a`).
     pub badge: Hsla,
-    /// Alignment snap guide color (`#FF2D55`).
+    /// Alignment snap guide color (translucent OS accent, template-independent).
     pub guide: Hsla,
     /// Enabled switch tint (`#34C759`).
     pub switch_on: Hsla,
@@ -90,7 +90,7 @@ impl UiTheme {
             toolbar_field: hex(0x2c2c2e),
             toolbar_text_2: hex(0x98989d),
             badge: hex(0x48484a),
-            guide: hex(0xff2d55),
+            guide: accent.opacity(0.55),
             switch_on: hex(0x34c759),
             progress_done: hex(0x8e8e93),
             progress_todo: hex(0xd1d1d6),

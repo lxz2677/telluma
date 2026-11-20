@@ -3,6 +3,7 @@
 pub mod canvas;
 pub mod card_cache;
 pub mod edge;
+pub mod edit_chrome;
 pub mod icons;
 pub mod node;
 pub mod play_anim;

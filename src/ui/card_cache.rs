@@ -88,6 +88,8 @@ struct ItemPlan {
 struct CardPlan {
     world_w: f32,
     world_h: f32,
+    /// Natural height required by the card's content before applying `node.min_h`.
+    content_h: f32,
     rotation: f32,
     corner_radius: f32,
     base_ops: Vec<DrawOp>,
@@ -98,6 +100,7 @@ struct CardPlan {
 /// Session-wide cache of unified card plans, GPU card surfaces, and standalone label textures.
 #[derive(Default)]
 pub struct CardTextureCache {
+    plan_hashes: HashMap<NodeId, u64>,
     plans: HashMap<NodeId, CardPlan>,
     cards: HashMap<(NodeId, RasterTier), BakedCard>,
     labels: HashMap<u64, RasterizedText>,
@@ -108,25 +111,72 @@ impl CardTextureCache {
         Self::default()
     }
 
-    /// Release all cached GPU textures from GPUI's `MetalAtlas` (call when board or template changes).
+    /// Natural minimum height required by `id`'s content (ignoring `node.min_h`).
+    pub fn node_content_height(&self, id: NodeId) -> Option<f32> {
+        self.plans.get(&id).map(|plan| plan.content_h)
+    }
+
+    /// Release all cached GPU textures from GPUI's `MetalAtlas`.
     pub fn clear(&mut self, window: &mut Window) {
+        self.plan_hashes.clear();
         self.plans.clear();
         for (_, card) in self.cards.drain() {
-            let _ = window.drop_image(card.full.image);
-            if let Some(base) = card.base {
-                let _ = window.drop_image(base.image);
-            }
-            for item in card.items {
-                let _ = window.drop_image(item.surface.image);
-            }
+            drop_baked_card(card, window);
         }
         for (_, label) in self.labels.drain() {
             let _ = window.drop_image(label.image);
         }
     }
 
-    /// Ensure every node in `board` has an exact synchronous world-space layout plan, returning
-    /// exact world rectangles on Frame 0 (eliminating post-paint height measurement lag).
+    /// Synchronize cached card plans against `board`, invalidating **only** nodes whose visual
+    /// content/style/size changed (moving `node.x / node.y` re-bakes zero GPU textures!).
+    pub fn sync_board(
+        &mut self,
+        board: &Board,
+        template: &Template,
+        highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        window: &mut Window,
+    ) -> HashMap<NodeId, Rect> {
+        // 1. Evict deleted nodes from plans & GPU atlas.
+        let live_ids: std::collections::HashSet<NodeId> =
+            board.nodes.iter().map(|n| n.id).collect();
+        let dead_ids: Vec<NodeId> = self
+            .plans
+            .keys()
+            .copied()
+            .filter(|id| !live_ids.contains(id))
+            .collect();
+        for dead in dead_ids {
+            self.plan_hashes.remove(&dead);
+            self.plans.remove(&dead);
+            for tier in [RasterTier::Standard, RasterTier::HighZoom] {
+                if let Some(card) = self.cards.remove(&(dead, tier)) {
+                    drop_baked_card(card, window);
+                }
+            }
+        }
+
+        // 2. Recompute plans only for new or content-modified nodes.
+        let mut rects = HashMap::with_capacity(board.nodes.len());
+        for node in &board.nodes {
+            let content_hash = hash_node_visual_content(node, template);
+            let needs_rebuild = self.plan_hashes.get(&node.id) != Some(&content_hash);
+            if needs_rebuild {
+                self.plans.remove(&node.id);
+                for tier in [RasterTier::Standard, RasterTier::HighZoom] {
+                    if let Some(card) = self.cards.remove(&(node.id, tier)) {
+                        drop_baked_card(card, window);
+                    }
+                }
+                self.plan_hashes.insert(node.id, content_hash);
+            }
+            let plan = self.ensure_plan(node, template, highlight_cache);
+            rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
+        }
+        rects
+    }
+
+    /// Ensure every node in `board` has an exact synchronous world-space layout plan (used at init).
     pub fn node_rects(
         &mut self,
         board: &Board,
@@ -135,6 +185,8 @@ impl CardTextureCache {
     ) -> HashMap<NodeId, Rect> {
         let mut rects = HashMap::with_capacity(board.nodes.len());
         for node in &board.nodes {
+            let content_hash = hash_node_visual_content(node, template);
+            self.plan_hashes.insert(node.id, content_hash);
             let plan = self.ensure_plan(node, template, highlight_cache);
             rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
         }
@@ -497,7 +549,8 @@ fn plan_text_card(
         }
     }
 
-    let world_h = (y + pad).max(node.min_h).ceil();
+    let content_h = (y + pad).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
     let bg_op = DrawOp::RoundedRect {
         x: 0.0,
         y: 0.0,
@@ -516,6 +569,7 @@ fn plan_text_card(
     CardPlan {
         world_w: node.w,
         world_h,
+        content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
         base_ops: full_base,
@@ -601,7 +655,8 @@ fn plan_sticky_card(node: &Node, tag: &str, title: &str, template: &Template) ->
         y += h;
     }
 
-    let world_h = (y + pad).max(node.min_h).ceil();
+    let content_h = (y + pad).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
     let mut ops = Vec::with_capacity(content_ops.len() + 1);
     ops.push(DrawOp::RoundedRect {
         x: 0.0,
@@ -617,6 +672,7 @@ fn plan_sticky_card(node: &Node, tag: &str, title: &str, template: &Template) ->
     CardPlan {
         world_w: node.w,
         world_h,
+        content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
         base_ops: ops.clone(),
@@ -631,15 +687,66 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
+    // Measure caption/subtitle block first so stretching `min_h` expands the image box cleanly.
+    let meta_x = pad + 6.0;
+    let meta_w = (inner_w - 12.0).max(20.0);
+    let mut meta_h = 0.0_f32;
+    let mut caption_h = 0.0_f32;
+    let mut sub_h = 0.0_f32;
+
+    if !caption.is_empty() || !sub.is_empty() {
+        meta_h += m.block_gap;
+        if !caption.is_empty() {
+            let lh = m.caption_size * 1.35;
+            let (_, h) = measure_text_block(&TextRasterSpec {
+                text: caption,
+                mono: false,
+                font_size: m.caption_size,
+                font_weight: FontWeight::MEDIUM.0,
+                line_height: lh,
+                color: hsla_to_rgba(style.text),
+                max_width: Some(meta_w),
+                spans: &[],
+                scale: STANDARD_RASTER_SCALE,
+            });
+            caption_h = h;
+            meta_h += h;
+            if !sub.is_empty() {
+                meta_h += 4.0;
+            }
+        }
+        if !sub.is_empty() {
+            let lh = m.sub_size * 1.35;
+            let (_, h) = measure_text_block(&TextRasterSpec {
+                text: sub,
+                mono: false,
+                font_size: m.sub_size,
+                font_weight: FontWeight::NORMAL.0,
+                line_height: lh,
+                color: hsla_to_rgba(style.tag),
+                max_width: Some(meta_w),
+                spans: &[],
+                scale: STANDARD_RASTER_SCALE,
+            });
+            sub_h = h;
+            meta_h += h;
+        }
+        meta_h += 4.0;
+    }
+
+    let content_h = (pad + m.image_height + meta_h + pad).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
+    let img_h = (world_h - pad * 2.0 - meta_h).max(m.image_height);
+
     let mut content_ops = Vec::new();
     let mut y = pad;
 
-    // Image placeholder box
+    // Image placeholder box (stretches cleanly when user resizes card vertically).
     content_ops.push(DrawOp::RoundedRect {
         x: pad,
         y,
         w: inner_w,
-        h: m.image_height,
+        h: img_h,
         radius: m.image_radius,
         fill: Some(hsla_to_rgba(m.placeholder_bg)),
         stroke: None,
@@ -660,7 +767,7 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
     });
     content_ops.push(DrawOp::Text {
         x: pad + (inner_w - lw) * 0.5,
-        y: y + (m.image_height - lh) * 0.5,
+        y: y + (img_h - lh) * 0.5,
         max_width: None,
         clip_width: None,
         align_right_to: None,
@@ -672,26 +779,11 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
         color: label_color,
         spans: Vec::new(),
     });
-    y += m.image_height;
+    y += img_h;
 
     if !caption.is_empty() || !sub.is_empty() {
         y += m.block_gap;
-        let meta_x = pad + 6.0;
-        let meta_w = (inner_w - 12.0).max(20.0);
         if !caption.is_empty() {
-            let lh = m.caption_size * 1.35;
-            let color = hsla_to_rgba(style.text);
-            let (_, h) = measure_text_block(&TextRasterSpec {
-                text: caption,
-                mono: false,
-                font_size: m.caption_size,
-                font_weight: FontWeight::MEDIUM.0,
-                line_height: lh,
-                color,
-                max_width: Some(meta_w),
-                spans: &[],
-                scale: STANDARD_RASTER_SCALE,
-            });
             content_ops.push(DrawOp::Text {
                 x: meta_x,
                 y,
@@ -702,29 +794,16 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
                 mono: false,
                 font_size: m.caption_size,
                 font_weight: FontWeight::MEDIUM.0,
-                line_height: lh,
-                color,
+                line_height: m.caption_size * 1.35,
+                color: hsla_to_rgba(style.text),
                 spans: Vec::new(),
             });
-            y += h;
+            y += caption_h;
             if !sub.is_empty() {
                 y += 4.0;
             }
         }
         if !sub.is_empty() {
-            let lh = m.sub_size * 1.35;
-            let color = hsla_to_rgba(style.tag);
-            let (_, h) = measure_text_block(&TextRasterSpec {
-                text: sub,
-                mono: false,
-                font_size: m.sub_size,
-                font_weight: FontWeight::NORMAL.0,
-                line_height: lh,
-                color,
-                max_width: Some(meta_w),
-                spans: &[],
-                scale: STANDARD_RASTER_SCALE,
-            });
             content_ops.push(DrawOp::Text {
                 x: meta_x,
                 y,
@@ -735,16 +814,14 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
                 mono: false,
                 font_size: m.sub_size,
                 font_weight: FontWeight::NORMAL.0,
-                line_height: lh,
-                color,
+                line_height: m.sub_size * 1.35,
+                color: hsla_to_rgba(style.tag),
                 spans: Vec::new(),
             });
-            y += h;
+            let _ = sub_h;
         }
-        y += 4.0;
     }
 
-    let world_h = (y + pad).max(node.min_h).ceil();
     let mut ops = Vec::with_capacity(content_ops.len() + 1);
     ops.push(DrawOp::RoundedRect {
         x: 0.0,
@@ -760,6 +837,7 @@ fn plan_image_card(node: &Node, caption: &str, sub: &str, template: &Template) -
     CardPlan {
         world_w: node.w,
         world_h,
+        content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
         base_ops: ops.clone(),
@@ -790,7 +868,8 @@ fn plan_code_card(
     let lines_total_h =
         raw_lines.len() as f32 * line_h + raw_lines.len().saturating_sub(1) as f32 * line_gap;
     let min_box_h = ct.code_pad_y * 2.0 + lines_total_h;
-    let world_h = (box_y + min_box_h + ct.code_margin).max(node.min_h).ceil();
+    let content_h = (box_y + min_box_h + ct.code_margin).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
     let box_h = (world_h - box_y - ct.code_margin).max(min_box_h);
 
     let mut base_ops = vec![
@@ -989,6 +1068,7 @@ fn plan_code_card(
     CardPlan {
         world_w: node.w,
         world_h,
+        content_h,
         rotation: node.rotation,
         corner_radius: ct.outer_radius,
         base_ops,
@@ -1126,6 +1206,75 @@ fn hash_label(
     scale.to_bits().hash(&mut h);
     for c in rgba {
         (c.clamp(0.0, 1.0) * 255.0).round().to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn drop_baked_card(card: BakedCard, window: &mut Window) {
+    let _ = window.drop_image(card.full.image);
+    if let Some(base) = card.base {
+        let _ = window.drop_image(base.image);
+    }
+    for item in card.items {
+        let _ = window.drop_image(item.surface.image);
+    }
+}
+
+/// Hash a node's visual appearance (excluding `x, y` position) so dragging never rebakes textures.
+fn hash_node_visual_content(node: &Node, template: &Template) -> u64 {
+    let mut h = DefaultHasher::new();
+    template.id.hash(&mut h);
+    node.w.to_bits().hash(&mut h);
+    node.min_h.to_bits().hash(&mut h);
+    node.rotation.to_bits().hash(&mut h);
+    node.style.hash(&mut h);
+    match &node.content {
+        NodeContent::Text {
+            size,
+            tag,
+            title,
+            body,
+            items,
+            ..
+        } => {
+            0u8.hash(&mut h);
+            size.hash(&mut h);
+            tag.hash(&mut h);
+            title.hash(&mut h);
+            body.hash(&mut h);
+            items.hash(&mut h);
+        }
+        NodeContent::Sticky { tag, title } => {
+            1u8.hash(&mut h);
+            tag.hash(&mut h);
+            title.hash(&mut h);
+        }
+        NodeContent::Image {
+            asset,
+            caption,
+            sub,
+            ..
+        } => {
+            2u8.hash(&mut h);
+            asset.hash(&mut h);
+            caption.hash(&mut h);
+            sub.hash(&mut h);
+        }
+        NodeContent::Code {
+            lang,
+            code,
+            title,
+            file,
+            line_numbers,
+            ..
+        } => {
+            3u8.hash(&mut h);
+            lang.hash(&mut h);
+            code.hash(&mut h);
+            title.hash(&mut h);
+            file.hash(&mut h);
+            line_numbers.hash(&mut h);
+        }
     }
     h.finish()
 }

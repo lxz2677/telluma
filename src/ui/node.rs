@@ -1,4 +1,4 @@
-//! Pure GPU canvas rendering for board cards and free elements (shared by edit and play modes).
+//! Pure GPU canvas rendering for board cards, free elements, edit overlays, and snap guides.
 //!
 //! Every card and label renders from a single unified world-space Retina texture source
 //! ([`CardTextureCache`]) directly inside GPUI `canvas` paint layers — eliminating dual-renderer
@@ -6,13 +6,14 @@
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Edges, FontWeight, Hsla, PaintQuad,
-    PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas, div, point, prelude::*, px, size,
+    PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 
-use crate::engine::{Camera, NodePlayVisual};
+use crate::engine::{Camera, NodePlayVisual, Point2, Rect, SnapGuide};
 use crate::model::{FreeContent, FreeElement, ShapeKind};
 use crate::platform::{BakedSurface, RasterizedText};
-use crate::theme::Template;
+use crate::theme::{Template, UiTheme};
 
 use super::card_cache::{BakedCard, BakedItem, CardTextureCache, RasterTier};
 
@@ -27,6 +28,12 @@ pub struct PaintableCard {
     pub play_visual: Option<NodePlayVisual>,
     /// Smoothly animated focus-ring highlight intensity (`0.0` none, `0.35` dimmed, `1.0` current).
     pub highlight_strength: f32,
+    /// Selected in edit mode (shows 2 screen px accent solid outline, 5 screen px outside).
+    pub selected: bool,
+    /// Currently being dragged in edit mode (adds lifted elevation shadow).
+    pub dragging: bool,
+    /// Optional 1-based playback step badge numeral texture (edit mode only).
+    pub step_badge: Option<RasterizedText>,
     pub baked: BakedCard,
     /// Present only when this card is partially revealed or animating items line-by-line.
     pub item_layers: Option<(BakedSurface, Vec<(BakedItem, f32, f32)>)>,
@@ -40,10 +47,13 @@ pub fn render_cards_layer(
     cards: Vec<PaintableCard>,
     cam: Camera,
     template: &Template,
+    ui: &UiTheme,
 ) -> AnyElement {
     let canvas_bg = template.canvas_bg;
     let highlight = template.highlight;
     let card_shadow = template.card_shadow;
+    let accent = ui.accent;
+    let badge_bg = ui.badge;
 
     let mut container = div().absolute().inset_0();
     let mut batch: Vec<PaintableCard> = Vec::with_capacity(cards.len());
@@ -72,6 +82,8 @@ pub fn render_cards_layer(
                             canvas_bg,
                             highlight,
                             card_shadow,
+                            accent,
+                            badge_bg,
                             window,
                         );
                     }
@@ -121,6 +133,8 @@ pub fn render_cards_layer(
                         canvas_bg,
                         highlight,
                         card_shadow,
+                        accent,
+                        badge_bg,
                         window,
                     );
                 },
@@ -173,20 +187,22 @@ struct PaintableFrame {
     w: f32,
     h: f32,
     opacity: f32,
+    selected: bool,
     title: Option<RasterizedText>,
 }
 
 /// Render all visible background `Frame` free elements in GPU `canvas` layers.
 pub fn render_frames_layer(
-    frees: &[(&FreeElement, f32)],
+    frees: &[(&FreeElement, f32, bool)],
     cam: Camera,
     tier: RasterTier,
     template: &Template,
+    accent: Hsla,
     cache: &mut CardTextureCache,
 ) -> AnyElement {
     let frames: Vec<PaintableFrame> = frees
         .iter()
-        .filter_map(|(free, opacity)| {
+        .filter_map(|(free, opacity, selected)| {
             if *opacity <= 0.005 {
                 return None;
             }
@@ -214,6 +230,7 @@ pub fn render_frames_layer(
                 w: free.w,
                 h: free.h,
                 opacity: opacity.clamp(0.0, 1.0),
+                selected: *selected,
                 title: title_tex,
             })
         })
@@ -247,9 +264,26 @@ pub fn render_frames_layer(
                         corner_radii: Corners::all(px(frame_radius * s)),
                         background: fill_color.into(),
                         border_widths: Edges::all(px((1.5 * s).max(1.0))),
-                        border_color,
+                        border_color: if frame.selected { accent } else { border_color },
                         border_style: BorderStyle::Dashed,
                     });
+
+                    // Optional 2 screen px accent outer selection ring (`2 screen px` outside).
+                    if frame.selected {
+                        let offset = 2.0_f32;
+                        let sel_bounds = Bounds::new(
+                            point(px(sx - offset), px(sy - offset)),
+                            size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+                        );
+                        window.paint_quad(PaintQuad {
+                            bounds: sel_bounds,
+                            corner_radii: Corners::all(px(frame_radius * s + offset)),
+                            background: gpui::transparent_black().into(),
+                            border_widths: Edges::all(px(2.0)),
+                            border_color: accent,
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
 
                     // 2. Opaque title pill painted above the border so dashes never cut through.
                     if let Some(title) = &frame.title {
@@ -270,7 +304,7 @@ pub fn render_frames_layer(
                             corner_radii: Corners::all(px(pill_h * 0.5)),
                             background: pill_bg.into(),
                             border_widths: Edges::all(px((1.0 * s).max(0.75))),
-                            border_color: pill_border,
+                            border_color: if frame.selected { accent } else { pill_border },
                             border_style: BorderStyle::Solid,
                         });
                         let text_bounds = Bounds::new(
@@ -303,6 +337,7 @@ enum PaintableFgFree {
         x: f32,
         y: f32,
         opacity: f32,
+        selected: bool,
         text: RasterizedText,
     },
     Ellipse {
@@ -311,20 +346,22 @@ enum PaintableFgFree {
         w: f32,
         h: f32,
         opacity: f32,
+        selected: bool,
     },
 }
 
 /// Render all visible foreground free elements (`Label` and `Shape`) in GPU `canvas` layers.
 pub fn render_fg_frees_layer(
-    frees: &[(&FreeElement, f32)],
+    frees: &[(&FreeElement, f32, bool)],
     cam: Camera,
     tier: RasterTier,
     template: &Template,
+    accent: Hsla,
     cache: &mut CardTextureCache,
 ) -> AnyElement {
     let items: Vec<PaintableFgFree> = frees
         .iter()
-        .filter_map(|(free, opacity)| {
+        .filter_map(|(free, opacity, selected)| {
             if *opacity <= 0.005 {
                 return None;
             }
@@ -347,6 +384,7 @@ pub fn render_fg_frees_layer(
                         x: free.x,
                         y: free.y,
                         opacity: op,
+                        selected: *selected,
                         text: baked,
                     })
                 }
@@ -358,6 +396,7 @@ pub fn render_fg_frees_layer(
                     w: free.w,
                     h: free.h,
                     opacity: op,
+                    selected: *selected,
                 }),
             }
         })
@@ -373,6 +412,7 @@ pub fn render_fg_frees_layer(
                 x,
                 y,
                 opacity,
+                selected,
                 text,
             } => {
                 container = container.child(
@@ -382,10 +422,11 @@ pub fn render_fg_frees_layer(
                             let ox = f32::from(bounds.origin.x);
                             let oy = f32::from(bounds.origin.y);
                             let s = cam.s;
-                            let rect = Bounds::new(
-                                point(px(ox + x * s + cam.tx), px(oy + y * s + cam.ty)),
-                                size(px(text.world_w * s), px(text.world_h * s)),
-                            );
+                            let sx = ox + x * s + cam.tx;
+                            let sy = oy + y * s + cam.ty;
+                            let sw = text.world_w * s;
+                            let sh = text.world_h * s;
+                            let rect = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
                             let _ = window.paint_image(
                                 rect,
                                 rect,
@@ -394,6 +435,21 @@ pub fn render_fg_frees_layer(
                                 0,
                                 false,
                             );
+                            if selected {
+                                let offset = 2.0_f32;
+                                let sel_bounds = Bounds::new(
+                                    point(px(sx - offset), px(sy - offset)),
+                                    size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+                                );
+                                window.paint_quad(PaintQuad {
+                                    bounds: sel_bounds,
+                                    corner_radii: Corners::all(px(6.0)),
+                                    background: gpui::transparent_black().into(),
+                                    border_widths: Edges::all(px(2.0)),
+                                    border_color: accent,
+                                    border_style: BorderStyle::Solid,
+                                });
+                            }
                         },
                     )
                     .absolute()
@@ -407,6 +463,7 @@ pub fn render_fg_frees_layer(
                 w,
                 h,
                 opacity,
+                selected,
             } => {
                 container = container.child(
                     canvas(
@@ -415,12 +472,28 @@ pub fn render_fg_frees_layer(
                             let ox = f32::from(bounds.origin.x);
                             let oy = f32::from(bounds.origin.y);
                             let s = cam.s;
-                            let rect = Bounds::new(
-                                point(px(ox + x * s + cam.tx), px(oy + y * s + cam.ty)),
-                                size(px(w * s), px(h * s)),
-                            );
+                            let sx = ox + x * s + cam.tx;
+                            let sy = oy + y * s + cam.ty;
+                            let sw = w * s;
+                            let sh = h * s;
+                            let rect = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
                             let stroke_w = (shape_stroke_w * s).max(1.0);
                             paint_ellipse(rect, stroke_w, shape_stroke.opacity(opacity), window);
+                            if selected {
+                                let offset = 2.0_f32;
+                                let sel_bounds = Bounds::new(
+                                    point(px(sx - offset), px(sy - offset)),
+                                    size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+                                );
+                                window.paint_quad(PaintQuad {
+                                    bounds: sel_bounds,
+                                    corner_radii: Corners::all(px(6.0)),
+                                    background: gpui::transparent_black().into(),
+                                    border_widths: Edges::all(px(2.0)),
+                                    border_color: accent,
+                                    border_style: BorderStyle::Solid,
+                                });
+                            }
                         },
                     )
                     .absolute()
@@ -433,6 +506,173 @@ pub fn render_fg_frees_layer(
     container.into_any_element()
 }
 
+/// Render `#FF2D55` 1 screen px alignment snap guide lines during edit-mode drag (`docs/edit-mode.md`).
+pub fn render_snap_guides_layer(guides: Vec<SnapGuide>, cam: Camera, color: Hsla) -> AnyElement {
+    if guides.is_empty() {
+        return div().absolute().inset_0().into_any_element();
+    }
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let s = cam.s;
+            for guide in &guides {
+                let rect = match *guide {
+                    SnapGuide::Vertical { x, y1, y2 } => {
+                        let sx = ox + x * s + cam.tx;
+                        let sy1 = oy + y1 * s + cam.ty;
+                        let sy2 = oy + y2 * s + cam.ty;
+                        Bounds::new(
+                            point(px(sx - 0.5), px(sy1.min(sy2))),
+                            size(px(1.0), px((sy2 - sy1).abs().max(1.0))),
+                        )
+                    }
+                    SnapGuide::Horizontal { y, x1, x2 } => {
+                        let sy = oy + y * s + cam.ty;
+                        let sx1 = ox + x1 * s + cam.tx;
+                        let sx2 = ox + x2 * s + cam.tx;
+                        Bounds::new(
+                            point(px(sx1.min(sx2)), px(sy - 0.5)),
+                            size(px((sx2 - sx1).abs().max(1.0)), px(1.0)),
+                        )
+                    }
+                };
+                window.paint_quad(fill(rect, color));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Render visible node connection ports (`12` screen px white circles with `2px` accent ring).
+///
+/// Each tuple is `(world_pos, is_hovered)`.
+pub fn render_ports_layer(
+    ports: Vec<(Point2, bool)>,
+    cam: Camera,
+    accent: Hsla,
+) -> AnyElement {
+    if ports.is_empty() {
+        return div().absolute().inset_0().into_any_element();
+    }
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            for &(world_pos, hovered) in &ports {
+                let p = cam.world_to_screen(world_pos);
+                let d = if hovered { 14.0_f32 } else { 12.0_f32 };
+                let r = d * 0.5;
+                let rect = Bounds::new(
+                    point(px(ox + p.x - r), px(oy + p.y - r)),
+                    size(px(d), px(d)),
+                );
+                window.paint_quad(PaintQuad {
+                    bounds: rect,
+                    corner_radii: Corners::all(px(r)),
+                    background: if hovered { accent } else { gpui::white() }.into(),
+                    border_widths: Edges::all(px(2.0)),
+                    border_color: if hovered { gpui::white() } else { accent },
+                    border_style: BorderStyle::Solid,
+                });
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Render the dashed accent preview wire while dragging from a connection port, plus an optional
+/// `2px` dashed target highlight around the hovered destination node (`docs/edit-mode.md`).
+pub fn render_wire_preview_layer(
+    from_world: Point2,
+    to_screen: Point2,
+    target_node: Option<(Rect, f32, f32)>,
+    cam: Camera,
+    accent: Hsla,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let s = cam.s;
+
+            // 1. Optional dashed target highlight around hovered destination node.
+            if let Some((rect, rotation, corner_radius)) = target_node {
+                let sx = ox + rect.x * s + cam.tx;
+                let sy = oy + rect.y * s + cam.ty;
+                let sw = rect.w * s;
+                let sh = rect.h * s;
+                let offset = 4.0_f32;
+                let r = corner_radius * s;
+                if rotation.abs() <= 0.01 {
+                    let target_bounds = Bounds::new(
+                        point(px(sx - offset), px(sy - offset)),
+                        size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+                    );
+                    window.paint_quad(PaintQuad {
+                        bounds: target_bounds,
+                        corner_radii: Corners::all(px(r + offset)),
+                        background: gpui::transparent_black().into(),
+                        border_widths: Edges::all(px(2.0)),
+                        border_color: accent,
+                        border_style: BorderStyle::Dashed,
+                    });
+                } else {
+                    let card_bounds = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
+                    paint_rotated_rounded_rect_stroke(
+                        card_bounds,
+                        r,
+                        rotation,
+                        offset,
+                        2.0,
+                        accent,
+                        Some([6.0, 4.0]),
+                        window,
+                    );
+                }
+            }
+
+            // 2. Dashed accent wire (`2.5px`, dash `8 / 6`) from source port to pointer.
+            let from_sp = cam.world_to_screen(from_world);
+            let p0 = point(px(ox + from_sp.x), px(oy + from_sp.y));
+            let p1 = point(px(ox + to_screen.x), px(oy + to_screen.y));
+            let mut pb = PathBuilder::default()
+                .with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 2.5,
+                    line_cap: gpui::LineCap::Round,
+                    ..Default::default()
+                }))
+                .dash_array(&[px(8.0), px(6.0)]);
+            pb.move_to(p0);
+            pb.line_to(p1);
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, accent);
+            }
+
+            // 3. Filled accent dot at the wire tip.
+            let tip_r = 4.5_f32;
+            let tip_bounds = Bounds::new(
+                point(px(ox + to_screen.x - tip_r), px(oy + to_screen.y - tip_r)),
+                size(px(tip_r * 2.0), px(tip_r * 2.0)),
+            );
+            window.paint_quad(PaintQuad {
+                corner_radii: Corners::all(px(tip_r)),
+                ..fill(tip_bounds, accent)
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_card_chrome_and_base(
     ox: f32,
@@ -442,6 +682,8 @@ fn paint_card_chrome_and_base(
     canvas_bg: Hsla,
     highlight: Hsla,
     card_shadow: Hsla,
+    accent: Hsla,
+    badge_bg: Hsla,
     window: &mut Window,
 ) {
     let s = cam.s;
@@ -453,15 +695,23 @@ fn paint_card_chrome_and_base(
     let radius = card.baked.corner_radius * s;
     let is_rotated = card.baked.rotation.abs() > 0.01;
 
-    // 1. Focus ring and elevation shadow painted behind the card texture (smoothly crossfaded).
+    // 1. Focus ring, drag lift shadow, and playback drop shadow painted behind the card texture.
     let hl = card.highlight_strength.clamp(0.0, 1.0);
     let is_peeking = card.play_visual == Some(NodePlayVisual::Peeking);
     if !is_rotated {
-        let mut shadows = Vec::with_capacity(3);
+        let mut shadows = Vec::with_capacity(4);
+        if card.dragging {
+            shadows.push(BoxShadow {
+                color: card_shadow.opacity(1.6),
+                offset: point(px(0.0), px(18.0 * s)),
+                blur_radius: px(40.0 * s),
+                spread_radius: px(0.0),
+                inset: false,
+            });
+        }
         let shadow_alpha = if is_peeking {
             1.0
         } else {
-            // Drop shadow only appears on full active focus (> dimmed 0.35), scaling smoothly.
             ((hl - 0.35) / 0.65).clamp(0.0, 1.0)
         };
         if shadow_alpha > 0.01 {
@@ -493,7 +743,6 @@ fn paint_card_chrome_and_base(
             window.paint_drop_shadows(card_bounds, Corners::all(px(radius)), &shadows);
         }
     } else if hl > 0.01 {
-        // Rotated card (e.g. Sticky Note at -2.5 deg): stroke a matching tilted highlight halo.
         paint_rotated_rounded_rect_stroke(
             card_bounds,
             radius,
@@ -513,13 +762,38 @@ fn paint_card_chrome_and_base(
         paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
     }
 
-    // 3. Dashed outer outline reserved exclusively for peeking cards (unrevealed ghost cards
-    //    stay clean at 32% opacity without noisy outer frames).
-    let dashed_color = match card.play_visual {
-        Some(NodePlayVisual::Peeking) => Some(highlight),
-        _ => None,
-    };
-    if let Some(outline_color) = dashed_color {
+    // 3. Edit-mode selection outline: 2 screen px accent solid, snug 2 screen px outside.
+    if card.selected {
+        let offset = 2.0_f32;
+        if !is_rotated {
+            let sel_bounds = Bounds::new(
+                point(px(sx - offset), px(sy - offset)),
+                size(px(sw + offset * 2.0), px(sh + offset * 2.0)),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: sel_bounds,
+                corner_radii: Corners::all(px(radius + offset)),
+                background: gpui::transparent_black().into(),
+                border_widths: Edges::all(px(2.0)),
+                border_color: accent,
+                border_style: BorderStyle::Solid,
+            });
+        } else {
+            paint_rotated_rounded_rect_stroke(
+                card_bounds,
+                radius,
+                card.baked.rotation,
+                offset,
+                2.0,
+                accent,
+                None,
+                window,
+            );
+        }
+    }
+
+    // 4. Playback peeking dashed outer outline (reserved exclusively for peeking cards).
+    if is_peeking {
         let offset = 6.0 * s;
         let stroke_w = (2.0 * s).max(1.5);
         if !is_rotated {
@@ -532,7 +806,7 @@ fn paint_card_chrome_and_base(
                 corner_radii: Corners::all(px(radius + offset)),
                 background: gpui::transparent_black().into(),
                 border_widths: Edges::all(px(stroke_w)),
-                border_color: outline_color,
+                border_color: highlight,
                 border_style: BorderStyle::Dashed,
             });
         } else {
@@ -542,11 +816,60 @@ fn paint_card_chrome_and_base(
                 card.baked.rotation,
                 offset,
                 stroke_w,
-                outline_color,
+                highlight,
                 Some([6.0 * s, 4.0 * s]),
                 window,
             );
         }
+    }
+
+    // 5. Edit-mode playback step badge at top-left corner (`clamp(36 * s, 16, 28)` screen px).
+    if let Some(badge_tex) = &card.step_badge {
+        let d = (36.0 * s).clamp(16.0, 28.0);
+        let border_w = (d / 14.0).max(1.5);
+        let (tl_x, tl_y) = if is_rotated {
+            let cx = sx + sw * 0.5;
+            let cy = sy + sh * 0.5;
+            let (sin_a, cos_a) = card.baked.rotation.to_radians().sin_cos();
+            let lx = -sw * 0.5;
+            let ly = -sh * 0.5;
+            (cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a)
+        } else {
+            (sx, sy)
+        };
+        // Center snug near the top-left corner (`0.30 * d`) so it pairs cleanly with the 2px ring.
+        let badge_cx = tl_x - 0.30 * d;
+        let badge_cy = tl_y - 0.30 * d;
+        let badge_bounds = Bounds::new(
+            point(px(badge_cx - d * 0.5), px(badge_cy - d * 0.5)),
+            size(px(d), px(d)),
+        );
+        window.paint_quad(PaintQuad {
+            bounds: badge_bounds,
+            corner_radii: Corners::all(px(d * 0.5)),
+            background: if card.selected { accent } else { badge_bg }.into(),
+            border_widths: Edges::all(px(border_w)),
+            border_color: gpui::white(),
+            border_style: BorderStyle::Solid,
+        });
+
+        // Scale the pre-baked numeral cleanly to fit `0.46 * d` target font size.
+        let target_h = d * 0.58;
+        let text_scale = target_h / badge_tex.world_h.max(1.0);
+        let tw = badge_tex.world_w * text_scale;
+        let th = badge_tex.world_h * text_scale;
+        let text_bounds = Bounds::new(
+            point(px(badge_cx - tw * 0.5), px(badge_cy - th * 0.5)),
+            size(px(tw), px(th)),
+        );
+        let _ = window.paint_image(
+            text_bounds,
+            text_bounds,
+            Corners::default(),
+            badge_tex.image.clone(),
+            0,
+            false,
+        );
     }
 }
 
@@ -617,7 +940,6 @@ fn paint_rotated_rounded_rect_stroke(
         builder = builder.dash_array(&[px(d.max(2.0)), px(g.max(2.0))]);
     }
 
-    // Clockwise around local (-hw..hw, -hh..hh) with screen-space y-down.
     builder.move_to(rot(-hw + r, -hh));
     builder.line_to(rot(hw - r, -hh));
     if r > 0.0 {

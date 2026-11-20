@@ -1,0 +1,765 @@
+//! Edit-mode floating UI chrome: left vertical tool strip, popup / context menus,
+//! and the empty-canvas onboarding hint (`docs/edit-mode.md`).
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, BoxShadow, CursorStyle, FontWeight, Hsla, MouseButton, MouseDownEvent, Window,
+    div, point, prelude::*, px,
+};
+
+use crate::engine::{EditTool, Point2, Rect, Size2};
+use crate::model::{CodeLang, EdgeId, NodeId, Side, StyleId, TextSize};
+use crate::theme::{Template, UiTheme};
+
+use super::icons::{
+    icon_code, icon_cursor, icon_ellipse, icon_frame, icon_image, icon_play, icon_reverse,
+    icon_sticky, icon_text_card, icon_trash, icon_type,
+};
+
+/// One item inside a floating popup / context menu.
+pub enum MenuEntry {
+    /// Non-interactive uppercase/muted section header (e.g. `"新建并连上"`).
+    Header(&'static str),
+    /// Horizontal hairline separator.
+    Separator,
+    /// Clickable action row with label, optional shortcut hint, danger styling, and callback.
+    Action {
+        id: &'static str,
+        label: &'static str,
+        shortcut: Option<&'static str>,
+        danger: bool,
+        on_click: Box<dyn Fn(&mut Window, &mut App)>,
+    },
+}
+
+/// Render the left vertically-centered edit tool strip (`V` | `T I C S` | `Label Frame Shape`).
+pub fn render_tool_strip(
+    active_tool: EditTool,
+    ui: &UiTheme,
+    on_select: impl Fn(EditTool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let on_select = Rc::new(on_select);
+    let hover_bg = ui.hover;
+    let active_bg = ui.accent_soft_bg();
+    let accent = ui.accent;
+    let text_color = ui.text;
+
+    let tool_btn = |id: &'static str, tool: EditTool, icon_fn: fn(f32, gpui::Hsla) -> AnyElement| {
+        let is_active = active_tool == tool;
+        let cb = on_select.clone();
+        let icon_color = if is_active { accent } else { text_color };
+        div()
+            .id(id)
+            .w(px(34.0))
+            .h(px(34.0))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .when(is_active, |el| el.bg(active_bg))
+            .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                cb(tool, window, cx);
+            })
+            .child(icon_fn(16.0, icon_color))
+    };
+
+    let sep = || div().w(px(20.0)).h(px(1.0)).my(px(2.0)).bg(ui.separator);
+
+    let panel_shadows = vec![
+        BoxShadow {
+            color: gpui::black().opacity(0.05),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: gpui::black().opacity(0.08),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(20.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ];
+
+    let strip = div()
+        .id("edit-tool-strip")
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(4.0))
+        .rounded(px(11.0))
+        .bg(ui.panel.opacity(0.96))
+        .border_1()
+        .border_color(ui.border)
+        .shadow(panel_shadows)
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        // Group 1: Select (V)
+        .child(tool_btn("tool-select", EditTool::Select, icon_cursor))
+        .child(sep())
+        // Group 2: Card types (T / I / C / S)
+        .child(tool_btn("tool-text", EditTool::Text, icon_text_card))
+        .child(tool_btn("tool-image", EditTool::Image, icon_image))
+        .child(tool_btn("tool-code", EditTool::Code, icon_code))
+        .child(tool_btn("tool-sticky", EditTool::Sticky, icon_sticky))
+        .child(sep())
+        // Group 3: Free elements (Label / Frame / Shape)
+        .child(tool_btn("tool-label", EditTool::Label, icon_type))
+        .child(tool_btn("tool-frame", EditTool::Frame, icon_frame))
+        .child(tool_btn("tool-shape", EditTool::Shape, icon_ellipse));
+
+    // Centered vertically along the left edge (`left: 20px`).
+    div()
+        .absolute()
+        .left(px(20.0))
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .child(strip)
+        .into_any_element()
+}
+
+/// Render a macOS-style floating popup menu clamped cleanly inside `viewport`.
+pub fn render_popup_menu(
+    anchor: Point2,
+    viewport: Size2,
+    entries: Vec<MenuEntry>,
+    ui: &UiTheme,
+) -> AnyElement {
+    let menu_w = 196.0_f32;
+    let est_h: f32 = entries
+        .iter()
+        .map(|e| match e {
+            MenuEntry::Header(_) => 26.0,
+            MenuEntry::Separator => 9.0,
+            MenuEntry::Action { .. } => 30.0,
+        })
+        .sum::<f32>()
+        + 10.0;
+
+    let left = anchor.x.clamp(12.0, (viewport.w - menu_w - 12.0).max(12.0));
+    let top = anchor.y.clamp(12.0, (viewport.h - est_h - 12.0).max(12.0));
+
+    let hover_bg = ui.hover;
+    let danger_color = gpui::rgb(0xd93838);
+
+    let shadows = vec![
+        BoxShadow {
+            color: gpui::black().opacity(0.06),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: gpui::black().opacity(0.14),
+            offset: point(px(0.0), px(12.0)),
+            blur_radius: px(32.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ];
+
+    let mut menu = div()
+        .id("canvas-popup-menu")
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(menu_w))
+        .p(px(5.0))
+        .rounded(px(ui.menu_radius))
+        .bg(ui.panel.opacity(0.98))
+        .border_1()
+        .border_color(ui.border)
+        .shadow(shadows)
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        });
+
+    for entry in entries {
+        match entry {
+            MenuEntry::Header(title) => {
+                menu = menu.child(
+                    div()
+                        .px(px(10.0))
+                        .pt(px(5.0))
+                        .pb(px(3.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui.text_3)
+                        .child(title),
+                );
+            }
+            MenuEntry::Separator => {
+                menu = menu.child(div().h(px(1.0)).mx(px(6.0)).my(px(3.0)).bg(ui.separator));
+            }
+            MenuEntry::Action {
+                id,
+                label,
+                shortcut,
+                danger,
+                on_click,
+            } => {
+                let label_color = if danger { danger_color.into() } else { ui.text };
+                let mut row = div()
+                    .id(id)
+                    .h(px(29.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_click(window, cx);
+                    })
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(label_color)
+                            .child(label),
+                    );
+
+                if let Some(sc) = shortcut {
+                    row = row.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(ui.text_3)
+                            .child(sc),
+                    );
+                }
+                menu = menu.child(row);
+            }
+        }
+    }
+
+    menu.into_any_element()
+}
+
+/// Centered empty-canvas onboarding hint (`docs/edit-mode.md`).
+pub fn render_empty_canvas_hint(ui: &UiTheme) -> AnyElement {
+    let keycap = |k: &'static str, label: &'static str| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(ui.hover)
+                    .border_1()
+                    .border_color(ui.border)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui.text_2)
+                    .child(k),
+            )
+            .child(div().text_size(px(12.0)).text_color(ui.text_3).child(label))
+    };
+
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(14.0))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui.text_2)
+                .child("双击任意位置，新建一张卡片"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.0))
+                .child(keycap("T", "文本卡"))
+                .child(keycap("I", "图片"))
+                .child(keycap("C", "代码"))
+                .child(keycap("S", "便签")),
+        )
+        .into_any_element()
+}
+
+/// Active selection payload rendered inside the dark floating selection toolbar.
+pub enum FloatingToolbarKind {
+    SingleText {
+        node_id: NodeId,
+        style: StyleId,
+        size: TextSize,
+    },
+    SingleStyledCard {
+        node_id: NodeId,
+        style: StyleId,
+    },
+    SingleCode {
+        node_id: NodeId,
+        lang: CodeLang,
+        line_numbers: bool,
+    },
+    SingleFree,
+    Multi {
+        count: usize,
+        node_count: usize,
+    },
+    Edge {
+        edge_id: EdgeId,
+        from_side: Side,
+        to_side: Side,
+    },
+}
+
+/// Action callbacks dispatched by the floating selection toolbar.
+pub struct ToolbarCallbacks {
+    pub on_set_style: Box<dyn Fn(NodeId, StyleId, &mut Window, &mut App)>,
+    pub on_set_text_size: Box<dyn Fn(NodeId, TextSize, &mut Window, &mut App)>,
+    pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
+    pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
+    pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
+    pub on_reverse_edge: Box<dyn Fn(EdgeId, &mut Window, &mut App)>,
+    pub on_connect_chain: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_merge_step: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_play_from_here: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_delete: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Render the floating selection toolbar (`docs/edit-mode.md`) using unified `UiTheme` panel tokens.
+///
+/// Positioned 66 screen px above `target_screen_rect`, flipping to 16 screen px below when
+/// closer than 60 screen px to the top of the viewport, and clamped horizontally to `[240, w-240]`.
+pub fn render_floating_toolbar(
+    target_screen_rect: Rect,
+    viewport: Size2,
+    kind: FloatingToolbarKind,
+    template: &Template,
+    ui: &UiTheme,
+    cb: ToolbarCallbacks,
+) -> AnyElement {
+    let toolbar_h = 40.0_f32;
+    let mut top = target_screen_rect.y - 76.0;
+    if top < 60.0 {
+        top = target_screen_rect.bottom() + 34.0;
+    }
+    top = top.clamp(60.0, (viewport.h - toolbar_h - 16.0).max(60.0));
+
+    let raw_cx = target_screen_rect.x + target_screen_rect.w * 0.5;
+    let center_x = if viewport.w <= 480.0 {
+        viewport.w * 0.5
+    } else {
+        raw_cx.clamp(240.0, viewport.w - 240.0)
+    };
+
+    let hover_bg = ui.hover;
+    let active_bg = ui.accent_soft_bg();
+    let accent = ui.accent;
+    let text_primary = ui.text;
+    let text_secondary = ui.text_2;
+    let text_muted = ui.text_3;
+    let danger_fg: Hsla = gpui::rgb(0xd93838).into();
+    let danger_hover_bg = danger_fg.opacity(0.11);
+
+    let sep = || {
+        div()
+            .w(px(1.0))
+            .h(px(18.0))
+            .mx(px(3.0))
+            .bg(ui.separator)
+    };
+
+    let pill_btn = |id: &'static str,
+                    label: &'static str,
+                    active: bool,
+                    on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
+        div()
+            .id(id)
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if active { accent } else { text_secondary })
+            .cursor(CursorStyle::PointingHand)
+            .when(active, |el| el.bg(active_bg))
+            .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx);
+            })
+            .child(label)
+    };
+
+    let on_play = Rc::new(cb.on_play_from_here);
+    let play_btn = || {
+        let cb_play = on_play.clone();
+        div()
+            .id("ftb-play-here")
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                cb_play(window, cx);
+            })
+            .child(icon_play(16.0, text_primary))
+    };
+
+    let on_delete = Rc::new(cb.on_delete);
+    let delete_btn = || {
+        let cb_del = on_delete.clone();
+        div()
+            .id("ftb-delete")
+            .w(px(28.0))
+            .h(px(28.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(danger_hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                cb_del(window, cx);
+            })
+            .child(icon_trash(16.0, danger_fg))
+    };
+
+    let on_style = Rc::new(cb.on_set_style);
+    let build_swatches = |node_id: NodeId, current: &StyleId| {
+        let mut row = div().flex().flex_row().items_center().gap(px(4.0)).px(px(2.0));
+        for (idx, style_def) in template.card_styles.iter().enumerate() {
+            let is_active = style_def.id == *current;
+            let style_id = style_def.id.clone();
+            let cb_s = on_style.clone();
+            let inner_border = if style_def.bg.l < 0.35 {
+                gpui::black().opacity(0.22)
+            } else {
+                gpui::black().opacity(0.16)
+            };
+            row = row.child(
+                div()
+                    .id(("ftb-swatch", idx))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(is_active, |el| el.border_2().border_color(accent))
+                    .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        cb_s(node_id, style_id.clone(), window, cx);
+                    })
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded_full()
+                            .bg(style_def.bg)
+                            .border_1()
+                            .border_color(inner_border),
+                    ),
+            );
+        }
+        row
+    };
+
+    let shadows = vec![
+        BoxShadow {
+            color: gpui::black().opacity(0.05),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: gpui::black().opacity(0.10),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(22.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ];
+
+    let mut bar = div()
+        .id("floating-selection-toolbar")
+        .h(px(toolbar_h))
+        .px(px(6.0))
+        .rounded(px(11.0))
+        .bg(ui.panel.opacity(0.96))
+        .border_1()
+        .border_color(ui.border)
+        .shadow(shadows)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        });
+
+    match kind {
+        FloatingToolbarKind::SingleText {
+            node_id,
+            style,
+            size,
+        } => {
+            let on_size = Rc::new(cb.on_set_text_size);
+            bar = bar.child(build_swatches(node_id, &style)).child(sep());
+            for (id, label, preset) in [
+                ("ftb-size-s", "小", TextSize::S),
+                ("ftb-size-m", "中", TextSize::M),
+                ("ftb-size-l", "大", TextSize::L),
+            ] {
+                let cb_sz = on_size.clone();
+                bar = bar.child(pill_btn(
+                    id,
+                    label,
+                    size == preset,
+                    Rc::new(move |window, cx| cb_sz(node_id, preset, window, cx)),
+                ));
+            }
+            bar = bar.child(sep()).child(play_btn()).child(delete_btn());
+        }
+        FloatingToolbarKind::SingleStyledCard { node_id, style } => {
+            bar = bar
+                .child(build_swatches(node_id, &style))
+                .child(sep())
+                .child(play_btn())
+                .child(delete_btn());
+        }
+        FloatingToolbarKind::SingleCode {
+            node_id,
+            lang,
+            line_numbers,
+        } => {
+            let on_lang = Rc::new(cb.on_set_code_lang);
+            let on_ln = Rc::new(cb.on_toggle_line_numbers);
+            for (id, short, target_lang) in [
+                ("ftb-lang-py", "Py", CodeLang::Python),
+                ("ftb-lang-ts", "TS", CodeLang::TypeScript),
+                ("ftb-lang-js", "JS", CodeLang::JavaScript),
+                ("ftb-lang-rs", "Rust", CodeLang::Rust),
+                ("ftb-lang-sh", "Sh", CodeLang::Shell),
+                ("ftb-lang-json", "JSON", CodeLang::Json),
+            ] {
+                let cb_l = on_lang.clone();
+                bar = bar.child(pill_btn(
+                    id,
+                    short,
+                    lang == target_lang,
+                    Rc::new(move |window, cx| cb_l(node_id, target_lang, window, cx)),
+                ));
+            }
+            bar = bar
+                .child(sep())
+                .child(pill_btn(
+                    "ftb-line-nums",
+                    "行号",
+                    line_numbers,
+                    Rc::new(move |window, cx| on_ln(node_id, !line_numbers, window, cx)),
+                ))
+                .child(sep())
+                .child(play_btn())
+                .child(delete_btn());
+        }
+        FloatingToolbarKind::SingleFree => {
+            bar = bar.child(delete_btn());
+        }
+        FloatingToolbarKind::Multi { count, node_count } => {
+            let on_connect = Rc::new(cb.on_connect_chain);
+            let on_merge = Rc::new(cb.on_merge_step);
+            bar = bar.child(
+                div()
+                    .px(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(text_muted)
+                    .child(format!("已选 {count} 个")),
+            );
+            if node_count >= 2 {
+                bar = bar
+                    .child(sep())
+                    .child(pill_btn("ftb-connect", "连线 L", false, on_connect))
+                    .child(pill_btn("ftb-merge", "合成一步 G", false, on_merge));
+            }
+            if node_count >= 1 {
+                bar = bar.child(sep()).child(play_btn()).child(delete_btn());
+            } else {
+                bar = bar.child(sep()).child(delete_btn());
+            }
+        }
+        FloatingToolbarKind::Edge {
+            edge_id,
+            from_side,
+            to_side,
+        } => {
+            let on_sides = Rc::new(cb.on_set_edge_sides);
+            let on_rev = Rc::new(cb.on_reverse_edge);
+
+            let sides = [
+                ("自动", Side::Auto),
+                ("上", Side::Top),
+                ("右", Side::Right),
+                ("下", Side::Bottom),
+                ("左", Side::Left),
+            ];
+
+            bar = bar.child(
+                div()
+                    .pl(px(6.0))
+                    .pr(px(3.0))
+                    .text_size(px(11.5))
+                    .text_color(text_muted)
+                    .child("起"),
+            );
+            for (idx, (label, side)) in sides.iter().copied().enumerate() {
+                let cb_s = on_sides.clone();
+                let is_active = from_side == side;
+                bar = bar.child(
+                    div()
+                        .id(("ftb-from-side", idx))
+                        .h(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .font_weight(if is_active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_active { accent } else { text_secondary })
+                        .cursor(CursorStyle::PointingHand)
+                        .when(is_active, |el| el.bg(active_bg))
+                        .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb_s(edge_id, side, to_side, window, cx);
+                        })
+                        .child(label),
+                );
+            }
+
+            bar = bar.child(sep()).child(
+                div()
+                    .pl(px(3.0))
+                    .pr(px(3.0))
+                    .text_size(px(11.5))
+                    .text_color(text_muted)
+                    .child("终"),
+            );
+            for (idx, (label, side)) in sides.iter().copied().enumerate() {
+                let cb_s = on_sides.clone();
+                let is_active = to_side == side;
+                bar = bar.child(
+                    div()
+                        .id(("ftb-to-side", idx))
+                        .h(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .font_weight(if is_active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_active { accent } else { text_secondary })
+                        .cursor(CursorStyle::PointingHand)
+                        .when(is_active, |el| el.bg(active_bg))
+                        .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb_s(edge_id, from_side, side, window, cx);
+                        })
+                        .child(label),
+                );
+            }
+
+            bar = bar
+                .child(sep())
+                .child(
+                    div()
+                        .id("ftb-edge-reverse")
+                        .h(px(28.0))
+                        .px(px(7.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_rev(edge_id, window, cx);
+                        })
+                        .child(icon_reverse(15.0, text_primary))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(text_primary)
+                                .child("反转"),
+                        ),
+                )
+                .child(delete_btn());
+        }
+    }
+
+    // Wide transparent centering container so the auto-sized pill centers accurately on `center_x`
+    // while clicks outside the panel pass through cleanly to the canvas.
+    div()
+        .absolute()
+        .top(px(top))
+        .left(px(center_x - 320.0))
+        .w(px(640.0))
+        .flex()
+        .justify_center()
+        .child(bar)
+        .into_any_element()
+}

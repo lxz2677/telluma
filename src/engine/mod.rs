@@ -1,6 +1,7 @@
 //! Pure-logic board engine (depends only on `model`; no GPUI dependency).
 
 pub mod camera;
+pub mod editor;
 pub mod geometry;
 pub mod highlight;
 pub mod history;
@@ -9,6 +10,17 @@ pub mod player;
 
 pub use camera::{
     Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM, Point2, Rect, Size2,
+};
+pub use editor::{
+    DRAG_MOVE_THRESHOLD_SCREEN_PX, EDGE_HIT_DISTANCE_SCREEN_PX, EditTool, EditorState,
+    FRAME_BORDER_HIT_SCREEN_PX, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
+    PORT_HIT_RADIUS_SCREEN_PX, PORT_HOVER_HALO_SCREEN_PX, PORT_OUTSET_SCREEN_PX,
+    RESIZE_EDGE_HIT_BAND_SCREEN_PX, RESIZE_HANDLE_HIT_RADIUS_SCREEN_PX, ResizeHandle,
+    SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX, Selectable, SnapGuide, SnapResult,
+    compute_resize_snap, compute_resized_rect, compute_snap, default_free_for_tool,
+    default_node_for_tool, frame_title_pill_rect, hit_test, hit_test_edge, hit_test_frame,
+    hit_test_port, hit_test_resize, node_port_world_pos, point_in_node_port_halo,
+    point_in_rotated_rect,
 };
 pub use geometry::{
     EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,
