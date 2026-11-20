@@ -1,9 +1,16 @@
 //! Crisp Retina vector UI icons drawn natively with GPUI's [`PathBuilder`].
 
+use std::path::Path;
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, StrokeOptions,
-    Window, canvas, point, prelude::*, px,
+    AnyElement, Bounds, Corners, Hsla, ImageFormat, LineCap, LineJoin, PathBuilder, PathStyle,
+    Pixels, RenderImage, StrokeOptions, SvgRenderer, Window, canvas, point, prelude::*, px, rgb,
+    size,
 };
+
+use crate::engine::aspect_fit_rect;
+use crate::model::SignaturePlatform;
 
 /// Render a filled right-pointing play triangle optically centered inside `size_px`.
 pub fn icon_play(size_px: f32, color: Hsla) -> AnyElement {
@@ -422,6 +429,548 @@ pub fn icon_reverse(size_px: f32, color: Hsla) -> AnyElement {
             window.paint_path(path, color);
         }
     })
+}
+
+/// Render a minimalist gear / settings icon (`⌘,`).
+pub fn icon_settings(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder((size_px * 0.1).clamp(1.3, 1.8));
+        // Outer ring (octagon approximation for clean gear body) + inner circle + 8 short teeth.
+        let cx = 12.0_f32;
+        let cy = 12.0_f32;
+        let inner_r = 3.0_f32;
+        let body_r = 6.6_f32;
+        let tooth_r = 9.2_f32;
+
+        // Inner circle
+        let segs = 16;
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let p = norm(b, cx + inner_r * a.cos(), cy + inner_r * a.sin());
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
+        }
+        // Body circle
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let p = norm(b, cx + body_r * a.cos(), cy + body_r * a.sin());
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
+        }
+        // 8 evenly spaced gear teeth
+        for k in 0..8 {
+            let a = (k as f32 / 8.0) * std::f32::consts::TAU;
+            pb.move_to(norm(b, cx + body_r * a.cos(), cy + body_r * a.sin()));
+            pb.line_to(norm(b, cx + tooth_r * a.cos(), cy + tooth_r * a.sin()));
+        }
+
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Render a clean creator / signature badge icon.
+pub fn icon_signature(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder((size_px * 0.1).clamp(1.3, 1.8));
+        // Head circle
+        let segs = 14;
+        for i in 0..=segs {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            let p = norm(b, 12.0 + 3.5 * a.cos(), 8.0 + 3.5 * a.sin());
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
+        }
+        // Shoulders arc
+        pb.move_to(norm(b, 5.0, 19.5));
+        pb.curve_to(norm(b, 19.0, 19.5), norm(b, 12.0, 13.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Render a clean downward chevron (`⌄`) for dropdown triggers.
+pub fn icon_chevron_down(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        pb.move_to(norm(b, 6.5, 9.5));
+        pb.line_to(norm(b, 12.0, 15.0));
+        pb.line_to(norm(b, 17.5, 9.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Render a minimal upload arrow-tray icon for custom signature logos.
+pub fn icon_upload(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        pb.move_to(norm(b, 12.0, 15.5));
+        pb.line_to(norm(b, 12.0, 6.0));
+        pb.move_to(norm(b, 8.2, 9.8));
+        pb.line_to(norm(b, 12.0, 6.0));
+        pb.line_to(norm(b, 15.8, 9.8));
+        pb.move_to(norm(b, 5.5, 18.0));
+        pb.line_to(norm(b, 18.5, 18.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Settings tab icon: General (`通用`) — clean two-row SF-Symbols-style sliders.
+pub fn icon_tab_general(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let s = f32::from(b.size.width) / 24.0;
+        let mut pb = stroke_builder(1.65);
+
+        // Top slider: track left & right of circular thumb at (9.0, 8.5), r=2.35
+        pb.move_to(norm(b, 4.0, 8.5));
+        pb.line_to(norm(b, 6.65, 8.5));
+        pb.move_to(norm(b, 11.35, 8.5));
+        pb.line_to(norm(b, 20.0, 8.5));
+        push_circle(&mut pb, ox + 9.0 * s, oy + 8.5 * s, 2.35 * s);
+
+        // Bottom slider: track left & right of circular thumb at (15.0, 15.5), r=2.35
+        pb.move_to(norm(b, 4.0, 15.5));
+        pb.line_to(norm(b, 12.65, 15.5));
+        pb.move_to(norm(b, 17.35, 15.5));
+        pb.line_to(norm(b, 20.0, 15.5));
+        push_circle(&mut pb, ox + 15.0 * s, oy + 15.5 * s, 2.35 * s);
+
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Settings tab icon: Signature (`署名`) — two minimal header lines + handwritten signature stroke.
+pub fn icon_tab_signature(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Subtle name/label lines above
+        pb.move_to(norm(b, 4.8, 6.2));
+        pb.line_to(norm(b, 13.8, 6.2));
+        pb.move_to(norm(b, 4.8, 10.0));
+        pb.line_to(norm(b, 10.6, 10.0));
+        // Expressive handwritten cursive signature curve
+        pb.move_to(norm(b, 4.5, 18.8));
+        pb.cubic_bezier_to(
+            norm(b, 11.4, 13.0),
+            norm(b, 7.2, 17.8),
+            norm(b, 9.0, 13.0),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 14.3, 17.6),
+            norm(b, 13.2, 13.0),
+            norm(b, 12.1, 17.6),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 19.6, 15.2),
+            norm(b, 16.0, 17.6),
+            norm(b, 17.4, 15.8),
+        );
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Settings tab icon: Playback (`播放`) — crisp outlined play-in-circle (`play.circle` style).
+pub fn icon_tab_play(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let s = f32::from(b.size.width) / 24.0;
+        let mut pb = stroke_builder(1.65);
+        push_circle(&mut pb, ox + 12.0 * s, oy + 12.0 * s, 8.3 * s);
+        // Optically centered outlined play triangle
+        pb.move_to(norm(b, 10.0, 8.6));
+        pb.line_to(norm(b, 15.8, 12.0));
+        pb.line_to(norm(b, 10.0, 15.4));
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Decode a custom signature icon file on disk into a GPU [`RenderImage`].
+pub fn decode_icon_file(path: &Path, svg_renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
+    let bytes = std::fs::read(path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "webp" => ImageFormat::Webp,
+        "gif" => ImageFormat::Gif,
+        "bmp" => ImageFormat::Bmp,
+        "tif" | "tiff" => ImageFormat::Tiff,
+        "ico" => ImageFormat::Ico,
+        "svg" => ImageFormat::Svg,
+        _ => return None,
+    };
+    gpui::Image::from_bytes(format, bytes)
+        .to_image_data(svg_renderer)
+        .ok()
+}
+
+/// Paint a decoded custom signature logo with aspect-fit preservation inside a `size_px` square.
+pub fn render_icon_image(img: Arc<RenderImage>, size_px: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let nat = img.size(0);
+            let draw_bounds = if nat.width.0 > 0 && nat.height.0 > 0 {
+                let (dx, dy, dw, dh) = aspect_fit_rect(
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                    nat.width.0 as f32,
+                    nat.height.0 as f32,
+                );
+                Bounds::new(
+                    point(
+                        px(f32::from(bounds.origin.x) + dx),
+                        px(f32::from(bounds.origin.y) + dy),
+                    ),
+                    size(px(dw), px(dh)),
+                )
+            } else {
+                bounds
+            };
+            let _ = window.paint_image(
+                draw_bounds,
+                draw_bounds,
+                Corners::all(px(3.0)),
+                img.clone(),
+                0,
+                false,
+            );
+        },
+    )
+    .w(px(size_px))
+    .h(px(size_px))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
+/// Render an official-style built-in vector logo for a [`SignaturePlatform`] at `height_px`.
+///
+/// - `YouTube`: official YouTube Play Button (`#FF0000` curved squircle + centered white triangle).
+/// - `X`: official X double-stroke mark on `#0F1419` rounded badge.
+/// - Other built-in platforms use clean Retina vector marks in matching proportions.
+pub fn icon_platform(platform: SignaturePlatform, height_px: f32) -> AnyElement {
+    let width_px = match platform {
+        SignaturePlatform::YouTube => (height_px * 1.40).round(),
+        _ => height_px.round(),
+    };
+
+    canvas(
+        |_, _, _| (),
+        move |b: Bounds<Pixels>, (), window, _cx| {
+            let ox = f32::from(b.origin.x);
+            let oy = f32::from(b.origin.y);
+            let w = f32::from(b.size.width);
+            let h = f32::from(b.size.height);
+            let white: Hsla = gpui::white();
+
+            match platform {
+                SignaturePlatform::YouTube => {
+                    // Official YouTube Play Button silhouette in 28x20 coordinates.
+                    let sx = w / 28.0;
+                    let sy = h / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * sx), px(oy + y * sy));
+
+                    let mut bg = PathBuilder::fill();
+                    bg.move_to(pt(14.0, 0.4));
+                    bg.cubic_bezier_to(pt(24.6, 1.4), pt(20.5, 0.4), pt(23.5, 0.7));
+                    bg.cubic_bezier_to(pt(27.6, 10.0), pt(26.6, 2.5), pt(27.6, 5.4));
+                    bg.cubic_bezier_to(pt(24.6, 18.6), pt(27.6, 14.6), pt(26.6, 17.5));
+                    bg.cubic_bezier_to(pt(14.0, 19.6), pt(23.5, 19.3), pt(20.5, 19.6));
+                    bg.cubic_bezier_to(pt(3.4, 18.6), pt(7.5, 19.6), pt(4.5, 19.3));
+                    bg.cubic_bezier_to(pt(0.4, 10.0), pt(1.4, 17.5), pt(0.4, 14.6));
+                    bg.cubic_bezier_to(pt(3.4, 1.4), pt(0.4, 5.4), pt(1.4, 2.5));
+                    bg.cubic_bezier_to(pt(14.0, 0.4), pt(4.5, 0.7), pt(7.5, 0.4));
+                    bg.close();
+                    if let Ok(path) = bg.build() {
+                        window.paint_path(path, Hsla::from(rgb(0xFF0000)));
+                    }
+
+                    // Optically centered crisp white play triangle.
+                    let mut tri = PathBuilder::fill();
+                    tri.add_polygon(&[pt(11.1, 5.8), pt(18.6, 10.0), pt(11.1, 14.2)], true);
+                    if let Ok(path) = tri.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::X => {
+                    // Official X brand badge (`#0F1419`) + authentic double-stroke X geometry.
+                    let dark: Hsla = rgb(0x0F1419).into();
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, dark);
+
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+
+                    // Thin right-to-left diagonal slash (`/`)
+                    let mut slash = PathBuilder::fill();
+                    slash.add_polygon(
+                        &[
+                            pt(14.1, 4.4),
+                            pt(15.7, 4.4),
+                            pt(5.9, 15.6),
+                            pt(4.3, 15.6),
+                        ],
+                        true,
+                    );
+                    if let Ok(path) = slash.build() {
+                        window.paint_path(path, white);
+                    }
+
+                    // Bold left-to-right diagonal (`\`) outer white parallelogram
+                    let mut outer = PathBuilder::fill();
+                    outer.add_polygon(
+                        &[
+                            pt(4.3, 4.4),
+                            pt(8.2, 4.4),
+                            pt(15.8, 15.6),
+                            pt(11.9, 15.6),
+                        ],
+                        true,
+                    );
+                    if let Ok(path) = outer.build() {
+                        window.paint_path(path, white);
+                    }
+
+                    // Inner cutout matching X's official hollow stroke
+                    let mut inner = PathBuilder::fill();
+                    inner.add_polygon(
+                        &[
+                            pt(5.75, 5.5),
+                            pt(7.25, 5.5),
+                            pt(14.35, 14.5),
+                            pt(12.85, 14.5),
+                        ],
+                        true,
+                    );
+                    if let Ok(path) = inner.build() {
+                        window.paint_path(path, dark);
+                    }
+                }
+                SignaturePlatform::Bilibili => {
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, rgb(0x00AEEC).into());
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+                    let mut pb = stroke_builder((1.45 * s).max(1.1));
+                    // Mini TV body
+                    push_rounded_rect(&mut pb, ox + 4.2 * s, oy + 7.2 * s, 11.6 * s, 8.2 * s, 2.0 * s);
+                    // Twin antennae
+                    pb.move_to(pt(6.8, 4.7));
+                    pb.line_to(pt(8.7, 7.2));
+                    pb.move_to(pt(13.2, 4.7));
+                    pb.line_to(pt(11.3, 7.2));
+                    // Screen eyes
+                    pb.move_to(pt(7.8, 10.4));
+                    pb.line_to(pt(7.8, 12.1));
+                    pb.move_to(pt(12.2, 10.4));
+                    pb.line_to(pt(12.2, 12.1));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::Douyin => {
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, rgb(0x161823).into());
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+                    let mut pb = stroke_builder((1.7 * s).max(1.2));
+                    // Musical note loop + stem + upper hook
+                    push_circle(&mut pb, ox + 8.6 * s, oy + 13.0 * s, 2.5 * s);
+                    pb.move_to(pt(11.1, 13.0));
+                    pb.line_to(pt(11.1, 4.8));
+                    pb.cubic_bezier_to(pt(14.8, 8.2), pt(11.4, 7.0), pt(13.0, 8.2));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::Xiaohongshu => {
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, rgb(0xFF2442).into());
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+                    let mut pb = stroke_builder((1.45 * s).max(1.1));
+                    // Stylized little red book silhouette
+                    push_rounded_rect(&mut pb, ox + 5.2 * s, oy + 4.4 * s, 9.6 * s, 11.2 * s, 1.8 * s);
+                    pb.move_to(pt(7.6, 8.2));
+                    pb.line_to(pt(12.4, 8.2));
+                    pb.move_to(pt(7.6, 11.4));
+                    pb.line_to(pt(11.2, 11.4));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::Website => {
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, rgb(0x1D1D1F).into());
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+                    let mut pb = stroke_builder((1.35 * s).max(1.0));
+                    push_circle(&mut pb, ox + 10.0 * s, oy + 10.0 * s, 5.4 * s);
+                    pb.move_to(pt(4.7, 10.0));
+                    pb.line_to(pt(15.3, 10.0));
+                    pb.move_to(pt(10.0, 4.6));
+                    pb.cubic_bezier_to(pt(10.0, 15.4), pt(12.8, 6.8), pt(12.8, 13.2));
+                    pb.move_to(pt(10.0, 4.6));
+                    pb.cubic_bezier_to(pt(10.0, 15.4), pt(7.2, 6.8), pt(7.2, 13.2));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::Email => {
+                    paint_rounded_badge(window, ox, oy, w, h, h * 0.24, rgb(0x1D1D1F).into());
+                    let s = w / 20.0;
+                    let pt = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+                    let mut pb = stroke_builder((1.4 * s).max(1.0));
+                    push_rounded_rect(&mut pb, ox + 4.3 * s, oy + 6.0 * s, 11.4 * s, 8.0 * s, 1.4 * s);
+                    pb.move_to(pt(4.8, 6.7));
+                    pb.line_to(pt(10.0, 10.8));
+                    pb.line_to(pt(15.2, 6.7));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, white);
+                    }
+                }
+                SignaturePlatform::TextOnly | SignaturePlatform::Custom => {}
+            }
+        },
+    )
+    .w(px(width_px))
+    .h(px(height_px))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
+fn paint_rounded_badge(
+    window: &mut Window,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: Hsla,
+) {
+    let mut pb = PathBuilder::fill();
+    push_rounded_rect(&mut pb, x, y, w, h, r);
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    const KAPPA: f32 = 0.552_284_8;
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let k = r * KAPPA;
+    pb.move_to(point(px(x + r), px(y)));
+    pb.line_to(point(px(x + w - r), px(y)));
+    pb.cubic_bezier_to(
+        point(px(x + w), px(y + r)),
+        point(px(x + w - r + k), px(y)),
+        point(px(x + w), px(y + r - k)),
+    );
+    pb.line_to(point(px(x + w), px(y + h - r)));
+    pb.cubic_bezier_to(
+        point(px(x + w - r), px(y + h)),
+        point(px(x + w), px(y + h - r + k)),
+        point(px(x + w - r + k), px(y + h)),
+    );
+    pb.line_to(point(px(x + r), px(y + h)));
+    pb.cubic_bezier_to(
+        point(px(x), px(y + h - r)),
+        point(px(x + r - k), px(y + h)),
+        point(px(x), px(y + h - r + k)),
+    );
+    pb.line_to(point(px(x), px(y + r)));
+    pb.cubic_bezier_to(
+        point(px(x + r), px(y)),
+        point(px(x), px(y + r - k)),
+        point(px(x + r - k), px(y)),
+    );
+    pb.close();
+}
+
+/// Render the Telluma brand emblem (`52×52` viewBox): a hollow starting node connected by a
+/// graceful narrative curve to a glowing solid destination node ("把一件事讲清楚").
+pub fn icon_telluma_logo(size_px: f32, stroke_color: Hsla, node_fill: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let s = f32::from(b.size.width) / 52.0;
+        let p = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+
+        // 1. Soft luminous halo behind the illuminated destination node ("Luma").
+        let mut halo = PathBuilder::fill();
+        push_circle(&mut halo, ox + 35.5 * s, oy + 34.5 * s, 11.4 * s);
+        if let Ok(path) = halo.build() {
+            window.paint_path(path, node_fill.opacity(0.22));
+        }
+
+        // 2. Starting node (hollow circle) + curved narrative connector.
+        let stroke_w = (3.25 * s).max(1.5);
+        let mut stroke = stroke_builder(stroke_w);
+        push_circle(&mut stroke, ox + 17.5 * s, oy + 17.5 * s, 7.8 * s);
+        stroke.move_to(p(23.5, 22.8));
+        stroke.cubic_bezier_to(p(30.6, 28.8), p(27.4, 24.4), p(29.4, 26.4));
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, stroke_color);
+        }
+
+        // 3. Illuminated destination node (solid warm canvas-cream circle).
+        let mut dot = PathBuilder::fill();
+        push_circle(&mut dot, ox + 35.5 * s, oy + 34.5 * s, 8.2 * s);
+        if let Ok(path) = dot.build() {
+            window.paint_path(path, node_fill);
+        }
+    })
+}
+
+fn push_circle(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32) {
+    const KAPPA: f32 = 0.552_284_8;
+    let k = r * KAPPA;
+    pb.move_to(point(px(cx + r), px(cy)));
+    pb.cubic_bezier_to(
+        point(px(cx), px(cy + r)),
+        point(px(cx + r), px(cy + k)),
+        point(px(cx + k), px(cy + r)),
+    );
+    pb.cubic_bezier_to(
+        point(px(cx - r), px(cy)),
+        point(px(cx - k), px(cy + r)),
+        point(px(cx - r), px(cy + k)),
+    );
+    pb.cubic_bezier_to(
+        point(px(cx), px(cy - r)),
+        point(px(cx - r), px(cy - k)),
+        point(px(cx - k), px(cy - r)),
+    );
+    pb.cubic_bezier_to(
+        point(px(cx + r), px(cy)),
+        point(px(cx + k), px(cy - r)),
+        point(px(cx + r), px(cy - k)),
+    );
+    pb.close();
 }
 
 fn stroke_builder(width: f32) -> PathBuilder {

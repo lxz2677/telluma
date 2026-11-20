@@ -175,6 +175,12 @@ impl TextField {
         &self.content
     }
 
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     /// Update live scaled font size, wrap width, and optional Markdown theme on camera zoom changes.
     pub fn sync_metrics(
         &mut self,

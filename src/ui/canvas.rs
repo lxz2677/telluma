@@ -4,37 +4,47 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, BoxShadow, Context, Corners, CursorStyle, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, PinchEvent, Pixels, Point, RenderImage, Rgba,
-    ScrollDelta, ScrollEvent, Subscription, Task, Window, WindowControlArea, actions, canvas, div,
-    fill, point, prelude::*, px, size,
+    App, Bounds, BoxShadow, ClipboardEntry, Context, Corners, CursorStyle, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, Hsla, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathPromptOptions,
+    PinchEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, Subscription, Task,
+    Window, WindowControlArea, actions, canvas, div, fill, point, prelude::*, px, size,
 };
 use image::{Frame, RgbaImage};
 
 use crate::engine::{
-    BoardStore, Camera, CameraTransition, CodeSpan, DRAG_MOVE_THRESHOLD_SCREEN_PX, EditTool,
-    EdgeGeometry, EdgePlayVisual, EditorState, EscapeOutcome, HitTarget,
-    PORT_DRAG_THRESHOLD_SCREEN_PX, PlayerState, Point2, Rect, ResizeHandle, Selectable, Size2,
-    SnapGuide, compute_edges, compute_resize_snap, compute_resized_rect, compute_snap,
-    default_free_for_tool, default_node_for_tool, highlight_code_lines, hit_test,
-    node_port_world_pos, point_in_rotated_rect,
+    AssetStore, BoardStore, Camera, CameraTransition, CodeSpan, DRAG_MOVE_THRESHOLD_SCREEN_PX,
+    DocumentSession, EditTool, EdgeGeometry, EdgePlayVisual, EditorState, EscapeOutcome, HitTarget,
+    PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
+    Selectable, Size2, SnapGuide, classify_pasted_text, compute_edges, compute_resize_snap,
+    compute_resized_rect, compute_snap, default_documents_dir, default_free_for_tool,
+    default_node_for_tool, display_name_from_path, ensure_telluma_extension, highlight_code_lines,
+    hit_test, is_supported_image_extension, load_archive, node_port_world_pos,
+    point_in_rotated_rect, rename_board_file, save_archive,
 };
-use crate::model::{Board, EdgeId, FreeContent, FreeId, NodeContent, NodeId, Side};
+use crate::model::{
+    Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
+    SignaturePlatform, StyleId, TemplateId, TextSize,
+};
 use crate::theme::{Template, UiTheme};
 
+use super::app_state::{global_settings, open_settings_window};
 use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::edit_chrome::{
     FloatingToolbarKind, MenuEntry, ToolbarCallbacks, render_empty_canvas_hint,
     render_floating_toolbar, render_popup_menu, render_tool_strip,
 };
-use super::icons::{icon_minus, icon_play, icon_plus, icon_redo, icon_undo};
+use super::icons::{
+    decode_icon_file, icon_minus, icon_platform, icon_play, icon_plus, icon_redo, icon_settings,
+    icon_undo, render_icon_image,
+};
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
     render_inline_editor,
@@ -51,9 +61,11 @@ use super::order_panel::{
 };
 use super::play_anim::PlayAnimState;
 use super::play_hud::{HudCallbacks, render_play_hud};
+use super::settings_window::SettingsTab;
 use super::text_field::{
-    EnterMode, TextField, TextFieldEvent, register_text_field_keybindings,
+    EnterMode, TextField, TextFieldConfig, TextFieldEvent, register_text_field_keybindings,
 };
+use super::thumbnail::render_board_thumbnail_png;
 
 /// Number of dots per side in the pre-baked Retina GPU tile (`12 × 12 = 144` dots per sprite).
 const TILE_DOT_COUNT: u32 = 12;
@@ -65,10 +77,19 @@ const VECTOR_DOT_SPACING_THRESHOLD: f32 = 36.0;
 const HUD_TRIGGER_BOTTOM_PX: f32 = 90.0;
 /// Duration (seconds) a lightweight bottom status toast stays visible.
 const TOAST_DURATION_SECS: f64 = 1.6;
+/// Debounce delay (seconds) after the last edit before autosaving to disk (`docs/app-shell.md`).
+const AUTOSAVE_DEBOUNCE_SECS: f64 = 1.0;
+/// Maximum interval (seconds) during continuous edits before forcing an autosave flush.
+const AUTOSAVE_MAX_DELAY_SECS: f64 = 10.0;
 
 actions!(
     canvas,
     [
+        NewBoard,
+        OpenBoard,
+        SaveBoard,
+        SaveBoardAs,
+        RenameBoard,
         ZoomIn,
         ZoomOut,
         FitToWindow,
@@ -77,7 +98,9 @@ actions!(
         ToggleFullscreen,
         EditUndo,
         EditRedo,
+        EditPaste,
         EditDelete,
+        SelectAll,
         EditEscape,
         EditText,
         ToolSelect,
@@ -100,7 +123,11 @@ actions!(
 pub fn register_canvas_keybindings(cx: &mut App) {
     register_text_field_keybindings(cx);
     cx.bind_keys([
-        // Shared
+        // Shared file & window shortcuts
+        KeyBinding::new("cmd-n", NewBoard, Some("Canvas")),
+        KeyBinding::new("cmd-o", OpenBoard, Some("Canvas")),
+        KeyBinding::new("cmd-s", SaveBoard, Some("Canvas")),
+        KeyBinding::new("shift-cmd-s", SaveBoardAs, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
         // Edit mode
         KeyBinding::new("cmd-=", ZoomIn, Some("Edit")),
@@ -111,6 +138,8 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("alt-cmd-enter", PlayFromSelected, Some("Edit")),
         KeyBinding::new("cmd-z", EditUndo, Some("Edit")),
         KeyBinding::new("shift-cmd-z", EditRedo, Some("Edit")),
+        KeyBinding::new("cmd-v", EditPaste, Some("Edit")),
+        KeyBinding::new("cmd-a", SelectAll, Some("Edit")),
         KeyBinding::new("backspace", EditDelete, Some("Edit")),
         KeyBinding::new("delete", EditDelete, Some("Edit")),
         KeyBinding::new("escape", EditEscape, Some("Edit")),
@@ -207,6 +236,14 @@ struct PlayRuntime {
     hovering_clickable_node: bool,
 }
 
+/// Decoded GPU texture + natural pixel dimensions for one embedded `.telluma` image asset.
+#[derive(Clone)]
+struct DecodedAssetImage {
+    image: Arc<RenderImage>,
+    pixel_w: u32,
+    pixel_h: u32,
+}
+
 /// Interactive infinite-canvas view supporting both edit and playback modes.
 pub struct CanvasView {
     focus_handle: FocusHandle,
@@ -242,25 +279,64 @@ pub struct CanvasView {
     order_layout: Rc<RefCell<OrderPanelLayout>>,
     /// Active alignment snap guide lines while dragging or resizing.
     snap_guides: Vec<SnapGuide>,
+    /// Embedded image bytes for the open `.telluma` archive.
+    assets: AssetStore,
+    /// Decoded GPU textures for embedded image assets (keyed by `assets/<sha256>.<ext>`).
+    decoded_images: HashMap<String, DecodedAssetImage>,
+    /// Natural pixel dimensions `(w, h)` of decoded image assets (drives aspect-ratio layout).
+    image_dims: HashMap<String, (u32, u32)>,
+    /// Most recent pointer position in screen coordinates (used as `⌘V` paste anchor).
+    last_pointer_screen: Option<Point<Pixels>>,
+    /// Persistence state for the open document (file path, draft flag, saved revision).
+    doc_session: DocumentSession,
+    /// Timestamp when the current unsaved edit streak began (enforces the 10s autosave ceiling).
+    dirty_since: Option<Instant>,
+    /// Revision tag for which an autosave debounce timer was last scheduled.
+    last_autosave_scheduled_rev: u64,
+    /// Active 1-second debounce autosave timer.
+    _autosave_timer: Option<Task<()>>,
+    /// Active async file Open/Save dialog task (keeps receiver alive while modal is open).
+    _file_dialog_task: Option<Task<()>>,
     /// Transient bottom-center status toast (e.g. `"已撤销"`, `"已重做"`).
     toast_message: Option<String>,
     _toast_timer: Option<Task<()>>,
+    /// Active inline board-title rename field mounted inside the top titlebar.
+    title_rename_field: Option<(Entity<TextField>, Vec<Subscription>)>,
+    /// Whether the per-canvas signature settings popover is open (edit mode only).
+    signature_popover_open: bool,
+    /// Decoded custom logo textures referenced by global `AppSettings::signature`.
+    signature_custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
+    /// Live subscription to global `SettingsStore` so signature edits reflect immediately.
+    _settings_sub: Option<Subscription>,
     /// Present when playback mode is active.
     play: Option<PlayRuntime>,
 }
 
 impl CanvasView {
     pub fn new(board: Board, cx: &mut Context<Self>) -> Self {
+        let session = DocumentSession::new_draft(0, None);
+        Self::new_with_session(board, AssetStore::new(), session, cx)
+    }
+
+    pub fn new_with_session(
+        board: Board,
+        assets: AssetStore,
+        mut doc_session: DocumentSession,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let template = Template::for_id(board.template);
         let dot_tile = build_dot_grid_tile(template.dot_color);
         let store = BoardStore::new(board);
         let highlight_cache = build_highlight_cache(store.board());
         let mut card_cache = CardTextureCache::new();
-        let node_rects_cache = card_cache.node_rects(store.board(), &template, &highlight_cache);
+        let image_dims = HashMap::new();
+        let node_rects_cache =
+            card_cache.node_rects(store.board(), &template, &highlight_cache, &image_dims);
         let edge_cache = compute_edges(store.board(), &node_rects_cache);
         let caches_rev = store.revision();
+        doc_session.saved_revision = caches_rev;
 
-        Self {
+        let mut view = Self {
             focus_handle: cx.focus_handle(),
             store,
             template,
@@ -283,10 +359,1144 @@ impl CanvasView {
             order_drag: None,
             order_layout: Rc::new(RefCell::new(OrderPanelLayout::default())),
             snap_guides: Vec::new(),
+            assets,
+            decoded_images: HashMap::new(),
+            image_dims,
+            last_pointer_screen: None,
+            doc_session,
+            dirty_since: None,
+            last_autosave_scheduled_rev: caches_rev,
+            _autosave_timer: None,
+            _file_dialog_task: None,
             toast_message: None,
             _toast_timer: None,
+            title_rename_field: None,
+            signature_popover_open: false,
+            signature_custom_icons: HashMap::new(),
+            _settings_sub: None,
             play: None,
+        };
+        if let Some(settings_store) = global_settings(cx) {
+            let sub = cx.observe(&settings_store, |this, _, cx| {
+                this.sync_signature_custom_icons(cx);
+                cx.notify();
+            });
+            view._settings_sub = Some(sub);
         }
+        view.sync_signature_custom_icons(cx);
+        view
+    }
+
+    /// Decode any custom logo files referenced by global `AppSettings::signature` into GPU cache.
+    fn sync_signature_custom_icons(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = global_settings(cx) else {
+            return;
+        };
+        let items = store.read(cx).settings().signature.items.clone();
+        let svg_renderer = cx.svg_renderer();
+        for item in &items {
+            let Some(path) = &item.custom_icon else {
+                continue;
+            };
+            if self.signature_custom_icons.contains_key(path) {
+                continue;
+            }
+            if let Some(img) = decode_icon_file(path, svg_renderer.clone()) {
+                self.signature_custom_icons.insert(path.clone(), img);
+            }
+        }
+    }
+
+    /// Begin inline renaming the board title right inside the top titlebar.
+    fn start_title_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            return;
+        }
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.signature_popover_open = false;
+
+        let current = self.doc_session.display_title();
+        let ui = self.ui_theme;
+        let cfg = TextFieldConfig {
+            placeholder: "输入画布名称".into(),
+            multiline: false,
+            enter_mode: EnterMode::EmitEvent,
+            tab_spaces: None,
+            font_family: ".SystemUIFont",
+            font_size_px: 13.0,
+            font_weight: FontWeight::MEDIUM,
+            line_height_ratio: 1.3,
+            text_color: ui.text,
+            placeholder_color: ui.text_3,
+            accent_color: ui.accent,
+            borderless: false,
+            field_bg: gpui::white(),
+            field_border: ui.accent,
+            wrap_width_px: None,
+            markdown_theme: None,
+        };
+        let field = cx.new(|cx| {
+            let mut tf = TextField::new(current, cfg, cx);
+            tf.select_all(cx);
+            tf
+        });
+        let sub = cx.subscribe_in(&field, window, |this, _tf, ev, window, cx| match ev {
+            TextFieldEvent::SubmitEnter => {
+                this.commit_title_rename(window, cx);
+            }
+            TextFieldEvent::CommitEdit => {
+                this.cancel_title_rename(window, cx);
+            }
+            TextFieldEvent::Changed(_) => {}
+        });
+        let fh = field.focus_handle(cx);
+        self.title_rename_field = Some((field, vec![sub]));
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn cancel_title_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_rename_field.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn commit_title_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((field, _subs)) = self.title_rename_field.take() else {
+            return false;
+        };
+        window.focus(&self.focus_handle, cx);
+        let raw = field.read(cx).text().trim().to_string();
+        if raw.is_empty() || raw == self.doc_session.display_title() {
+            cx.notify();
+            return true;
+        }
+
+        if self.doc_session.is_draft {
+            self.doc_session.draft_label = Some(raw.clone());
+            window.set_window_title(&raw);
+            self.show_toast(format!("已重命名为「{raw}」"), cx);
+            cx.notify();
+            return true;
+        }
+
+        // Flush any dirty edits before renaming the backing `.telluma` file on disk.
+        self.flush_current_before_switch(cx);
+        let old_path = self.doc_session.path.clone();
+        match rename_board_file(&old_path, &raw) {
+            Ok(new_path) => {
+                let new_title = display_name_from_path(&new_path);
+                self.doc_session.path = new_path.clone();
+                window.set_window_title(&new_title);
+                if let Some(store) = global_settings(cx) {
+                    let title_for_recent = new_title.clone();
+                    store.update(cx, |s, cx| {
+                        s.update_and_save(cx, |cfg| {
+                            cfg.rename_recent_file(&old_path, new_path, title_for_recent);
+                        });
+                    });
+                }
+                self.show_toast(format!("已重命名为「{new_title}」"), cx);
+            }
+            Err(err) => {
+                self.show_toast(err, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_rename_board(&mut self, _: &RenameBoard, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_title_rename(window, cx);
+    }
+
+    fn on_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() || self.inline_edit.is_some() || self.title_rename_field.is_some() {
+            return;
+        }
+        self.active_menu = None;
+        self.signature_popover_open = false;
+        let items: Vec<Selectable> = self
+            .store
+            .board()
+            .nodes
+            .iter()
+            .map(|n| Selectable::Node(n.id))
+            .chain(self.store.board().frees.iter().map(|f| Selectable::Free(f.id)))
+            .collect();
+        self.editor.select_many(items);
+        cx.notify();
+    }
+
+    /// Render the screen-corner creator signature watermark (and in Edit mode, its clickable
+    /// per-canvas visibility & corner override popover).
+    fn render_signature_overlay(&self, is_playing: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let sig_settings = global_settings(cx)?.read(cx).settings().signature.clone();
+        let active_items: Vec<_> = sig_settings
+            .items
+            .iter()
+            .filter(|i| i.enabled && (!i.name.trim().is_empty() || !i.handle.trim().is_empty()))
+            .collect();
+        if active_items.is_empty() {
+            return None;
+        }
+
+        let board_sig = self.store.board().signature;
+        if is_playing && !board_sig.visible {
+            return None;
+        }
+
+        let corner = board_sig.position.unwrap_or(sig_settings.default_position);
+        let (font_px, icon_px, item_gap) = match sig_settings.size {
+            TextSize::S => (12.0_f32, 15.0_f32, 10.0_f32),
+            TextSize::M => (13.5_f32, 17.0_f32, 12.0_f32),
+            TextSize::L => (15.5_f32, 20.0_f32, 14.0_f32),
+        };
+        let ui = self.ui_theme;
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let tmpl = &self.template;
+        let ink = tmpl.card_style(&StyleId::default()).text;
+        let sub_ink = tmpl.card_style(&StyleId::default()).tag;
+
+        // Build the signature items stack (column by default, or horizontal row per Settings).
+        let is_column = sig_settings.layout == SignatureLayout::Column;
+        let icon_slot_w = (icon_px * 1.40).round();
+        let has_any_icon = active_items.iter().any(|it| match it.platform {
+            SignaturePlatform::TextOnly => false,
+            SignaturePlatform::Custom => it
+                .custom_icon
+                .as_ref()
+                .is_some_and(|p| self.signature_custom_icons.contains_key(p)),
+            _ => true,
+        });
+        let mut badge_row = div()
+            .id("canvas-signature-overlay")
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .flex();
+        badge_row = if is_column {
+            badge_row
+                .flex_col()
+                .items_start()
+                .gap(px((item_gap * 0.55).max(5.0)))
+        } else {
+            badge_row.flex_row().items_center().gap(px(item_gap))
+        };
+
+        if !is_playing {
+            badge_row = badge_row
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(gpui::white().opacity(0.65)))
+                .when(self.signature_popover_open, |el| {
+                    el.bg(gpui::white().opacity(0.85))
+                        .border_1()
+                        .border_color(ui.border)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.active_menu = None;
+                        this.signature_popover_open = !this.signature_popover_open;
+                        cx.notify();
+                    }),
+                );
+        }
+
+        if board_sig.visible {
+            for it in &active_items {
+                let mut item_el = div().flex().flex_row().items_center().gap(px(6.0));
+                let icon_opt = if it.platform == SignaturePlatform::Custom {
+                    it.custom_icon
+                        .as_ref()
+                        .and_then(|p| self.signature_custom_icons.get(p))
+                        .cloned()
+                        .map(|img| render_icon_image(img, icon_px))
+                } else if it.platform != SignaturePlatform::TextOnly {
+                    Some(icon_platform(it.platform, icon_px))
+                } else {
+                    None
+                };
+                if is_column && has_any_icon {
+                    let mut slot = div()
+                        .w(px(icon_slot_w))
+                        .h(px(icon_px))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center();
+                    if let Some(icon) = icon_opt {
+                        slot = slot.child(icon);
+                    }
+                    item_el = item_el.child(slot);
+                } else if let Some(icon) = icon_opt {
+                    item_el = item_el.child(icon);
+                }
+                if !it.name.trim().is_empty() {
+                    item_el = item_el.child(
+                        div()
+                            .text_size(px(font_px))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink)
+                            .child(it.name.trim().to_string()),
+                    );
+                }
+                if !it.handle.trim().is_empty() {
+                    item_el = item_el.child(
+                        div()
+                            .text_size(px(font_px - 0.5))
+                            .text_color(sub_ink)
+                            .child(it.handle.trim().to_string()),
+                    );
+                }
+                badge_row = badge_row.child(item_el);
+            }
+        } else {
+            badge_row = badge_row
+                .bg(gpui::white().opacity(0.55))
+                .border_1()
+                .border_color(ui.border)
+                .text_size(px(12.0))
+                .text_color(ui.text_3)
+                .child("署名已隐藏");
+        }
+
+        // Compute screen-corner anchor (offset away from Edit-mode toolbars; crisp 22px in Play).
+        let left_inset = if !is_playing && self.order_panel_open {
+            ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0
+        } else {
+            24.0
+        };
+        let top_inset = if is_playing {
+            22.0
+        } else {
+            match corner {
+                Corner::TopLeft => 92.0,
+                Corner::TopRight => 76.0,
+                _ => 22.0,
+            }
+        };
+        let mut container = div().absolute().flex().flex_col().gap(px(8.0));
+        container = match corner {
+            Corner::BottomLeft => container.left(px(left_inset)).bottom(px(20.0)).items_start(),
+            Corner::BottomRight => container.right(px(24.0)).bottom(px(20.0)).items_end(),
+            Corner::TopLeft => container.left(px(left_inset)).top(px(top_inset)).items_start(),
+            Corner::TopRight => container.right(px(24.0)).top(px(top_inset)).items_end(),
+        };
+
+        // Optional Edit-mode per-canvas signature popover.
+        let popover = if !is_playing && self.signature_popover_open {
+            let pop_shadow = vec![BoxShadow {
+                color: gpui::black().opacity(0.14),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }];
+
+            let vis_on = board_sig.visible;
+            let toggle_vis = div()
+                .id("sig-pop-vis")
+                .w(px(36.0))
+                .h(px(20.0))
+                .rounded_full()
+                .bg(if vis_on { accent } else { ui.border })
+                .p(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .when(vis_on, |el| el.justify_end())
+                .when(!vis_on, |el| el.justify_start())
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.store.set_signature_visible(!vis_on);
+                        this.sync_autosave(cx);
+                        cx.notify();
+                    }),
+                )
+                .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(gpui::white()));
+
+            let pos_opts: [(&str, Option<Corner>); 5] = [
+                ("默认", None),
+                ("左下", Some(Corner::BottomLeft)),
+                ("右下", Some(Corner::BottomRight)),
+                ("左上", Some(Corner::TopLeft)),
+                ("右上", Some(Corner::TopRight)),
+            ];
+            let mut pos_row = div()
+                .w_full()
+                .p(px(2.0))
+                .rounded(px(8.0))
+                .bg(ui.window_bg)
+                .flex()
+                .flex_row()
+                .gap(px(2.0));
+            for (idx, (lbl, pos_opt)) in pos_opts.into_iter().enumerate() {
+                let active = board_sig.position == pos_opt;
+                pos_row = pos_row.child(
+                    div()
+                        .id(("sig-pop-pos", idx))
+                        .flex_1()
+                        .h(px(24.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                        .when(!active, |el| el.text_color(ui.text_2))
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.store.set_signature_position(pos_opt);
+                                this.sync_autosave(cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(lbl),
+                );
+            }
+
+            Some(
+                div()
+                    .id("canvas-signature-popover")
+                    .w(px(252.0))
+                    .p(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(ui.border)
+                    .shadow(pop_shadow)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text)
+                                    .child("在此画布显示署名"),
+                            )
+                            .child(toggle_vis),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(ui.text_3)
+                                    .child("此画布位置"),
+                            )
+                            .child(pos_row),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .id("sig-pop-edit-global")
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.signature_popover_open = false;
+                                    open_settings_window(SettingsTab::Signature, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child("编辑署名内容…"),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        let is_bottom = matches!(corner, Corner::BottomLeft | Corner::BottomRight);
+        if is_bottom {
+            if let Some(pop) = popover {
+                container = container.child(pop);
+            }
+            container = container.child(badge_row);
+        } else {
+            container = container.child(badge_row);
+            if let Some(pop) = popover {
+                container = container.child(pop);
+            }
+        }
+
+        Some(container)
+    }
+
+    /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
+    pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_title_rename(window, cx);
+        self.commit_inline_edit(window, cx);
+        if self.store.is_editing_transaction() {
+            self.store.finish_edit();
+        }
+        self._autosave_timer = None;
+
+        if self.doc_session.should_discard_on_close() {
+            if self.doc_session.written_to_disk {
+                let _ = std::fs::remove_file(&self.doc_session.path);
+            }
+            return;
+        }
+        let rev = self.store.revision();
+        if self.doc_session.is_dirty(rev) {
+            let _ = self.persist_to_current_path(rev, cx);
+        } else if self.doc_session.written_to_disk {
+            self.record_session_in_settings(cx);
+        }
+    }
+
+    /// Current display title for the window titlebar.
+    pub fn window_title(&self) -> String {
+        self.doc_session.display_title()
+    }
+
+    fn record_session_in_settings(&self, cx: &mut Context<Self>) {
+        let Some(store) = global_settings(cx) else {
+            return;
+        };
+        let path = self.doc_session.path.clone();
+        let is_draft = self.doc_session.is_draft;
+        let name = self.doc_session.display_title();
+        let steps = self.store.board().steps.len();
+        store.update(cx, |s, cx| {
+            s.update_and_save(cx, |cfg| {
+                if is_draft {
+                    cfg.set_last_opened(Some(path));
+                } else {
+                    cfg.record_recent_file(path, name, steps);
+                }
+            });
+        });
+    }
+
+    fn persist_to_current_path(
+        &mut self,
+        rev: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::engine::StorageError> {
+        let thumb = render_board_thumbnail_png(
+            self.store.board(),
+            &self.node_rects_cache,
+            &self.edge_cache,
+            &self.template,
+        );
+        save_archive(
+            &self.doc_session.path,
+            self.store.board(),
+            &self.assets,
+            thumb.as_deref(),
+        )?;
+        self.doc_session.mark_saved(rev);
+        self.dirty_since = None;
+        self.last_autosave_scheduled_rev = rev;
+        self.record_session_in_settings(cx);
+        Ok(())
+    }
+
+    /// Keep the 1s debounce / 10s max-latency autosave loop in sync with `BoardStore::revision()`.
+    fn sync_autosave(&mut self, cx: &mut Context<Self>) {
+        let rev = self.store.revision();
+        if !self.doc_session.is_dirty(rev) || self.store.is_editing_transaction() {
+            return;
+        }
+        self.doc_session.ever_modified = true;
+        let now = Instant::now();
+        let dirty_start = *self.dirty_since.get_or_insert(now);
+
+        if now.duration_since(dirty_start).as_secs_f64() >= AUTOSAVE_MAX_DELAY_SECS {
+            self._autosave_timer = None;
+            if let Err(err) = self.persist_to_current_path(rev, cx) {
+                self.show_toast(format!("自动保存失败：{err}"), cx);
+            }
+            return;
+        }
+
+        if self.last_autosave_scheduled_rev != rev {
+            self.last_autosave_scheduled_rev = rev;
+            self._autosave_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs_f64(AUTOSAVE_DEBOUNCE_SECS))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.store.is_editing_transaction() {
+                        return;
+                    }
+                    let current_rev = view.store.revision();
+                    if view.doc_session.is_dirty(current_rev)
+                        && let Err(err) = view.persist_to_current_path(current_rev, cx)
+                    {
+                        view.show_toast(format!("自动保存失败：{err}"), cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    /// Replace the active board, assets, and session in this window cleanly (used by `⌘N` / `⌘O`).
+    fn load_board_into_view(
+        &mut self,
+        board: Board,
+        assets: AssetStore,
+        mut session: DocumentSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() {
+            self.exit_play_mode(window, cx);
+        }
+        self.inline_edit = None;
+        self.active_menu = None;
+        self.drag = None;
+        self.order_drag = None;
+        self.snap_guides.clear();
+        self._autosave_timer = None;
+        self.dirty_since = None;
+
+        self.template = Template::for_id(board.template);
+        self.dot_tile = build_dot_grid_tile(self.template.dot_color);
+        self.store = BoardStore::new(board);
+        self.assets = assets;
+        for (_, decoded) in self.decoded_images.drain() {
+            let _ = window.drop_image(decoded.image);
+        }
+        self.image_dims.clear();
+        self.sync_decoded_images(cx);
+        self.editor = EditorState::new();
+        self.card_cache.clear(window);
+        self.highlight_cache = build_highlight_cache(self.store.board());
+        self.node_rects_cache = self.card_cache.node_rects(
+            self.store.board(),
+            &self.template,
+            &self.highlight_cache,
+            &self.image_dims,
+        );
+        self.edge_cache = compute_edges(self.store.board(), &self.node_rects_cache);
+        self.caches_rev = self.store.revision();
+        session.saved_revision = self.caches_rev;
+        self.last_autosave_scheduled_rev = self.caches_rev;
+        self.doc_session = session;
+
+        let viewport = Self::viewport_size2(window);
+        let fit = self.compute_fit_camera(viewport);
+        self.camera.snap_to(fit);
+        window.set_window_title(&self.doc_session.display_title());
+        cx.notify();
+    }
+
+    fn flush_current_before_switch(&mut self, cx: &mut Context<Self>) {
+        if self.store.is_editing_transaction() {
+            self.store.finish_edit();
+        }
+        self._autosave_timer = None;
+        let rev = self.store.revision();
+        if self.doc_session.ever_modified && self.doc_session.is_dirty(rev) {
+            let _ = self.persist_to_current_path(rev, cx);
+        } else if self.doc_session.should_discard_on_close() && self.doc_session.written_to_disk {
+            let _ = std::fs::remove_file(&self.doc_session.path);
+        }
+    }
+
+    fn on_new_board(&mut self, _: &NewBoard, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
+        self.flush_current_before_switch(cx);
+        let board = Board::empty(TemplateId::Beige);
+        let session = DocumentSession::new_draft(0, None);
+        self.load_board_into_view(board, AssetStore::new(), session, window, cx);
+        self.show_toast("已新建空白画布", cx);
+    }
+
+    fn on_open_board(&mut self, _: &OpenBoard, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开 Telluma 画布".into()),
+        });
+        let window_handle = window.window_handle();
+        self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let load_result = load_archive(&path);
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| match load_result {
+                    Ok(archive) => {
+                        view.flush_current_before_switch(cx);
+                        let session = DocumentSession::from_file(path, 0);
+                        let title = session.display_title();
+                        view.load_board_into_view(
+                            archive.board,
+                            archive.assets,
+                            session,
+                            window,
+                            cx,
+                        );
+                        view.record_session_in_settings(cx);
+                        view.show_toast(format!("已打开「{title}」"), cx);
+                    }
+                    Err(err) => {
+                        view.show_toast(err.to_string(), cx);
+                    }
+                });
+            });
+        }));
+    }
+
+    fn on_save_board(&mut self, _: &SaveBoard, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
+        if self.store.is_editing_transaction() {
+            self.store.finish_edit();
+        }
+        if self.doc_session.is_draft {
+            self.prompt_save_as(window, cx);
+            return;
+        }
+        let rev = self.store.revision();
+        match self.persist_to_current_path(rev, cx) {
+            Ok(()) => self.show_toast("已保存", cx),
+            Err(err) => self.show_toast(format!("保存失败：{err}"), cx),
+        }
+    }
+
+    fn on_save_board_as(&mut self, _: &SaveBoardAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_edit(window, cx);
+        if self.store.is_editing_transaction() {
+            self.store.finish_edit();
+        }
+        self.prompt_save_as(window, cx);
+    }
+
+    fn prompt_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start_dir = if !self.doc_session.is_draft {
+            self.doc_session
+                .path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(default_documents_dir)
+        } else {
+            default_documents_dir()
+        };
+        let suggested = self.doc_session.suggested_save_filename();
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        let window_handle = window.window_handle();
+        self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(chosen))) = rx.await else {
+                return;
+            };
+            let target_path = ensure_telluma_extension(&chosen);
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let rev = view.store.revision();
+                    let thumb = render_board_thumbnail_png(
+                        view.store.board(),
+                        &view.node_rects_cache,
+                        &view.edge_cache,
+                        &view.template,
+                    );
+                    match save_archive(
+                        &target_path,
+                        view.store.board(),
+                        &view.assets,
+                        thumb.as_deref(),
+                    ) {
+                        Ok(()) => {
+                            if let Some(old_draft) =
+                                view.doc_session.switch_to_user_path(target_path, rev)
+                            {
+                                let _ = std::fs::remove_file(old_draft);
+                            }
+                            view.dirty_since = None;
+                            view.last_autosave_scheduled_rev = rev;
+                            view.record_session_in_settings(cx);
+                            let title = view.doc_session.display_title();
+                            window.set_window_title(&title);
+                            view.show_toast(format!("已保存「{title}」"), cx);
+                        }
+                        Err(err) => {
+                            view.show_toast(format!("保存失败：{err}"), cx);
+                        }
+                    }
+                });
+            });
+        }));
+    }
+
+    /// Lazily decode any referenced embedded image assets into GPU [`RenderImage`] textures.
+    /// Returns `true` if any new image was decoded (requiring card rect recomputation).
+    fn sync_decoded_images(&mut self, cx: &App) -> bool {
+        let mut decoded_any = false;
+        let svg_renderer = cx.svg_renderer();
+        for node in &self.store.board().nodes {
+            if let NodeContent::Image {
+                asset: Some(key), ..
+            } = &node.content
+                && !self.decoded_images.contains_key(key)
+                && let Some(bytes) = self.assets.get(key)
+                && let Some(format) = image_format_from_key(key)
+                && let Ok(render_img) =
+                    gpui::Image::from_bytes(format, bytes.to_vec()).to_image_data(svg_renderer.clone())
+            {
+                let sz = render_img.size(0);
+                let w = (sz.width.0.max(1)) as u32;
+                let h = (sz.height.0.max(1)) as u32;
+                self.image_dims.insert(key.clone(), (w, h));
+                self.decoded_images.insert(
+                    key.clone(),
+                    DecodedAssetImage {
+                        image: render_img,
+                        pixel_w: w,
+                        pixel_h: h,
+                    },
+                );
+                decoded_any = true;
+            }
+        }
+        decoded_any
+    }
+
+    fn on_edit_paste(&mut self, _: &EditPaste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        let cam = self.current_camera();
+        let screen_pt = if let Some(p) = self.last_pointer_screen {
+            Point2::new(f32::from(p.x), f32::from(p.y))
+        } else {
+            let vp = Self::viewport_size2(window);
+            Point2::new(vp.w * 0.5, vp.h * 0.5)
+        };
+        let world_pt = cam.screen_to_world(screen_pt);
+        self.paste_at_world(world_pt, cx);
+    }
+
+    fn paste_at_world(&mut self, anchor_world: Point2, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+
+        // 1. Pasted screenshot or copied image bitmap.
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(img) = entry
+                && !img.bytes.is_empty()
+            {
+                let ext = img.format.extension();
+                let key = self.assets.insert_bytes(img.bytes.clone(), ext);
+                self.attach_or_create_image_node(key, anchor_world, cx);
+                self.show_toast("已粘贴图片", cx);
+                return;
+            }
+        }
+
+        // 2. Copied local image file(s) from Finder.
+        for entry in item.entries() {
+            if let ClipboardEntry::ExternalPaths(paths) = entry {
+                let imported = self.import_image_files(&paths.0, anchor_world, None, cx);
+                if imported > 0 {
+                    return;
+                }
+            }
+        }
+
+        // 3. Smart text / code paste.
+        if let Some(text) = item.text()
+            && !text.trim().is_empty()
+        {
+            let node = match classify_pasted_text(&text) {
+                PastedTextKind::Code { lang, code } => Node {
+                    id: NodeId::new(),
+                    x: anchor_world.x - 240.0,
+                    y: anchor_world.y - 100.0,
+                    w: 480.0,
+                    min_h: 0.0,
+                    rotation: 0.0,
+                    style: StyleId::dark(),
+                    content: NodeContent::Code {
+                        lang,
+                        code,
+                        title: String::new(),
+                        file: default_filename_for_lang(lang).into(),
+                        line_numbers: true,
+                    },
+                },
+                PastedTextKind::Text { markdown } => Node {
+                    id: NodeId::new(),
+                    x: anchor_world.x - 180.0,
+                    y: anchor_world.y - 80.0,
+                    w: 360.0,
+                    min_h: 0.0,
+                    rotation: 0.0,
+                    style: StyleId::default_slot(),
+                    content: NodeContent::Text {
+                        size: TextSize::M,
+                        markdown,
+                    },
+                },
+            };
+            let id = self.store.add_node(node);
+            self.editor.set_tool(EditTool::Select);
+            self.editor.select_only(Selectable::Node(id));
+            self.show_toast("已粘贴", cx);
+            cx.notify();
+        }
+    }
+
+    fn attach_or_create_image_node(
+        &mut self,
+        asset_key: String,
+        anchor_world: Point2,
+        cx: &mut Context<Self>,
+    ) {
+        // If a single empty image placeholder card is selected, fill it directly.
+        if let Some(nid) = self.editor.single_selected_node()
+            && let Some(node) = self.store.board().node(nid)
+            && matches!(node.content, NodeContent::Image { asset: None, .. })
+        {
+            self.store.set_image_asset(nid, Some(asset_key));
+            self.sync_decoded_images(cx);
+            cx.notify();
+            return;
+        }
+
+        let node = Node {
+            id: NodeId::new(),
+            x: anchor_world.x - 210.0,
+            y: anchor_world.y - 120.0,
+            w: 420.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            content: NodeContent::Image {
+                asset: Some(asset_key),
+                markdown: String::new(),
+                crop: None,
+            },
+        };
+        let id = self.store.add_node(node);
+        self.sync_decoded_images(cx);
+        self.editor.set_tool(EditTool::Select);
+        self.editor.select_only(Selectable::Node(id));
+        cx.notify();
+    }
+
+    fn import_image_files(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        anchor_world: Point2,
+        target_image_node: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let image_paths: Vec<&std::path::Path> = paths
+            .iter()
+            .map(std::path::PathBuf::as_path)
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(is_supported_image_extension)
+            })
+            .collect();
+        if image_paths.is_empty() {
+            return 0;
+        }
+
+        // Dropping a single image directly onto an existing Image card replaces its image.
+        if image_paths.len() == 1
+            && let Some(nid) = target_image_node
+            && let Ok(bytes) = std::fs::read(image_paths[0])
+        {
+            let ext = image_paths[0]
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png");
+            let key = self.assets.insert_bytes(bytes, ext);
+            self.store.set_image_asset(nid, Some(key));
+            self.sync_decoded_images(cx);
+            self.editor.select_only(Selectable::Node(nid));
+            self.show_toast("已替换图片", cx);
+            cx.notify();
+            return 1;
+        }
+
+        let mut added_ids = Vec::new();
+        for (idx, path) in image_paths.iter().enumerate() {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png");
+            let key = self.assets.insert_bytes(bytes, ext);
+            let offset = idx as f32 * 28.0;
+            let node = Node {
+                id: NodeId::new(),
+                x: anchor_world.x - 210.0 + offset,
+                y: anchor_world.y - 120.0 + offset,
+                w: 420.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::default_slot(),
+                content: NodeContent::Image {
+                    asset: Some(key),
+                    markdown: String::new(),
+                    crop: None,
+                },
+            };
+            added_ids.push(self.store.add_node(node));
+        }
+
+        if !added_ids.is_empty() {
+            self.sync_decoded_images(cx);
+            self.editor.set_tool(EditTool::Select);
+            self.editor.clear_selection();
+            for &id in &added_ids {
+                self.editor.selected.push(Selectable::Node(id));
+            }
+            self.show_toast(
+                if added_ids.len() == 1 {
+                    "已导入图片".to_string()
+                } else {
+                    format!("已导入 {} 张图片", added_ids.len())
+                },
+                cx,
+            );
+            cx.notify();
+        }
+        added_ids.len()
+    }
+
+    fn on_drop_external_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() {
+            return;
+        }
+        self.commit_inline_edit(window, cx);
+        let pos = window.mouse_position();
+        let screen_pt = Point2::new(f32::from(pos.x), f32::from(pos.y));
+        let cam = self.current_camera();
+        let world_pt = cam.screen_to_world(screen_pt);
+        let target_img_node = match hit_test(
+            self.store.board(),
+            &self.node_rects_cache,
+            &self.edge_cache,
+            &self.editor,
+            cam,
+            screen_pt,
+        ) {
+            HitTarget::Node(nid)
+                if self
+                    .store
+                    .board()
+                    .node(nid)
+                    .is_some_and(|n| matches!(n.content, NodeContent::Image { .. })) =>
+            {
+                Some(nid)
+            }
+            _ => None,
+        };
+        let count = self.import_image_files(&paths.0, world_pt, target_img_node, cx);
+        if count == 0 {
+            self.show_toast("请拖入 PNG / JPG / WebP / GIF / SVG 图片文件", cx);
+        }
+    }
+
+    fn pick_image_for_node(
+        &mut self,
+        node_id: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择图片".into()),
+        });
+        let window_handle = window.window_handle();
+        self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string();
+            if !is_supported_image_extension(&ext) {
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        view.show_toast("不支持的图片格式（支持 PNG / JPG / WebP / GIF / SVG）", cx);
+                    });
+                });
+                return;
+            }
+            let read_res = std::fs::read(&path);
+            let _ = window_handle.update(cx, |_, _, cx| {
+                let _ = this.update(cx, |view, cx| match read_res {
+                    Ok(bytes) => {
+                        let key = view.assets.insert_bytes(bytes, &ext);
+                        view.store.set_image_asset(node_id, Some(key));
+                        view.sync_decoded_images(cx);
+                        view.show_toast("已更新图片", cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.show_toast(format!("读取图片失败：{err}"), cx);
+                    }
+                });
+            });
+        }));
     }
 
     fn now_secs(&self) -> f64 {
@@ -302,15 +1512,17 @@ impl CanvasView {
         Size2::new(f32::from(vp.width), f32::from(vp.height))
     }
 
-    fn ensure_caches(&mut self, window: &mut Window) {
+    fn ensure_caches(&mut self, window: &mut Window, cx: &App) {
+        let decoded_new = self.sync_decoded_images(cx);
         let rev = self.store.revision();
-        if self.caches_rev != rev {
+        if self.caches_rev != rev || decoded_new {
             self.highlight_cache = build_highlight_cache(self.store.board());
             // Per-node content-hash sync: moving cards re-bakes 0 GPU textures!
             self.node_rects_cache = self.card_cache.sync_board(
                 self.store.board(),
                 &self.template,
                 &self.highlight_cache,
+                &self.image_dims,
                 window,
             );
             self.edge_cache = compute_edges(self.store.board(), &self.node_rects_cache);
@@ -437,6 +1649,7 @@ impl CanvasView {
         };
 
         // Commit any active inline text edit and cancel any in-progress edit drag cleanly.
+        self.commit_title_rename(window, cx);
         self.commit_inline_edit(window, cx);
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
@@ -444,6 +1657,7 @@ impl CanvasView {
         self.drag = None;
         self.order_drag = None;
         self.active_menu = None;
+        self.signature_popover_open = false;
         self.snap_guides.clear();
 
         let now = self.now_secs();
@@ -738,6 +1952,11 @@ impl CanvasView {
     }
 
     fn on_edit_escape(&mut self, _: &EditEscape, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.signature_popover_open {
+            self.signature_popover_open = false;
+            cx.notify();
+            return;
+        }
         if self.order_drag.take().is_some() {
             cx.notify();
             return;
@@ -1537,12 +2756,20 @@ impl CanvasView {
             return;
         }
 
-        // Clicking outside an active inline editor commits and finishes text editing cleanly.
+        // Clicking outside an active titlebar rename or inline editor commits cleanly.
+        if self.commit_title_rename(window, cx) {
+            return;
+        }
         if self.commit_inline_edit(window, cx) {
             return;
         }
 
-        // Clicking outside an open popup menu simply dismisses it without accidental canvas edits.
+        // Clicking outside an open signature popover or popup menu simply dismisses it.
+        if self.signature_popover_open {
+            self.signature_popover_open = false;
+            cx.notify();
+            return;
+        }
         if self.active_menu.take().is_some() {
             cx.notify();
             return;
@@ -1766,6 +2993,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.last_pointer_screen = Some(event.position);
         if self.play.is_some() {
             let vh = f32::from(window.viewport_size().height);
             let near_bottom = f32::from(event.position.y) >= (vh - HUD_TRIGGER_BOTTOM_PX);
@@ -2398,6 +3626,16 @@ impl CanvasView {
                     ),
                     MenuEntry::Separator,
                     make_action(
+                        "menu-paste",
+                        "粘贴",
+                        Some("⌘V"),
+                        false,
+                        Box::new(move |v, _, cx| {
+                            v.active_menu = None;
+                            v.paste_at_world(world_pos, cx);
+                        }),
+                    ),
+                    make_action(
                         "menu-fit-window",
                         "适合窗口",
                         Some("⇧1"),
@@ -2608,12 +3846,15 @@ impl CanvasView {
                                 style: node.style.clone(),
                                 size: *size,
                             },
-                            NodeContent::Sticky { .. } | NodeContent::Image { .. } => {
-                                FloatingToolbarKind::SingleStyledCard {
-                                    node_id: nid,
-                                    style: node.style.clone(),
-                                }
-                            }
+                            NodeContent::Sticky { .. } => FloatingToolbarKind::SingleStyledCard {
+                                node_id: nid,
+                                style: node.style.clone(),
+                            },
+                            NodeContent::Image { asset, .. } => FloatingToolbarKind::SingleImage {
+                                node_id: nid,
+                                style: node.style.clone(),
+                                has_asset: asset.is_some(),
+                            },
                             NodeContent::Code {
                                 lang, line_numbers, ..
                             } => FloatingToolbarKind::SingleCode {
@@ -2645,6 +3886,7 @@ impl CanvasView {
         let entity = cx.entity().downgrade();
         let e_style = entity.clone();
         let e_size = entity.clone();
+        let e_pick_img = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
         let e_sides = entity.clone();
@@ -2672,6 +3914,11 @@ impl CanvasView {
                     let _ = e_size.update(cx, |view, cx| {
                         view.store.set_text_size(nid, size);
                         cx.notify();
+                    });
+                }),
+                on_pick_image: Box::new(move |nid, window, cx| {
+                    let _ = e_pick_img.update(cx, |view, cx| {
+                        view.pick_image_for_node(nid, window, cx);
                     });
                 }),
                 on_set_code_lang: Box::new(move |nid, lang, _window, cx| {
@@ -2734,7 +3981,8 @@ impl Focusable for CanvasView {
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_caches(window);
+        self.ensure_caches(window, cx);
+        self.sync_autosave(cx);
 
         let viewport = Self::viewport_size2(window);
         if !self.camera_initialized {
@@ -2783,7 +4031,7 @@ impl Render for CanvasView {
         let zoom_percent = (cam.s * 100.0).round() as i32;
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
         let is_dragging_cards = self.is_dragging_selection();
-        let is_inline_editing = self.inline_edit.is_some();
+        let is_inline_editing = self.inline_edit.is_some() || self.title_rename_field.is_some();
         let accent = self.ui_theme.accent;
 
         // Keep active inline-editing font sizes & wrap widths synced to live camera zoom.
@@ -2885,10 +4133,26 @@ impl Render for CanvasView {
 
             let Some(baked) = self
                 .card_cache
-                .get_or_bake_card(node, tier, &self.template, &self.highlight_cache)
+                .get_or_bake_card(
+                    node,
+                    tier,
+                    &self.template,
+                    &self.highlight_cache,
+                    &self.image_dims,
+                )
                 .cloned()
             else {
                 continue;
+            };
+
+            let image_overlay = match &node.content {
+                NodeContent::Image {
+                    asset: Some(key), ..
+                } => self
+                    .decoded_images
+                    .get(key)
+                    .map(|d| (d.image.clone(), d.pixel_w, d.pixel_h)),
+                _ => None,
             };
 
             let selected = !is_playing && self.editor.is_node_selected(node.id);
@@ -2921,6 +4185,7 @@ impl Render for CanvasView {
                 selected,
                 dragging,
                 step_badge,
+                image_overlay,
                 baked,
             });
         }
@@ -3155,6 +4420,11 @@ impl Render for CanvasView {
             .bg(bg)
             .font_family(self.template.fonts.sans)
             .cursor(cursor)
+            .on_action(cx.listener(Self::on_new_board))
+            .on_action(cx.listener(Self::on_open_board))
+            .on_action(cx.listener(Self::on_save_board))
+            .on_action(cx.listener(Self::on_save_board_as))
+            .on_action(cx.listener(Self::on_rename_board))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_fit_to_window))
@@ -3163,7 +4433,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_edit_undo))
             .on_action(cx.listener(Self::on_edit_redo))
+            .on_action(cx.listener(Self::on_edit_paste))
             .on_action(cx.listener(Self::on_edit_delete))
+            .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_edit_escape))
             .on_action(cx.listener(Self::on_edit_text))
             .on_action(cx.listener(Self::on_tool_select))
@@ -3188,6 +4460,7 @@ impl Render for CanvasView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_drop::<ExternalPaths>(cx.listener(Self::on_drop_external_paths))
             // 1. Background dot-grid layer.
             .child(
                 canvas(
@@ -3224,18 +4497,35 @@ impl Render for CanvasView {
         }
         if !is_playing
             && let Some(session) = &self.inline_edit
-            && let Some(editor_el) = render_inline_editor(
+        {
+            let active_image = session.editing_node_id().and_then(|nid| {
+                let node = board.node(nid)?;
+                let NodeContent::Image {
+                    asset: Some(key), ..
+                } = &node.content
+                else {
+                    return None;
+                };
+                let decoded = self.decoded_images.get(key)?;
+                let slot_h = self
+                    .card_cache
+                    .node_image_slot(nid)
+                    .map_or(self.template.image_metrics.image_height, |(r, _)| r.h);
+                Some((decoded.image.clone(), decoded.pixel_w, decoded.pixel_h, slot_h))
+            });
+            if let Some(editor_el) = render_inline_editor(
                 session,
                 board,
                 &self.node_rects_cache,
                 &self.edge_cache,
+                active_image,
                 cam,
                 &self.template,
                 &self.ui_theme,
                 window,
-            )
-        {
-            root = root.child(editor_el);
+            ) {
+                root = root.child(editor_el);
+            }
         }
         if !is_playing && board.nodes.is_empty() && board.frees.is_empty() {
             let hint_left = if self.order_panel_open {
@@ -3320,7 +4610,37 @@ impl Render for CanvasView {
                 inset: false,
             }];
 
-            // Edit-mode transparent titlebar drag region + compact top-right controls cluster.
+            // Edit-mode transparent titlebar drag region + clickable rename title + top-right cluster.
+            let title_el = if let Some((rename_tf, _)) = &self.title_rename_field {
+                div()
+                    .w(px(220.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(rename_tf.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("titlebar-board-name")
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui.text_2)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.start_title_rename(window, cx);
+                        }),
+                    )
+                    .child(self.doc_session.display_title())
+                    .into_any_element()
+            };
+
             root = root
                 .child(
                     div()
@@ -3329,17 +4649,11 @@ impl Render for CanvasView {
                         .left_0()
                         .right_0()
                         .h(px(48.0))
-                        .pl(px(84.0))
+                        .pl(px(80.0))
                         .flex()
                         .items_center()
                         .window_control_area(WindowControlArea::Drag)
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ui.text_2)
-                                .child("Telluma"),
-                        ),
+                        .child(title_el),
                 )
                 .child(
                     div()
@@ -3428,7 +4742,7 @@ impl Render for CanvasView {
                                 .bg(ui.panel.opacity(0.95))
                                 .border_1()
                                 .border_color(ui.border)
-                                .shadow(pill_shadow)
+                                .shadow(pill_shadow.clone())
                                 .child(
                                     div()
                                         .id("toolbar-zoom-out")
@@ -3492,6 +4806,28 @@ impl Render for CanvasView {
                                         )
                                         .child(icon_plus(13.0, ui.text)),
                                 ),
+                        )
+                        // Settings button (`⌘,`)
+                        .child(
+                            div()
+                                .id("titlebar-settings-btn")
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded(px(9.0))
+                                .bg(ui.panel.opacity(0.95))
+                                .border_1()
+                                .border_color(ui.border)
+                                .shadow(pill_shadow)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                    open_settings_window(SettingsTab::General, cx);
+                                })
+                                .child(icon_settings(15.0, ui.text_2)),
                         )
                         // Play button (32x32 accent)
                         .child(
@@ -3636,6 +4972,11 @@ impl Render for CanvasView {
             }
         }
 
+        // 6b. Corner creator signature overlay (live-synced with global Settings + per-board override).
+        if let Some(sig_layer) = self.render_signature_overlay(is_playing, cx) {
+            root = root.child(sig_layer);
+        }
+
         // 7. Lightweight bottom-center toast notification (e.g. "已撤销" / "已重做").
         if let Some(msg) = &self.toast_message {
             let bottom_offset = if is_playing { 96.0 } else { 28.0 };
@@ -3662,6 +5003,35 @@ impl Render for CanvasView {
         }
 
         root
+    }
+}
+
+fn image_format_from_key(asset_key: &str) -> Option<ImageFormat> {
+    let ext = std::path::Path::new(asset_key)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "webp" => Some(ImageFormat::Webp),
+        "gif" => Some(ImageFormat::Gif),
+        "bmp" => Some(ImageFormat::Bmp),
+        "tif" | "tiff" => Some(ImageFormat::Tiff),
+        "ico" => Some(ImageFormat::Ico),
+        "svg" => Some(ImageFormat::Svg),
+        _ => None,
+    }
+}
+
+fn default_filename_for_lang(lang: crate::model::CodeLang) -> &'static str {
+    match lang {
+        crate::model::CodeLang::Python => "snippet.py",
+        crate::model::CodeLang::TypeScript => "snippet.ts",
+        crate::model::CodeLang::JavaScript => "snippet.js",
+        crate::model::CodeLang::Rust => "snippet.rs",
+        crate::model::CodeLang::Shell => "script.sh",
+        crate::model::CodeLang::Json => "data.json",
     }
 }
 

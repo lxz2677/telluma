@@ -294,6 +294,20 @@ impl BoardStore {
         });
     }
 
+    /// Update the embedded asset path (`assets/<sha256>.<ext>`) of an `Image` card (undoable).
+    pub fn set_image_asset(&mut self, id: NodeId, asset: Option<String>) {
+        self.mutate(|board| {
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id)
+                && let NodeContent::Image {
+                    asset: slot, crop, ..
+                } = &mut node.content
+            {
+                *slot = asset;
+                *crop = None;
+            }
+        });
+    }
+
     /// Update title, filename, and source code of a code block.
     pub fn set_code_fields(&mut self, id: NodeId, title: String, file: String, code: String) {
         self.mutate(|board| {

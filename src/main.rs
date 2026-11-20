@@ -1,53 +1,34 @@
 //! Telluma application entry point.
 
-use gpui::{
-    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    point, prelude::*, px, size,
+use gpui::App;
+
+use telluma::ui::{
+    init_app_settings, open_canvas_from_path, open_welcome_window, register_app_shell_keybindings,
+    register_canvas_keybindings, register_welcome_keybindings, sync_app_menus,
 };
-
-use telluma::model::Board;
-use telluma::ui::{CanvasView, register_canvas_keybindings};
-
-actions!(app, [Quit]);
-
-fn initial_board() -> Board {
-    #[cfg(debug_assertions)]
-    {
-        telluma::model::sample::sample_board()
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        Board::empty(telluma::model::TemplateId::Beige)
-    }
-}
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        let settings_store = init_app_settings(cx);
+
+        register_app_shell_keybindings(cx);
+        register_welcome_keybindings(cx);
         register_canvas_keybindings(cx);
+        sync_app_menus(cx);
 
-        let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Telluma".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.0), px(18.0))),
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let view = cx.new(|cx| CanvasView::new(initial_board(), cx));
-                    window.focus(&view.focus_handle(cx), cx);
-                    view
-                },
-            )
-            .expect("failed to open Telluma window");
+        // macOS Keynote/Pages convention (`docs/app-shell.md`): reopen the last active board when
+        // enabled and still present on disk; otherwise present the Welcome window.
+        let reopen_path = settings_store
+            .read(cx)
+            .settings()
+            .startup_reopen_path()
+            .map(std::path::Path::to_path_buf);
 
-        let _ = window;
+        let opened_last = reopen_path.is_some_and(|p| open_canvas_from_path(p, cx).is_ok());
+        if !opened_last {
+            open_welcome_window(cx);
+        }
+
         cx.activate(true);
     });
 }

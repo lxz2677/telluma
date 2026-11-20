@@ -1,5 +1,6 @@
 //! GPUI views and interactive window components.
 
+pub mod app_state;
 pub mod canvas;
 pub mod card_cache;
 pub mod edge;
@@ -10,6 +11,16 @@ pub mod node;
 pub mod order_panel;
 pub mod play_anim;
 pub mod play_hud;
+pub mod settings_window;
 pub mod text_field;
+pub mod thumbnail;
+pub mod welcome;
 
+pub use app_state::{
+    CloseActiveWindow, OpenSettings, OpenWelcome, QuitApp, init_app_settings,
+    open_canvas_from_path, open_canvas_window, open_new_empty_canvas, open_sample_canvas,
+    open_settings_window, open_welcome_window, register_app_shell_keybindings, sync_app_menus,
+};
 pub use canvas::{CanvasView, register_canvas_keybindings};
+pub use settings_window::{SettingsTab, SettingsView};
+pub use welcome::{WelcomeView, register_welcome_keybindings};

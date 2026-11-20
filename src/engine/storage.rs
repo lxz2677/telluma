@@ -1,0 +1,741 @@
+//! Cross-platform `.telluma` single-file ZIP archive storage and document session state.
+//!
+//! Pure logic with zero GPUI dependency. Every `.telluma` file is a standard ZIP container:
+//!
+//! ```text
+//! my-board.telluma
+//! ├── document.json          # Serialized `Board` (UTF-8 JSON with `version`)
+//! ├── thumbnail.png          # Optional ~480x300 PNG preview for the Welcome window
+//! └── assets/<sha256>.<ext>  # Deduplicated embedded images stored uncompressed (`Stored`)
+//! ```
+//!
+//! Works identically on macOS and Windows: single file in Finder / Explorer, native file
+//! associations, forward-slash archive paths, and atomic temp-file replacement on save.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::model::{Board, LoadError, NodeContent, TemplateId};
+
+/// File extension (without leading dot) for Telluma canvas archives.
+pub const FILE_EXTENSION: &str = "telluma";
+/// Archive entry name for the serialized [`Board`] JSON document.
+pub const DOCUMENT_ENTRY: &str = "document.json";
+/// Archive entry name for the optional Welcome-window preview thumbnail PNG.
+pub const THUMBNAIL_ENTRY: &str = "thumbnail.png";
+/// Archive directory prefix for embedded image assets (always forward-slash).
+pub const ASSETS_PREFIX: &str = "assets/";
+/// Default display title for untitled draft boards.
+pub const UNTITLED_TITLE: &str = "未命名";
+
+/// Errors returned when reading or writing a `.telluma` archive.
+#[derive(Debug)]
+pub enum StorageError {
+    Io(std::io::Error),
+    Zip(zip::result::ZipError),
+    Json(serde_json::Error),
+    Board(LoadError),
+    MissingDocument,
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "文件读写失败：{err}"),
+            Self::Zip(err) => write!(f, "无法解析 .telluma 文件包：{err}"),
+            Self::Json(err) => write!(f, "序列化画布失败：{err}"),
+            Self::Board(err) => write!(f, "{err}"),
+            Self::MissingDocument => write!(f, "文件包缺少 {DOCUMENT_ENTRY}，无法打开"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<std::io::Error> for StorageError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<zip::result::ZipError> for StorageError {
+    fn from(value: zip::result::ZipError) -> Self {
+        Self::Zip(value)
+    }
+}
+
+impl From<serde_json::Error> for StorageError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Json(value)
+    }
+}
+
+impl From<LoadError> for StorageError {
+    fn from(value: LoadError) -> Self {
+        Self::Board(value)
+    }
+}
+
+/// Content-addressed in-memory store for embedded binary assets (`assets/<sha256>.<ext>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssetStore {
+    entries: HashMap<String, Vec<u8>>,
+}
+
+impl AssetStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hash `bytes` with SHA-256 and store under `assets/<hash>.<ext>`, deduplicating identical
+    /// payloads automatically. Returns the normalized forward-slash archive path.
+    pub fn insert_bytes(&mut self, bytes: Vec<u8>, ext_hint: &str) -> String {
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let ext = sanitize_extension(ext_hint);
+        let key = format!("{ASSETS_PREFIX}{hash}.{ext}");
+        self.entries.entry(key.clone()).or_insert(bytes);
+        key
+    }
+
+    /// Insert an asset directly under a validated archive path (used when loading archives).
+    pub fn insert_raw(&mut self, archive_path: String, bytes: Vec<u8>) {
+        if let Some(clean) = normalize_asset_path(&archive_path) {
+            self.entries.insert(clean, bytes);
+        }
+    }
+
+    pub fn get(&self, archive_path: &str) -> Option<&[u8]> {
+        let key = normalize_asset_path(archive_path)?;
+        self.entries.get(&key).map(Vec::as_slice)
+    }
+
+    pub fn contains(&self, archive_path: &str) -> bool {
+        normalize_asset_path(archive_path).is_some_and(|k| self.entries.contains_key(&k))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Remove any stored assets no longer referenced by any image node in `board`.
+    /// Returns the number of pruned assets.
+    pub fn prune_unreferenced(&mut self, board: &Board) -> usize {
+        let referenced = referenced_assets(board);
+        let before = self.entries.len();
+        self.entries.retain(|k, _| referenced.contains(k));
+        before - self.entries.len()
+    }
+}
+
+/// Full decoded contents of a `.telluma` archive.
+#[derive(Debug, Clone)]
+pub struct TellumaArchive {
+    pub board: Board,
+    pub assets: AssetStore,
+    pub thumbnail_png: Option<Vec<u8>>,
+}
+
+/// Lightweight metadata extracted from a `.telluma` archive for the Welcome window recent list.
+#[derive(Debug, Clone)]
+pub struct ArchiveMeta {
+    pub template: TemplateId,
+    pub node_count: usize,
+    pub step_count: usize,
+    pub thumbnail_png: Option<Vec<u8>>,
+}
+
+/// Pure-logic persistence state for the board currently open in a window.
+#[derive(Debug, Clone)]
+pub struct DocumentSession {
+    /// Target `.telluma` file path (inside `drafts_dir()` while untitled, or user-chosen path).
+    pub path: PathBuf,
+    /// `true` for untitled drafts (first `⌘S` opens Save panel; closing an untouched draft discards it).
+    pub is_draft: bool,
+    /// Optional custom display label used before the user saves (e.g. `"示例画布"` in debug mode).
+    pub draft_label: Option<String>,
+    /// `BoardStore::revision()` at the last successful disk save (or initial load).
+    pub saved_revision: u64,
+    /// Whether this document has ever been edited since creation/open.
+    pub ever_modified: bool,
+    /// Whether a file for `self.path` has actually been written to disk at least once.
+    pub written_to_disk: bool,
+}
+
+impl DocumentSession {
+    /// Start a new untitled draft session (does not touch disk until the user edits or saves).
+    pub fn new_draft(initial_revision: u64, draft_label: Option<String>) -> Self {
+        Self {
+            path: new_draft_path(),
+            is_draft: true,
+            draft_label,
+            saved_revision: initial_revision,
+            ever_modified: false,
+            written_to_disk: false,
+        }
+    }
+
+    /// Start a session backed by an existing user `.telluma` file on disk.
+    pub fn from_file(path: PathBuf, initial_revision: u64) -> Self {
+        Self {
+            path,
+            is_draft: false,
+            draft_label: None,
+            saved_revision: initial_revision,
+            ever_modified: false,
+            written_to_disk: true,
+        }
+    }
+
+    /// Whether the in-memory `BoardStore` has unsaved changes relative to disk.
+    pub fn is_dirty(&self, current_revision: u64) -> bool {
+        current_revision != self.saved_revision
+    }
+
+    /// Human-readable title displayed in the window titlebar.
+    pub fn display_title(&self) -> String {
+        if self.is_draft {
+            return self
+                .draft_label
+                .clone()
+                .unwrap_or_else(|| UNTITLED_TITLE.to_string());
+        }
+        display_name_from_path(&self.path)
+    }
+
+    /// Suggested filename (with `.telluma`) pre-filled in the native Save dialog.
+    pub fn suggested_save_filename(&self) -> String {
+        let base = if self.is_draft {
+            self.draft_label
+                .as_deref()
+                .unwrap_or(UNTITLED_TITLE)
+                .to_string()
+        } else {
+            display_name_from_path(&self.path)
+        };
+        format!("{base}.{FILE_EXTENSION}")
+    }
+
+    /// Mark `revision` as persisted to `self.path`.
+    pub fn mark_saved(&mut self, revision: u64) {
+        self.saved_revision = revision;
+        self.written_to_disk = true;
+    }
+
+    /// Promote a draft (or Save As) to a user-selected `new_path`, returning the old draft path
+    /// that should be deleted from `drafts_dir()` after the new file is written.
+    pub fn switch_to_user_path(&mut self, new_path: PathBuf, revision: u64) -> Option<PathBuf> {
+        let old_draft = if self.is_draft && self.written_to_disk && self.path != new_path {
+            Some(self.path.clone())
+        } else {
+            None
+        };
+        self.path = new_path;
+        self.is_draft = false;
+        self.draft_label = None;
+        self.saved_revision = revision;
+        self.written_to_disk = true;
+        old_draft
+    }
+
+    /// Whether an untitled draft should be discarded (and any temp file deleted) on window close.
+    pub fn should_discard_on_close(&self) -> bool {
+        self.is_draft && !self.ever_modified
+    }
+}
+
+/// Cross-platform Telluma application support directory:
+/// - macOS: `~/Library/Application Support/Telluma`
+/// - Windows: `%APPDATA%\Telluma`
+/// - Linux: `$XDG_DATA_HOME/Telluma`
+pub fn app_support_dir() -> PathBuf {
+    dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Telluma")
+}
+
+/// Directory storing autosaved untitled drafts before the user explicitly chooses a path (`⌘S`).
+pub fn drafts_dir() -> PathBuf {
+    app_support_dir().join("drafts")
+}
+
+/// Path to Telluma's persisted global `settings.json` file.
+pub fn settings_file_path() -> PathBuf {
+    app_support_dir().join("settings.json")
+}
+
+/// Directory storing user-uploaded custom signature icons (copied so external moves don't break them).
+pub fn signature_icons_dir() -> PathBuf {
+    app_support_dir().join("icons")
+}
+
+/// Copy an image file into [`signature_icons_dir`] under a content-addressed filename and return
+/// the managed path. Supports PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, and SVG.
+pub fn import_signature_icon(source: &Path) -> Result<PathBuf, String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(sanitize_extension)
+        .unwrap_or_default();
+    if !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico" | "svg"
+    ) {
+        return Err("请选择常见图片格式（PNG / JPG / WebP / SVG 等）".to_string());
+    }
+    let bytes = fs::read(source).map_err(|e| format!("读取图标文件失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("图标文件为空".to_string());
+    }
+    let dir = signature_icons_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建图标目录失败：{e}"))?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hex::encode(hasher.finalize());
+    let dest = dir.join(format!("{}.{ext}", &digest[..16]));
+    if !dest.exists() {
+        let tmp = temp_sibling_path(&dest);
+        fs::write(&tmp, &bytes).map_err(|e| format!("写入图标文件失败：{e}"))?;
+        if let Err(err) = replace_file_atomically(&tmp, &dest) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("保存图标文件失败：{err}"));
+        }
+    }
+    Ok(dest)
+}
+
+/// Default starting directory for native Open / Save file dialogs.
+pub fn default_documents_dir() -> PathBuf {
+    dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Allocate a unique path inside [`drafts_dir`] for a new untitled board.
+pub fn new_draft_path() -> PathBuf {
+    drafts_dir().join(format!("draft-{}.{FILE_EXTENSION}", Uuid::new_v4()))
+}
+
+/// Ensure `path` ends with `.telluma` (case-insensitive check).
+pub fn ensure_telluma_extension(path: &Path) -> PathBuf {
+    let has_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
+    if has_ext {
+        path.to_path_buf()
+    } else {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".");
+        os.push(FILE_EXTENSION);
+        PathBuf::from(os)
+    }
+}
+
+/// Safely rename an existing `.telluma` file within its current directory and return the new path.
+pub fn rename_board_file(old_path: &Path, new_name: &str) -> Result<PathBuf, String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err("名称不能为空".to_string());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':') || trimmed.contains("..") {
+        return Err("文件名不能包含 / \\ : 等特殊字符".to_string());
+    }
+    let parent = old_path.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = ensure_telluma_extension(&parent.join(trimmed));
+    if candidate == old_path {
+        return Ok(candidate);
+    }
+    let same_ci = candidate
+        .file_name()
+        .and_then(|s| s.to_str())
+        .zip(old_path.file_name().and_then(|s| s.to_str()))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    if candidate.exists() && !same_ci {
+        return Err("当前目录已存在同名画布".to_string());
+    }
+    fs::rename(old_path, &candidate).map_err(|e| format!("重命名失败：{e}"))?;
+    Ok(candidate)
+}
+
+/// Extract a clean display title from a `.telluma` file path.
+pub fn display_name_from_path(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(UNTITLED_TITLE)
+        .to_string()
+}
+
+/// Atomically write a `.telluma` single-file ZIP archive to `path`.
+///
+/// Only assets referenced by `board` are written (avoiding dead-asset bloat). Images and the
+/// optional thumbnail are stored uncompressed (`Stored`) for sub-millisecond writes; `document.json`
+/// uses fast `Deflated` compression.
+pub fn save_archive(
+    path: &Path,
+    board: &Board,
+    assets: &AssetStore,
+    thumbnail_png: Option<&[u8]>,
+) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let json = board.to_json_pretty()?;
+    let referenced = referenced_assets(board);
+    let mut sorted_keys: BTreeSet<&String> = referenced.iter().collect();
+    sorted_keys.retain(|k| assets.entries.contains_key(*k));
+
+    let tmp_path = temp_sibling_path(path);
+    let write_res = (|| -> Result<(), StorageError> {
+        let file = File::create(&tmp_path)?;
+        let mut zip = ZipWriter::new(file);
+
+        let json_opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        zip.start_file(DOCUMENT_ENTRY, json_opts)?;
+        zip.write_all(json.as_bytes())?;
+
+        let stored_opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .unix_permissions(0o644);
+
+        if let Some(thumb) = thumbnail_png {
+            zip.start_file(THUMBNAIL_ENTRY, stored_opts)?;
+            zip.write_all(thumb)?;
+        }
+
+        for key in sorted_keys {
+            if let Some(bytes) = assets.entries.get(key) {
+                zip.start_file(key.as_str(), stored_opts)?;
+                zip.write_all(bytes)?;
+            }
+        }
+
+        let file = zip.finish()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    replace_file_atomically(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Read and validate a `.telluma` single-file ZIP archive from `path`.
+pub fn load_archive(path: &Path) -> Result<TellumaArchive, StorageError> {
+    let file = File::open(path)?;
+    let mut zip = ZipArchive::new(file)?;
+
+    let json = read_zip_string(&mut zip, DOCUMENT_ENTRY)?.ok_or(StorageError::MissingDocument)?;
+    let board = Board::from_json_str(&json)?;
+
+    let mut assets = AssetStore::new();
+    let mut thumbnail_png = None;
+
+    for idx in 0..zip.len() {
+        let mut entry = zip.by_index(idx)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let raw_name = entry.name().to_string();
+        if raw_name == DOCUMENT_ENTRY {
+            continue;
+        }
+        if raw_name == THUMBNAIL_ENTRY {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf)?;
+            thumbnail_png = Some(buf);
+            continue;
+        }
+        if let Some(clean_key) = normalize_asset_path(&raw_name) {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf)?;
+            assets.entries.insert(clean_key, buf);
+        }
+    }
+
+    Ok(TellumaArchive {
+        board,
+        assets,
+        thumbnail_png,
+    })
+}
+
+/// Quickly read summary metadata + optional thumbnail from a `.telluma` file without loading assets.
+pub fn peek_archive_meta(path: &Path) -> Result<ArchiveMeta, StorageError> {
+    let file = File::open(path)?;
+    let mut zip = ZipArchive::new(file)?;
+
+    let json = read_zip_string(&mut zip, DOCUMENT_ENTRY)?.ok_or(StorageError::MissingDocument)?;
+    let board = Board::from_json_str(&json)?;
+    let thumbnail_png = read_zip_bytes(&mut zip, THUMBNAIL_ENTRY)?;
+
+    Ok(ArchiveMeta {
+        template: board.template,
+        node_count: board.nodes.len(),
+        step_count: board.steps.len(),
+        thumbnail_png,
+    })
+}
+
+fn read_zip_string(zip: &mut ZipArchive<File>, name: &str) -> Result<Option<String>, StorageError> {
+    match zip.by_name(name) {
+        Ok(mut entry) => {
+            let mut s = String::with_capacity(entry.size() as usize);
+            entry.read_to_string(&mut s)?;
+            Ok(Some(s))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(err) => Err(StorageError::Zip(err)),
+    }
+}
+
+fn read_zip_bytes(zip: &mut ZipArchive<File>, name: &str) -> Result<Option<Vec<u8>>, StorageError> {
+    match zip.by_name(name) {
+        Ok(mut entry) => {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf)?;
+            Ok(Some(buf))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(err) => Err(StorageError::Zip(err)),
+    }
+}
+
+fn referenced_assets(board: &Board) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for node in &board.nodes {
+        if let NodeContent::Image {
+            asset: Some(path), ..
+        } = &node.content
+            && let Some(clean) = normalize_asset_path(path)
+        {
+            set.insert(clean);
+        }
+    }
+    set
+}
+
+fn sanitize_extension(ext_hint: &str) -> String {
+    let cleaned: String = ext_hint
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(8)
+        .collect();
+    if cleaned.is_empty() {
+        "png".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Normalize an archive asset key to forward-slash `assets/<filename>`, rejecting path traversal.
+fn normalize_asset_path(raw: &str) -> Option<String> {
+    let normalized = raw.replace('\\', "/");
+    let rest = normalized.strip_prefix(ASSETS_PREFIX)?;
+    if rest.is_empty() || rest.contains('/') || rest.contains("..") || rest.starts_with('.') {
+        return None;
+    }
+    Some(format!("{ASSETS_PREFIX}{rest}"))
+}
+
+fn temp_sibling_path(dest: &Path) -> PathBuf {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let stem = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("board.telluma");
+    parent.join(format!(".{stem}.{}.tmp", Uuid::new_v4()))
+}
+
+fn replace_file_atomically(tmp_path: &Path, dest: &Path) -> Result<(), std::io::Error> {
+    #[cfg(windows)]
+    {
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+        }
+    }
+    fs::rename(tmp_path, dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sample::sample_board;
+    use crate::model::{Node, NodeId, StyleId};
+
+    fn unique_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("telluma-storage-{tag}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn roundtrips_single_file_zip_archive_with_assets_and_pruning() {
+        let dir = unique_test_dir("roundtrip");
+        let path = dir.join("demo.telluma");
+
+        let mut board = sample_board();
+        let mut assets = AssetStore::new();
+        let img_bytes = vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
+        let used_key = assets.insert_bytes(img_bytes.clone(), "PNG");
+        // Deduplication: inserting the exact same bytes returns the identical key.
+        let dup_key = assets.insert_bytes(img_bytes.clone(), ".png");
+        assert_eq!(used_key, dup_key);
+        assert!(used_key.starts_with("assets/") && used_key.ends_with(".png"));
+
+        // Add an unreferenced orphan asset that must be excluded on save.
+        let orphan_key = assets.insert_bytes(vec![9, 9, 9], "jpg");
+        assert_eq!(assets.len(), 2);
+
+        // Attach `used_key` to an image node in the board.
+        let img_id = NodeId::new();
+        board.nodes.push(Node {
+            id: img_id,
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            content: NodeContent::Image {
+                asset: Some(used_key.clone()),
+                markdown: "# 架构图".into(),
+                crop: None,
+            },
+        });
+        board.steps.push(vec![img_id]);
+
+        let thumb = vec![0x89, 0x50, 0x4E, 0x47, 42, 43];
+        save_archive(&path, &board, &assets, Some(&thumb)).expect("save archive");
+
+        // Verify the saved file is a single file (not a directory) for macOS + Windows parity.
+        assert!(path.is_file());
+
+        let loaded = load_archive(&path).expect("load archive");
+        assert_eq!(loaded.board, board);
+        assert_eq!(loaded.assets.get(&used_key), Some(img_bytes.as_slice()));
+        assert!(
+            !loaded.assets.contains(&orphan_key),
+            "unreferenced orphan assets should not be written into saved archive"
+        );
+        assert_eq!(loaded.thumbnail_png.as_deref(), Some(thumb.as_slice()));
+
+        let meta = peek_archive_meta(&path).expect("peek meta");
+        assert_eq!(meta.node_count, board.nodes.len());
+        assert_eq!(meta.step_count, board.steps.len());
+        assert_eq!(meta.thumbnail_png.as_deref(), Some(thumb.as_slice()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_newer_format_version_with_friendly_error() {
+        let dir = unique_test_dir("newer-ver");
+        let path = dir.join("future.telluma");
+
+        let file = File::create(&path).expect("create zip");
+        let mut zip = ZipWriter::new(file);
+        zip.start_file(
+            DOCUMENT_ENTRY,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .expect("start entry");
+        zip.write_all(br#"{"version": 999, "template": "beige"}"#)
+            .expect("write future json");
+        zip.finish().expect("finish zip");
+
+        let err = load_archive(&path).expect_err("must reject newer version");
+        assert!(matches!(
+            err,
+            StorageError::Board(LoadError::UnsupportedVersion { found: 999, .. })
+        ));
+        assert!(err.to_string().contains("更新版本"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extension_display_name_and_session_lifecycle() {
+        assert_eq!(
+            ensure_telluma_extension(Path::new("/tmp/我的演示")),
+            PathBuf::from("/tmp/我的演示.telluma")
+        );
+        assert_eq!(
+            ensure_telluma_extension(Path::new("/tmp/demo.TELLUMA")),
+            PathBuf::from("/tmp/demo.TELLUMA")
+        );
+        assert_eq!(
+            display_name_from_path(Path::new("/tmp/AI Agent 原理.telluma")),
+            "AI Agent 原理"
+        );
+
+        let mut session = DocumentSession::new_draft(0, None);
+        assert!(session.is_draft);
+        assert_eq!(session.display_title(), "未命名");
+        assert_eq!(session.suggested_save_filename(), "未命名.telluma");
+        assert!(session.should_discard_on_close());
+
+        session.ever_modified = true;
+        session.mark_saved(3);
+        assert!(!session.is_dirty(3));
+        assert!(session.is_dirty(4));
+        assert!(!session.should_discard_on_close());
+
+        let old_draft = session
+            .switch_to_user_path(PathBuf::from("/tmp/正式稿.telluma"), 4)
+            .expect("should return previous draft path for cleanup");
+        assert!(old_draft.to_string_lossy().contains("draft-"));
+        assert!(!session.is_draft);
+        assert_eq!(session.display_title(), "正式稿");
+        assert!(!session.is_dirty(4));
+    }
+
+    #[test]
+    fn rename_board_file_validates_and_renames_in_place() {
+        let dir = unique_test_dir("rename");
+        let orig = dir.join("旧标题.telluma");
+        let other = dir.join("已存在.telluma");
+        fs::write(&orig, b"a").expect("write orig");
+        fs::write(&other, b"b").expect("write other");
+
+        assert!(rename_board_file(&orig, "   ").is_err());
+        assert!(rename_board_file(&orig, "foo/bar").is_err());
+        assert!(rename_board_file(&orig, "已存在").is_err());
+
+        let same = rename_board_file(&orig, "旧标题").expect("same name is no-op");
+        assert_eq!(same, orig);
+
+        let renamed = rename_board_file(&orig, "新标题").expect("rename succeeds");
+        assert_eq!(renamed, dir.join("新标题.telluma"));
+        assert!(!orig.exists());
+        assert!(renamed.is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -4,13 +4,17 @@
 //! ([`CardTextureCache`]) directly inside GPUI `canvas` paint layers — eliminating dual-renderer
 //! popping, CoreText atlas thrashing, and Taffy flexbox subpixel jitter across all zoom levels.
 
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Edges, FontWeight, Hsla, PaintQuad,
-    PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas, div, fill, point, prelude::*,
-    px, size,
+    PathBuilder, PathStyle, Pixels, RenderImage, StrokeOptions, Window, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 
-use crate::engine::{Camera, NodePlayVisual, Point2, Rect, ResizeHandle, SnapGuide};
+use crate::engine::{
+    Camera, NodePlayVisual, Point2, Rect, ResizeHandle, SnapGuide, aspect_fit_rect,
+};
 use crate::model::{FreeContent, FreeElement, ShapeKind};
 use crate::platform::{BakedSurface, RasterizedText};
 use crate::theme::{Template, UiTheme};
@@ -34,6 +38,8 @@ pub struct PaintableCard {
     pub dragging: bool,
     /// Optional 1-based playback step badge numeral texture (edit mode only).
     pub step_badge: Option<RasterizedText>,
+    /// Optional decoded user image `(RenderImage, pixel_w, pixel_h)` painted directly over `image_slot`.
+    pub image_overlay: Option<(Arc<RenderImage>, u32, u32)>,
     pub baked: BakedCard,
 }
 
@@ -776,6 +782,30 @@ fn paint_card_chrome_and_base(
 
     // 2. Unified Retina card texture.
     paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
+
+    // 2b. Real embedded user image painted directly via GPUI GPU texture (never baked into CoreGraphics).
+    if let (Some((slot, slot_radius)), Some((img, iw, ih))) =
+        (card.baked.image_slot, &card.image_overlay)
+    {
+        let slot_x = sx + slot.x * s;
+        let slot_y = sy + slot.y * s;
+        let slot_w = (slot.w * s).max(1.0);
+        let slot_h = (slot.h * s).max(1.0);
+        let clip_bounds = Bounds::new(point(px(slot_x), px(slot_y)), size(px(slot_w), px(slot_h)));
+        let (dx, dy, dw, dh) = aspect_fit_rect(slot_w, slot_h, *iw as f32, *ih as f32);
+        let draw_bounds = Bounds::new(
+            point(px(slot_x + dx), px(slot_y + dy)),
+            size(px(dw.max(1.0)), px(dh.max(1.0))),
+        );
+        let _ = window.paint_image(
+            clip_bounds,
+            draw_bounds,
+            Corners::all(px(slot_radius * s)),
+            img.clone(),
+            0,
+            false,
+        );
+    }
 
     // 3. Edit-mode selection outline: 2 screen px accent solid, snug 2 screen px outside.
     if card.selected {

@@ -2,8 +2,8 @@
 
 pub mod board;
 pub mod markdown;
-#[cfg(any(test, debug_assertions))]
 pub mod sample;
+pub mod settings;
 pub mod types;
 
 pub use board::{
@@ -13,5 +13,10 @@ pub use board::{
 pub use markdown::{
     MarkdownBlock, MarkdownLineKind, classify_markdown_line, markdown_display_name,
     markdown_list_item_count, parse_card_markdown,
+};
+pub use settings::{
+    AppSettings, MAX_RECENT_FILES, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION,
+    SignatureItem, SignatureLayout, SignaturePlatform, SignatureSettings, format_relative_time,
+    unix_now_secs,
 };
 pub use types::{CodeLang, Corner, CropRect, ShapeKind, Side, StyleId, TemplateId, TextSize};

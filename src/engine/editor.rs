@@ -258,6 +258,13 @@ impl EditorState {
         self.selected_edge = None;
     }
 
+    /// Replace selection with all items from `items` (e.g. `⌘A` Select All).
+    pub fn select_many(&mut self, items: impl IntoIterator<Item = Selectable>) {
+        self.selected.clear();
+        self.selected.extend(items);
+        self.selected_edge = None;
+    }
+
     /// Toggle `item` in multi-selection (`Shift+click`), preserving existing selection order.
     pub fn toggle_select(&mut self, item: Selectable) {
         self.selected_edge = None;
@@ -1084,6 +1091,182 @@ pub fn default_free_for_tool(tool: EditTool, anchor_world: Point2) -> Option<Fre
     })
 }
 
+/// Classification result for pasted clipboard text (`⌘V`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PastedTextKind {
+    Code { lang: CodeLang, code: String },
+    Text { markdown: String },
+}
+
+/// Supported local image file extensions for drag-and-drop and file picker import.
+pub fn is_supported_image_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg"
+    )
+}
+
+/// Compute aspect-ratio-preserving centered `(offset_x, offset_y, draw_w, draw_h)` fitting an
+/// `img_w × img_h` image cleanly inside a `box_w × box_h` frame without distortion or clipping.
+pub fn aspect_fit_rect(box_w: f32, box_h: f32, img_w: f32, img_h: f32) -> (f32, f32, f32, f32) {
+    if box_w <= 0.0 || box_h <= 0.0 || img_w <= 0.0 || img_h <= 0.0 {
+        return (0.0, 0.0, box_w.max(0.0), box_h.max(0.0));
+    }
+    let scale = (box_w / img_w).min(box_h / img_h);
+    let draw_w = img_w * scale;
+    let draw_h = img_h * scale;
+    ((box_w - draw_w) * 0.5, (box_h - draw_h) * 0.5, draw_w, draw_h)
+}
+
+/// Classify clipboard text as either a [`CodeLang`] code snippet or Markdown text card content.
+pub fn classify_pasted_text(raw: &str) -> PastedTextKind {
+    let trimmed = raw.trim_matches(|c| c == '\r' || c == '\n');
+    let trimmed_all = raw.trim();
+    if trimmed_all.is_empty() {
+        return PastedTextKind::Text {
+            markdown: String::new(),
+        };
+    }
+
+    // 1. Explicit Markdown fenced code block (```lang ... ```).
+    if let Some(rest) = trimmed_all.strip_prefix("```")
+        && let Some(first_nl) = rest.find('\n')
+    {
+        let lang_hint = rest[..first_nl].trim();
+        let after_header = &rest[first_nl + 1..];
+        if let Some(body) = after_header.strip_suffix("```") {
+            let code = body.trim_end_matches(['\r', '\n']).to_string();
+            let lang = parse_code_lang_hint(lang_hint).unwrap_or_else(|| detect_code_lang(&code));
+            return PastedTextKind::Code { lang, code };
+        }
+    }
+
+    // 2. Valid JSON object/array (single-line or multi-line).
+    if ((trimmed_all.starts_with('{') && trimmed_all.ends_with('}'))
+        || (trimmed_all.starts_with('[') && trimmed_all.ends_with(']')))
+        && trimmed_all.len() >= 4
+        && serde_json::from_str::<serde_json::Value>(trimmed_all).is_ok()
+    {
+        return PastedTextKind::Code {
+            lang: CodeLang::Json,
+            code: trimmed.to_string(),
+        };
+    }
+
+    // 3. Heuristic detection for multi-line or strongly code-like snippets.
+    let non_empty_lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if looks_like_code(&non_empty_lines) {
+        return PastedTextKind::Code {
+            lang: detect_code_lang(trimmed),
+            code: trimmed.to_string(),
+        };
+    }
+
+    // 4. Plain text / Markdown card formatting.
+    let first = non_empty_lines.first().copied().unwrap_or("");
+    let already_markdown = first.starts_with('#')
+        || first.starts_with('>')
+        || first.starts_with("- ")
+        || first.starts_with("* ")
+        || (first.len() >= 3
+            && first.as_bytes()[0].is_ascii_digit()
+            && first.contains(". "));
+    let markdown = if already_markdown {
+        trimmed.to_string()
+    } else if non_empty_lines.len() == 1 && first.chars().count() <= 48 {
+        format!("# {first}")
+    } else {
+        let mut lines = trimmed.lines();
+        let head = lines.next().unwrap_or("").trim();
+        let rest: Vec<&str> = lines.collect();
+        if head.chars().count() <= 42 && !rest.is_empty() {
+            format!("# {head}\n{}", rest.join("\n"))
+        } else {
+            trimmed.to_string()
+        }
+    };
+    PastedTextKind::Text { markdown }
+}
+
+fn parse_code_lang_hint(hint: &str) -> Option<CodeLang> {
+    match hint.to_ascii_lowercase().as_str() {
+        "py" | "python" => Some(CodeLang::Python),
+        "ts" | "tsx" | "typescript" => Some(CodeLang::TypeScript),
+        "js" | "jsx" | "javascript" => Some(CodeLang::JavaScript),
+        "rs" | "rust" => Some(CodeLang::Rust),
+        "sh" | "bash" | "zsh" | "shell" => Some(CodeLang::Shell),
+        "json" => Some(CodeLang::Json),
+        _ => None,
+    }
+}
+
+fn looks_like_code(lines: &[&str]) -> bool {
+    if lines.is_empty() {
+        return false;
+    }
+    if lines[0].starts_with("#!/") {
+        return true;
+    }
+    let mut score = 0usize;
+    let mut semi_or_brace = 0usize;
+    for &line in lines {
+        if line.starts_with("fn ")
+            || line.starts_with("pub fn ")
+            || line.starts_with("struct ")
+            || line.starts_with("impl ")
+            || line.starts_with("use ")
+            || line.starts_with("def ")
+            || line.starts_with("async def ")
+            || line.starts_with("class ")
+            || line.starts_with("import ")
+            || line.starts_with("from ")
+            || line.starts_with("export ")
+            || line.starts_with("const ")
+            || line.starts_with("let ")
+            || line.starts_with("function ")
+            || line.starts_with("interface ")
+            || line.starts_with("type ")
+            || line.starts_with("return ")
+            || line.starts_with("$ ")
+        {
+            score += 2;
+        }
+        if line.ends_with(';') || line.ends_with('{') || line == "}" || line == "};" {
+            semi_or_brace += 1;
+        }
+        if line.contains("=>") || line.contains("::") || line.contains("->") {
+            score += 1;
+        }
+    }
+    if semi_or_brace >= 2 {
+        score += 2;
+    }
+    (lines.len() >= 2 && score >= 3) || score >= 4
+}
+
+fn detect_code_lang(code: &str) -> CodeLang {
+    if code.contains("fn ") || code.contains("impl ") || code.contains("pub struct ") || code.contains("println!") {
+        return CodeLang::Rust;
+    }
+    if code.contains("def ") || code.contains("elif ") || code.contains("import ") && !code.contains(';') {
+        return CodeLang::Python;
+    }
+    if code.contains("interface ") || code.contains(": string") || code.contains(": number") || code.contains(": boolean") {
+        return CodeLang::TypeScript;
+    }
+    if code.contains("const ") || code.contains("function ") || code.contains("=>") || code.contains("console.log") {
+        return CodeLang::JavaScript;
+    }
+    if code.starts_with("#!/") || code.lines().any(|l| l.trim_start().starts_with("$ ")) {
+        return CodeLang::Shell;
+    }
+    CodeLang::Python
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1433,5 +1616,66 @@ mod tests {
         let shrunk_west =
             compute_resized_rect(base, ResizeHandle::West, 250.0, 0.0, 200.0, 100.0, Some(900.0));
         assert_eq!(shrunk_west, Rect::new(200.0, 200.0, 200.0, 200.0));
+    }
+
+    #[test]
+    fn smart_paste_classifies_code_json_markdown_and_plain_text() {
+        // 1. Fenced code block respects language hint.
+        let fenced = classify_pasted_text("```rs\nfn main() {\n    println!(\"hi\");\n}\n```");
+        assert_eq!(
+            fenced,
+            PastedTextKind::Code {
+                lang: CodeLang::Rust,
+                code: "fn main() {\n    println!(\"hi\");\n}".into(),
+            }
+        );
+
+        // 2. Plain multi-line Python code is detected automatically.
+        let py = classify_pasted_text("def agent_loop(goal):\n    return run(goal)");
+        assert!(matches!(
+            py,
+            PastedTextKind::Code {
+                lang: CodeLang::Python,
+                ..
+            }
+        ));
+
+        // 3. Valid JSON object is detected as JSON code.
+        let json = classify_pasted_text("{\"model\": \"gpt\", \"steps\": 3}");
+        assert!(matches!(
+            json,
+            PastedTextKind::Code {
+                lang: CodeLang::Json,
+                ..
+            }
+        ));
+
+        // 4. Short plain Chinese text becomes a heading card.
+        let plain = classify_pasted_text("为什么 Agent 需要工具");
+        assert_eq!(
+            plain,
+            PastedTextKind::Text {
+                markdown: "# 为什么 Agent 需要工具".into(),
+            }
+        );
+
+        // 5. Existing Markdown is preserved intact.
+        let md = classify_pasted_text("> 结论\n# 大道至简\n- 少即是多");
+        assert_eq!(
+            md,
+            PastedTextKind::Text {
+                markdown: "> 结论\n# 大道至简\n- 少即是多".into(),
+            }
+        );
+
+        // 6. Image extension filter and aspect-fit math.
+        assert!(is_supported_image_extension("PNG"));
+        assert!(is_supported_image_extension(".webp"));
+        assert!(!is_supported_image_extension("pdf"));
+
+        let (ox, oy, dw, dh) = aspect_fit_rect(400.0, 200.0, 1600.0, 800.0);
+        assert!((ox).abs() < 0.01 && (oy).abs() < 0.01 && (dw - 400.0).abs() < 0.01 && (dh - 200.0).abs() < 0.01);
+        let (ox2, oy2, dw2, dh2) = aspect_fit_rect(400.0, 200.0, 500.0, 500.0);
+        assert!((ox2 - 100.0).abs() < 0.01 && (oy2).abs() < 0.01 && (dw2 - 200.0).abs() < 0.01 && (dh2 - 200.0).abs() < 0.01);
     }
 }

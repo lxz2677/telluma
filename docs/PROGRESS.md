@@ -13,11 +13,11 @@
 | **Phase 2** | 统一 Retina 画布渲染引擎（CoreGraphics/CoreText）+ 完整播放模式 | ✅ 完成 | `63dc478` |
 | **Phase 3** | 画布编辑交互（选择、缩放、吸附对齐、连线、左侧工具条、浮动工具栏、右键菜单） | ✅ 完成 | `2fda79f` |
 | **Phase 4** | 无框实时 Markdown 编辑、可收起「播放顺序」面板、播放与编辑体验打磨 | ✅ 完成 | `cdd8e93` |
-| **Phase 5** | `.telluma` 文件包读写与自动保存、真实图片渲染与导入、欢迎/设置窗口、菜单栏与署名 | ⏳ 下一步 | — |
-| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口、播放自动隐藏鼠标） | ⏳ 待开始 | — |
+| **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | *(本提交)* |
+| **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口、播放自动隐藏鼠标） | ⏳ 下一步 | — |
 
-- **当前分支**：`main`（最新代码 commit `cdd8e93`，领先 `origin/main` 2 个本地 commit；除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，49/49 单元测试全绿**。
+- **当前分支**：`main`（领先 `origin/main`；除非用户明确要求，不要自动 `git push`）。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，55/55 单元测试全绿**。
 
 ---
 
@@ -58,6 +58,22 @@
    - 悬浮连接点改为**仅单选卡片时显示**，且外扩距离与圆点直径随缩放比例（`√scale`）平滑自适应；
    - 浮动工具栏移除删除按钮（直接用键盘 `⌫`/`Delete` 或右键删除），单选自由元素不再弹出空浮条。
 
+### Phase 5：文件持久化、真实图片、应用壳层与画布署名
+1. **Step 5.1 — 跨平台单文件 ZIP `.telluma` 容器与自动保存**：
+   - 新增 [src/engine/storage.rs](../src/engine/storage.rs)（纯逻辑 + 单元测试）：`.telluma` 采用标准单文件 ZIP 容器（`document.json` Deflated + `thumbnail.png` Stored + `assets/<sha256>.<ext>` Stored，统一 `/` 内部路径），天然兼容 macOS 与未来 Windows；同目录临时文件原子重命名防损坏、内容哈希去重、保存时自动清理孤儿资源；
+   - 接入 1s 防抖 / 10s 兜底自动保存、未命名草稿目录（`dirs::data_dir()/Telluma/drafts/`）、窗口关闭 / `⌘Q` 自动落盘，以及 `⌘N` / `⌘O` / `⌘S` / `⇧⌘S` 原生文件面板。
+2. **Step 5.2 — 真实图片渲染、`⌘V` 智能粘贴、拖入与选图/换图**：
+   - 图片卡片直接经 GPUI `window.paint_image` 渲染真实图片（原图等比缩放、圆角裁切，编辑说明文字时图片持续可见），浮动工具栏提供「选图 / 换图」；
+   - 实现 `⌘V` 智能粘贴（剪贴板位图 / Finder 图片路径 → 图片卡写入 `assets/`；代码 / JSON → 自动识别语言建代码卡；普通文本 / Markdown → 文本卡）与 Finder 拖入图片文件。
+3. **Step 5.3 — 全局设置、缩略图、欢迎窗口与设置窗口**：
+   - 新增 [src/model/settings.rs](../src/model/settings.rs)（跨平台 `settings.json` 持久化）、[src/ui/thumbnail.rs](../src/ui/thumbnail.rs)（`480×300` PNG 缩略图生成器）、[src/ui/app_state.rs](../src/ui/app_state.rs)（多窗口协调、`⌘,` / `⌘W` / `⌘Q`）；
+   - 新增 [src/ui/welcome.rs](../src/ui/welcome.rs)（`880×560` 双栏欢迎页、结合原型双节点叙事意象与系统蓝米配色的新矢量 Logo、带真实缩略图的最近文件列表）与 [src/ui/settings_window.rs](../src/ui/settings_window.rs)（`720×640` 纯 GPUI 跨平台单实例设置窗口，三标签页「通用 · 署名 · 播放」、统一 SF-Symbols 风格细线图标、平台下拉菜单、官方风格 YouTube / 𝕏 等内置矢量图标、自定义图标上传）。
+   - 启动默认按 macOS 习惯重开上次画布，未开启或无上次文件时打开欢迎窗口。
+4. **Step 5.4 — macOS 原生菜单栏、标题栏重命名与画布署名**：
+   - 接入 GPUI 原生顶部菜单栏（`Telluma / 文件（含动态打开最近与重命名）/ 编辑（含 ⌘A 全选）/ 显示 / 播放 / 窗口`）；
+   - 支持点击画布标题栏（或菜单 `文件 › 重命名…`）原地重命名并安全重命名磁盘 `.telluma` 文件且同步最近列表；
+   - 实现编辑/播放双态画布角落署名浮层（实时订阅全局设置、支持纵向/横向排列与等宽图标槽对齐、编辑态点击弹窗单画布开关与位置覆盖，修改经由 `BoardStore` 可撤销）。
+
 ---
 
 ## 3. 已确认的产品与交互决策（相对初版 `docs/` 的更新）
@@ -71,7 +87,12 @@
 5. **大道至简，拒绝打补丁**：
    - 边框缩放用轻量 GPU 悬停把柄反馈，不跟 `gpui_macos` 的 `resetCursorRects` 硬碰硬；
    - 连接点只在单选卡片时出现，随画布缩放自适应距离与大小；
-   - 浮动工具栏不放删除按钮。
+   - 浮动工具栏不放删除按钮；
+   - 设置窗口用纯 GPUI 实现（天然复用至未来 Windows），签名页不保留冗余的 16:9 小预览框（真实画布本身即实时预览）。
+6. **跨平台单文件 ZIP `.telluma`**：弃用 macOS 独占目录 Bundle，改用单文件 ZIP 容器（见 `docs/data-model.md`），为未来 Windows 分发零阻碍铺路。
+7. **署名存储与排版**：
+   - 当前采用「方案 A」：署名内容与自定义图标仅存本机全局 `settings.json` + `icons/`，`.telluma` 仅存单画布可见性与角落覆盖（未来如需分发带作者署名的公开课件，再按可选快照字段无痛扩展）；
+   - 顶栏顺序为「通用 · 署名 · 播放」；支持官方风格内置矢量图标（YouTube / 𝕏 / B 站 / 抖音 / 小红书 / 网站 / 邮箱）与自定义 Logo 上传；支持纵向（默认，等宽图标槽垂直对齐）与横向排列切换。
 
 ---
 
@@ -85,6 +106,7 @@ src/
     types.rs              UUID 强类型 ID、枚举、颜色/模板标识
     board.rs              Board / Node / Edge / FreeElement / 校验
     markdown.rs           轻量 Markdown 块与行内语法解析（Text/Sticky/Image 共享）
+    settings.rs           跨平台全局设置、最近文件列表与署名配置（settings.json）
     sample.rs             内置 9 卡片中文示例画布
   engine/                 纯逻辑引擎（零 GPUI 依赖，全部配单元测试）
     camera.rs             对数缩放插值、自适应飞镜时长、网格参数
@@ -93,7 +115,8 @@ src/
     history.rs            撤销/重做快照栈
     ops.rs                BoardStore（所有文档修改与事务合批入口）
     player.rs             播放模式状态机
-    editor.rs             编辑态选择、命中测试、缩放几何、对齐吸附
+    editor.rs             编辑态选择、命中测试、缩放几何、对齐吸附、智能粘贴分类
+    storage.rs            跨平台单文件 ZIP .telluma 归档读写、重命名与自定义图标导入
   theme/
     ui.rs                 应用界面 token（与画布模板解耦）
     template.rs           Beige 模板配色、排版度量与动效曲线
@@ -101,45 +124,32 @@ src/
     mod.rs                跨平台原生能力抽象
     mac.rs                CoreText + CoreGraphics Retina 卡片/文本烘焙
   ui/                     GPUI 视图层
-    canvas.rs             CanvasView 主视图（编辑 + 播放状态调度与事件）
+    app_state.rs          SettingsStore 全局实体、多窗口协调与 macOS 原生菜单栏
+    welcome.rs            880×560 欢迎窗口（新矢量 Logo + 带缩略图最近文件列表）
+    settings_window.rs    720×640 跨平台单实例设置窗口（通用 · 署名 · 播放）
+    thumbnail.rs          480×300 画布 PNG 缩略图生成器
+    canvas.rs             CanvasView 主视图（编辑 + 播放 + 标题栏重命名 + 角落署名）
     card_cache.rs         内容哈希 Retina 纹理缓存与 Markdown/Code 排版
-    node.rs               卡片、自由元素、吸附线、缩放把柄、连接点与拖线预览
+    node.rs               卡片、真实图片、自由元素、吸附线、缩放把柄、连接点与拖线预览
     edge.rs               贝塞尔连线、实线/虚线、箭头与标签渲染
     edit_chrome.rs        左侧工具条、浮动工具栏、右键菜单、空画布引导
     order_panel.rs        可收起左侧「播放顺序」面板与指针拖拽排序
-    text_field.rs         原生 macOS IME 多行/单行文本输入组件（后续 Settings 窗口复用）
+    text_field.rs         原生 macOS IME 多行/单行文本输入组件（画布编辑 + 设置表单共用）
     inline_editor.rs      无框实时 Markdown / 代码 / 标签原位编辑器
     play_anim.rs          播放模式元素/连线/HUD 动画时间线
     play_hud.rs           播放模式底部自动隐藏 HUD
-    icons.rs              矢量图标绘制
+    icons.rs              Retina 矢量图标、Telluma Logo 与内置官方风格平台图标
 ```
 
 ---
 
 ## 5. 后续开发计划
 
-### Phase 5：文件持久化、图片支持与应用壳层（下一步）
-建议拆成以下小步，每步编译 0 警告、测试全绿并 `cargo run` 验收：
-
-1. **Step 5.1 — `.telluma` 文件包读写与自动保存（纯逻辑优先）**
-   - 新增 `src/engine/storage.rs`（纯逻辑 + 临时目录单元测试）：读写 `.telluma` 目录包（`board.json` + `assets/<sha256>.<ext>` + `thumb.png`），原子写防损坏，内容哈希去重与未引用资源清理；
-   - 在 `CanvasView` 接入 1s 防抖 / 10s 兜底自动保存、窗口关闭前落盘与「另存为 / 打开」文件面板。
-2. **Step 5.2 — 真实图片渲染、剪贴板粘贴与拖入导入**
-   - 图片卡片内的真实图片直接通过 GPUI `window.paint_image` 渲染（不烘焙进 CoreGraphics 纹理，避免超大图爆内存），支持选图、缩放与裁切预览；
-   - 实现 `⌘V` 智能粘贴（图片 → 新建图片卡写入 `assets/`；多行代码特征 → 新建代码卡；普通文字 → 新建文本卡）与拖入本地图片文件到画布。
-3. **Step 5.3 — 全局设置模型、欢迎窗口与设置窗口**
-   - 新增 `src/model/settings.rs`（`~/Library/Application Support/Telluma/settings.json`：最近文件列表、默认模板、默认署名、播放时隐藏鼠标选项等）；
-   - 欢迎窗口（最近文件卡片缩略图网格、新建空白画布、打开示例画布、打开本地 `.telluma`）；
-   - 设置窗口（`⌘,`，复用现有 `TextField` 的带框模式 `borderless: false`）。
-4. **Step 5.4 — macOS 原生菜单栏与画布署名**
-   - 接入 GPUI 原生 macOS 菜单栏（文件 / 编辑 / 视图 / 播放 / 窗口）；
-   - 实现画布右下角署名浮层与点击编辑弹窗（单画布署名修改经由 `BoardStore` 可撤销）。
-
-### Phase 6：macOS 原生平台层（`src/platform/mac.rs`）
-参考 [docs/macos-and-gpui.md](macos-and-gpui.md) 集中封装在 `src/platform/mac.rs`：
+### Phase 6：macOS 原生平台层（`src/platform/mac.rs`）— 下一步
+参考 [docs/macos-and-gpui.md](macos-and-gpui.md) 集中封装在 `src/platform/mac.rs`（跨平台隔离，Windows 将来只需补 `platform/win.rs`）：
 1. 读取系统强调色 `NSColor.controlAccentColor` 并监听 `NSSystemColorsDidChangeNotification`，实时驱动 `UiTheme::with_accent`；
-2. 最大 16:9 内容区窗口适配（`⌥⌘R`，基于当前屏幕 `NSScreen.visibleFrame`）；
-3. 播放模式键盘翻页自动隐藏鼠标（`NSCursor.setHiddenUntilMouseMoves(true)`）及「播放时始终隐藏鼠标」设置项。
+2. 最大 16:9 内容区窗口适配（`⌥⌘R`，基于当前屏幕 `NSScreen.visibleFrame`，并联动设置项「进入播放时自动调为最大 16:9」）；
+3. 播放模式键盘翻页自动隐藏鼠标（`NSCursor.setHiddenUntilMouseMoves(true)`）及联动设置项「播放时始终隐藏鼠标」。
 
 ---
 

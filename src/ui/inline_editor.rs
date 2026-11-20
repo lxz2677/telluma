@@ -3,12 +3,14 @@
 //! `Text`, `Sticky`, and `Image` cards all share the exact same single-field borderless
 //! live-styled Markdown editor (Bear/Obsidian Live Preview style).
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, App, BoxShadow, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    Subscription, Window, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, Corners, Entity, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, RenderImage, Subscription, Window, canvas, div, point, prelude::*, px, size,
 };
 
-use crate::engine::{Camera, EdgeGeometry, Rect};
+use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
 use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, StyleId};
 use crate::theme::{Template, UiTheme};
 
@@ -271,11 +273,13 @@ pub fn make_inline_field_config(
 }
 
 /// Render the borderless inline-editing overlay for the currently edited element.
+#[allow(clippy::too_many_arguments)]
 pub fn render_inline_editor(
     session: &InlineEditSession,
     board: &Board,
     node_rects: &std::collections::HashMap<NodeId, Rect>,
     edges: &[EdgeGeometry],
+    active_image: Option<(Arc<RenderImage>, u32, u32, f32)>,
     cam: Camera,
     template: &Template,
     ui: &UiTheme,
@@ -369,6 +373,57 @@ pub fn render_inline_editor(
                 NodeContent::Image { .. } => {
                     let m = &template.image_metrics;
                     let pad = m.padding * s;
+                    let slot_world_h = active_image
+                        .as_ref()
+                        .map_or(m.image_height, |(_, _, _, h)| *h);
+                    let img_radius = m.image_radius * s;
+                    let img_box = if let Some((img, iw, ih, _)) = active_image {
+                        div()
+                            .w_full()
+                            .h(px(slot_world_h * s))
+                            .rounded(px(img_radius))
+                            .bg(m.placeholder_bg)
+                            .overflow_hidden()
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, (), window, _cx| {
+                                        let bw = f32::from(bounds.size.width).max(1.0);
+                                        let bh = f32::from(bounds.size.height).max(1.0);
+                                        let (dx, dy, dw, dh) =
+                                            aspect_fit_rect(bw, bh, iw as f32, ih as f32);
+                                        let draw_bounds = Bounds::new(
+                                            point(
+                                                bounds.origin.x + px(dx),
+                                                bounds.origin.y + px(dy),
+                                            ),
+                                            size(px(dw.max(1.0)), px(dh.max(1.0))),
+                                        );
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            draw_bounds,
+                                            Corners::all(px(img_radius)),
+                                            img.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            )
+                    } else {
+                        div()
+                            .w_full()
+                            .h(px(slot_world_h * s))
+                            .rounded(px(img_radius))
+                            .bg(m.placeholder_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px((13.0 * s).max(1.0)))
+                            .text_color(style.tag)
+                            .child("图片")
+                    };
                     Some(
                         div()
                             .id("inline-edit-image-card")
@@ -393,19 +448,7 @@ pub fn render_inline_editor(
                             .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
                             })
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(m.image_height * s))
-                                    .rounded(px(m.image_radius * s))
-                                    .bg(m.placeholder_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px((13.0 * s).max(1.0)))
-                                    .text_color(style.tag)
-                                    .child("图片"),
-                            )
+                            .child(img_box)
                             .child(div().px(px(6.0 * s)).child(markdown.clone()))
                             .into_any_element(),
                     )

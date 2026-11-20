@@ -1,0 +1,410 @@
+//! Global cross-platform application settings and recent-files persistence (`docs/app-shell.md`).
+//!
+//! Pure data model with zero GPUI dependency. Persisted atomically to `settings.json` inside
+//! Telluma's platform application support directory (`~/Library/Application Support/Telluma/` on
+//! macOS, `%APPDATA%\Telluma\` on Windows).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::types::{Corner, TextSize};
+
+/// Current global settings schema version.
+pub const SETTINGS_VERSION: u32 = 1;
+/// Maximum number of recent `.telluma` files retained in the Welcome window list.
+pub const MAX_RECENT_FILES: usize = 20;
+
+/// Supported platform badges for global creator signature items (`docs/app-shell.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignaturePlatform {
+    #[default]
+    YouTube,
+    X,
+    Bilibili,
+    Douyin,
+    Xiaohongshu,
+    Website,
+    Email,
+    TextOnly,
+    Custom,
+}
+
+impl SignaturePlatform {
+    pub const ALL: [Self; 8] = [
+        Self::YouTube,
+        Self::X,
+        Self::Bilibili,
+        Self::Douyin,
+        Self::Xiaohongshu,
+        Self::Website,
+        Self::Email,
+        Self::TextOnly,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::YouTube => "YouTube",
+            Self::X => "𝕏",
+            Self::Bilibili => "B 站",
+            Self::Douyin => "抖音",
+            Self::Xiaohongshu => "小红书",
+            Self::Website => "网站",
+            Self::Email => "邮箱",
+            Self::TextOnly => "仅文字",
+            Self::Custom => "自定义",
+        }
+    }
+
+    pub const fn badge_short(self) -> &'static str {
+        match self {
+            Self::YouTube => "YT",
+            Self::X => "𝕏",
+            Self::Bilibili => "B",
+            Self::Douyin => "抖",
+            Self::Xiaohongshu => "红",
+            Self::Website => "网",
+            Self::Email => "@",
+            Self::TextOnly => "",
+            Self::Custom => "★",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
+/// One creator signature entry shown during playback (`docs/app-shell.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureItem {
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    #[serde(default)]
+    pub platform: SignaturePlatform,
+    #[serde(default)]
+    pub custom_icon: Option<PathBuf>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl SignatureItem {
+    pub fn new_default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            platform: SignaturePlatform::YouTube,
+            custom_icon: None,
+            name: String::new(),
+            handle: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// Arrangement direction when multiple creator signature items are enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureLayout {
+    /// Stacked vertically (default, matching the original Telluma prototype).
+    #[default]
+    Column,
+    /// Placed side-by-side horizontally.
+    Row,
+}
+
+/// Global signature settings shared across all boards (`docs/data-model.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureSettings {
+    #[serde(default)]
+    pub items: Vec<SignatureItem>,
+    #[serde(default = "default_signature_corner")]
+    pub default_position: Corner,
+    #[serde(default)]
+    pub size: TextSize,
+    #[serde(default)]
+    pub layout: SignatureLayout,
+}
+
+impl Default for SignatureSettings {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            default_position: Corner::BottomLeft,
+            size: TextSize::M,
+            layout: SignatureLayout::Column,
+        }
+    }
+}
+
+/// Global playback preferences (`docs/app-shell.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PlaybackSettings {
+    #[serde(default)]
+    pub always_hide_cursor: bool,
+    #[serde(default)]
+    pub auto_resize_16_9: bool,
+}
+
+/// One entry in the Welcome window "最近打开" list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentFileEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub last_opened_epoch_secs: u64,
+    #[serde(default)]
+    pub step_count: usize,
+}
+
+/// Persisted global application settings (`settings.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default = "default_settings_version")]
+    pub version: u32,
+    #[serde(default = "default_true")]
+    pub reopen_last_board: bool,
+    #[serde(default)]
+    pub last_opened_path: Option<PathBuf>,
+    #[serde(default)]
+    pub recent_files: Vec<RecentFileEntry>,
+    #[serde(default)]
+    pub playback: PlaybackSettings,
+    #[serde(default)]
+    pub signature: SignatureSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            reopen_last_board: true,
+            last_opened_path: None,
+            recent_files: Vec::new(),
+            playback: PlaybackSettings::default(),
+            signature: SignatureSettings::default(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Load settings from `path`, falling back cleanly to [`Self::default`] on missing/corrupt file.
+    pub fn load_from_path(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let mut settings: Self = serde_json::from_str(&raw).unwrap_or_default();
+        settings.prune_missing_files();
+        settings
+    }
+
+    /// Atomically persist settings JSON to `path`.
+    pub fn save_to_path(&self, path: &Path) -> Result<(), std::io::Error> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension(format!("json.{}.tmp", Uuid::new_v4()));
+        fs::write(&tmp, json.as_bytes())?;
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+        }
+        fs::rename(&tmp, path)
+    }
+
+    /// Remove any recent-file or last-opened entries whose files no longer exist on disk.
+    pub fn prune_missing_files(&mut self) {
+        self.recent_files.retain(|entry| entry.path.is_file());
+        if let Some(last) = &self.last_opened_path
+            && !last.is_file()
+        {
+            self.last_opened_path = None;
+        }
+    }
+
+    /// Record a user-saved `.telluma` file as the most recently opened/saved board.
+    pub fn record_recent_file(&mut self, path: PathBuf, name: String, step_count: usize) {
+        self.record_recent_file_at(path, name, step_count, unix_now_secs());
+    }
+
+    /// Deterministic timestamp variant of [`Self::record_recent_file`] for unit testing.
+    pub fn record_recent_file_at(
+        &mut self,
+        path: PathBuf,
+        name: String,
+        step_count: usize,
+        now_epoch_secs: u64,
+    ) {
+        self.last_opened_path = Some(path.clone());
+        self.recent_files.retain(|e| e.path != path);
+        self.recent_files.insert(
+            0,
+            RecentFileEntry {
+                path,
+                name,
+                last_opened_epoch_secs: now_epoch_secs,
+                step_count,
+            },
+        );
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    /// Update `last_opened_path` and matching `recent_files` entry when a saved `.telluma` file is
+    /// renamed on disk.
+    pub fn rename_recent_file(&mut self, old_path: &Path, new_path: PathBuf, new_name: String) {
+        if self.last_opened_path.as_deref() == Some(old_path) {
+            self.last_opened_path = Some(new_path.clone());
+        }
+        let mut updated = false;
+        self.recent_files.retain(|e| e.path != new_path || e.path == old_path);
+        for entry in &mut self.recent_files {
+            if entry.path == old_path {
+                entry.path = new_path.clone();
+                entry.name = new_name.clone();
+                updated = true;
+            }
+        }
+        if !updated && self.last_opened_path.as_deref() == Some(new_path.as_path()) {
+            self.recent_files.insert(
+                0,
+                RecentFileEntry {
+                    path: new_path,
+                    name: new_name,
+                    last_opened_epoch_secs: unix_now_secs(),
+                    step_count: 0,
+                },
+            );
+            self.recent_files.truncate(MAX_RECENT_FILES);
+        }
+    }
+
+    /// Update only `last_opened_path` (e.g. for an edited autosaved draft) without polluting the
+    /// named "最近打开" list unless the user explicitly saved it.
+    pub fn set_last_opened(&mut self, path: Option<PathBuf>) {
+        self.last_opened_path = path;
+    }
+
+    /// Return the path to reopen on launch if `reopen_last_board` is enabled and the file exists.
+    pub fn startup_reopen_path(&self) -> Option<&Path> {
+        if !self.reopen_last_board {
+            return None;
+        }
+        let path = self.last_opened_path.as_deref()?;
+        path.is_file().then_some(path)
+    }
+}
+
+/// Current Unix epoch timestamp in seconds.
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Format a relative Chinese timestamp for the Welcome window recent list (cross-platform, zero deps).
+pub fn format_relative_time(epoch_secs: u64, now_secs: u64) -> String {
+    let diff = now_secs.saturating_sub(epoch_secs);
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86_400 {
+        format!("{} 小时前", diff / 3600)
+    } else if diff < 172_800 {
+        "昨天".to_string()
+    } else {
+        format!("{} 天前", diff / 86_400)
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_settings_version() -> u32 {
+    SETTINGS_VERSION
+}
+
+const fn default_signature_corner() -> Corner {
+    Corner::BottomLeft
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip_recent_dedup_and_prune() {
+        let dir = std::env::temp_dir().join(format!("telluma-settings-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let settings_path = dir.join("settings.json");
+        let file_a = dir.join("a.telluma");
+        let file_b = dir.join("b.telluma");
+        fs::write(&file_a, b"a").expect("write a");
+        fs::write(&file_b, b"b").expect("write b");
+
+        let mut settings = AppSettings::default();
+        assert!(settings.reopen_last_board);
+        assert!(settings.signature.items.is_empty());
+
+        settings.record_recent_file_at(file_a.clone(), "画布 A".into(), 5, 1000);
+        settings.record_recent_file_at(file_b.clone(), "画布 B".into(), 8, 2000);
+        settings.record_recent_file_at(file_a.clone(), "画布 A".into(), 6, 3000);
+        assert_eq!(settings.recent_files.len(), 2);
+        assert_eq!(settings.recent_files[0].path, file_a);
+        assert_eq!(settings.recent_files[0].step_count, 6);
+        assert_eq!(settings.startup_reopen_path(), Some(file_a.as_path()));
+
+        settings.signature.items.push(SignatureItem {
+            id: Uuid::new_v4(),
+            platform: SignaturePlatform::Bilibili,
+            custom_icon: None,
+            name: "测试频道".into(),
+            handle: "@demo".into(),
+            enabled: true,
+        });
+        settings.playback.always_hide_cursor = true;
+        settings.save_to_path(&settings_path).expect("save settings");
+
+        // Deleting `file_a` must prune it cleanly on reload.
+        fs::remove_file(&file_a).expect("remove a");
+        let loaded = AppSettings::load_from_path(&settings_path);
+        assert_eq!(loaded.recent_files.len(), 1);
+        assert_eq!(loaded.recent_files[0].path, file_b);
+        assert_eq!(loaded.startup_reopen_path(), None);
+        assert!(loaded.playback.always_hide_cursor);
+        assert_eq!(loaded.signature.items.len(), 1);
+        assert_eq!(loaded.signature.items[0].platform, SignaturePlatform::Bilibili);
+
+        assert_eq!(format_relative_time(2990, 3000), "刚刚");
+        assert_eq!(format_relative_time(2700, 3000), "5 分钟前");
+        assert_eq!(format_relative_time(1000, 9000), "2 小时前");
+        assert_eq!(format_relative_time(0, 100_000), "昨天");
+        assert_eq!(format_relative_time(0, 300_000), "3 天前");
+
+        // Renaming a recent file updates both `recent_files` and `last_opened_path`.
+        let renamed_b = dir.join("renamed_b.telluma");
+        let mut s2 = loaded;
+        s2.last_opened_path = Some(file_b.clone());
+        s2.rename_recent_file(&file_b, renamed_b.clone(), "重命名后的画布".into());
+        assert_eq!(s2.last_opened_path.as_deref(), Some(renamed_b.as_path()));
+        assert_eq!(s2.recent_files.len(), 1);
+        assert_eq!(s2.recent_files[0].path, renamed_b);
+        assert_eq!(s2.recent_files[0].name, "重命名后的画布");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

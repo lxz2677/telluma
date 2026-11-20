@@ -59,7 +59,10 @@ pub struct BakedCard {
     pub world_h: f32,
     pub rotation: f32,
     pub corner_radius: f32,
-    /// Single unified Retina texture of the complete card.
+    /// Optional local world-space image frame `(rect, corner_radius)` for `Image` cards
+    /// (painted directly via GPUI `window.paint_image`, never baked into CoreGraphics textures).
+    pub image_slot: Option<(Rect, f32)>,
+    /// Single unified Retina texture of the complete card chrome & text.
     pub full: BakedSurface,
 }
 
@@ -70,6 +73,7 @@ struct CardPlan {
     content_h: f32,
     rotation: f32,
     corner_radius: f32,
+    image_slot: Option<(Rect, f32)>,
     ops: Vec<DrawOp>,
 }
 
@@ -92,6 +96,11 @@ impl CardTextureCache {
         self.plans.get(&id).map(|plan| plan.content_h)
     }
 
+    /// Local world-space image frame `(rect, corner_radius)` for an `Image` card, if planned.
+    pub fn node_image_slot(&self, id: NodeId) -> Option<(Rect, f32)> {
+        self.plans.get(&id).and_then(|plan| plan.image_slot)
+    }
+
     /// Release all cached GPU textures from GPUI's `MetalAtlas`.
     pub fn clear(&mut self, window: &mut Window) {
         self.plan_hashes.clear();
@@ -111,6 +120,7 @@ impl CardTextureCache {
         board: &Board,
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        image_dims: &HashMap<String, (u32, u32)>,
         window: &mut Window,
     ) -> HashMap<NodeId, Rect> {
         // 1. Evict deleted nodes from plans & GPU atlas.
@@ -135,7 +145,7 @@ impl CardTextureCache {
         // 2. Recompute plans only for new or content-modified nodes.
         let mut rects = HashMap::with_capacity(board.nodes.len());
         for node in &board.nodes {
-            let content_hash = hash_node_visual_content(node, template);
+            let content_hash = hash_node_visual_content(node, template, image_dims);
             let needs_rebuild = self.plan_hashes.get(&node.id) != Some(&content_hash);
             if needs_rebuild {
                 self.plans.remove(&node.id);
@@ -146,7 +156,7 @@ impl CardTextureCache {
                 }
                 self.plan_hashes.insert(node.id, content_hash);
             }
-            let plan = self.ensure_plan(node, template, highlight_cache);
+            let plan = self.ensure_plan(node, template, highlight_cache, image_dims);
             rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
         }
         rects
@@ -158,12 +168,13 @@ impl CardTextureCache {
         board: &Board,
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        image_dims: &HashMap<String, (u32, u32)>,
     ) -> HashMap<NodeId, Rect> {
         let mut rects = HashMap::with_capacity(board.nodes.len());
         for node in &board.nodes {
-            let content_hash = hash_node_visual_content(node, template);
+            let content_hash = hash_node_visual_content(node, template, image_dims);
             self.plan_hashes.insert(node.id, content_hash);
-            let plan = self.ensure_plan(node, template, highlight_cache);
+            let plan = self.ensure_plan(node, template, highlight_cache, image_dims);
             rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
         }
         rects
@@ -176,8 +187,9 @@ impl CardTextureCache {
         tier: RasterTier,
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        image_dims: &HashMap<String, (u32, u32)>,
     ) -> Option<&BakedCard> {
-        self.ensure_plan(node, template, highlight_cache);
+        self.ensure_plan(node, template, highlight_cache, image_dims);
         let key = (node.id, tier);
 
         if !self.cards.contains_key(&key) {
@@ -196,6 +208,7 @@ impl CardTextureCache {
                     world_h: plan.world_h,
                     rotation: plan.rotation,
                     corner_radius: plan.corner_radius,
+                    image_slot: plan.image_slot,
                     full,
                 },
             );
@@ -242,10 +255,11 @@ impl CardTextureCache {
         node: &Node,
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        image_dims: &HashMap<String, (u32, u32)>,
     ) -> &CardPlan {
         self.plans.entry(node.id).or_insert_with(|| {
             let code_lines = highlight_cache.get(&node.id).map(Vec::as_slice);
-            build_card_plan(node, template, code_lines)
+            build_card_plan(node, template, code_lines, image_dims)
         })
     }
 }
@@ -260,11 +274,19 @@ fn build_card_plan(
     node: &Node,
     template: &Template,
     code_lines: Option<&[Vec<CodeSpan>]>,
+    image_dims: &HashMap<String, (u32, u32)>,
 ) -> CardPlan {
     match &node.content {
         NodeContent::Text { size, markdown, .. } => plan_text_card(node, *size, markdown, template),
         NodeContent::Sticky { markdown } => plan_sticky_card(node, markdown, template),
-        NodeContent::Image { markdown, .. } => plan_image_card(node, markdown, template),
+        NodeContent::Image {
+            asset, markdown, ..
+        } => {
+            let dims = asset
+                .as_deref()
+                .and_then(|key| image_dims.get(key).copied());
+            plan_image_card(node, markdown, dims, template)
+        }
         NodeContent::Code {
             lang,
             code,
@@ -608,6 +630,7 @@ fn plan_text_card(
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
+        image_slot: None,
         ops,
     }
 }
@@ -671,11 +694,17 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
+        image_slot: None,
         ops,
     }
 }
 
-fn plan_image_card(node: &Node, markdown: &str, template: &Template) -> CardPlan {
+fn plan_image_card(
+    node: &Node,
+    markdown: &str,
+    image_dims: Option<(u32, u32)>,
+    template: &Template,
+) -> CardPlan {
     let style = template.card_style(&node.style);
     let m = &template.image_metrics;
     let tm = &template.text_metrics;
@@ -720,14 +749,18 @@ fn plan_image_card(node: &Node, markdown: &str, template: &Template) -> CardPlan
         0.0
     };
 
-    let content_h = (pad + m.image_height + meta_total_h + pad).ceil();
+    let natural_img_h = match image_dims {
+        Some((iw, ih)) if iw > 0 && ih > 0 => (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 480.0),
+        _ => m.image_height,
+    };
+    let content_h = (pad + natural_img_h + meta_total_h + pad).ceil();
     let world_h = content_h.max(node.min_h).ceil();
-    let img_h = (world_h - pad * 2.0 - meta_total_h).max(m.image_height);
+    let img_h = (world_h - pad * 2.0 - meta_total_h).max(natural_img_h);
 
     let mut content_ops = Vec::new();
     let mut y = pad;
 
-    // Image placeholder box (stretches cleanly when user resizes card vertically).
+    // Image frame box (real user image paints directly over this slot via GPUI `window.paint_image`).
     content_ops.push(DrawOp::RoundedRect {
         x: pad,
         y,
@@ -738,33 +771,36 @@ fn plan_image_card(node: &Node, markdown: &str, template: &Template) -> CardPlan
         stroke: None,
     });
 
-    let label_color = hsla_to_rgba(style.tag);
-    let label_lh = 13.0 * 1.35;
-    let (lw, lh) = measure_text_block(&TextRasterSpec {
-        text: "图片",
-        mono: false,
-        font_size: 13.0,
-        font_weight: FontWeight::NORMAL.0,
-        line_height: label_lh,
-        color: label_color,
-        max_width: None,
-        spans: &[],
-        scale: STANDARD_RASTER_SCALE,
-    });
-    content_ops.push(DrawOp::Text {
-        x: pad + (inner_w - lw) * 0.5,
-        y: y + (img_h - lh) * 0.5,
-        max_width: None,
-        clip_width: None,
-        align_right_to: None,
-        text: "图片".into(),
-        mono: false,
-        font_size: 13.0,
-        font_weight: FontWeight::NORMAL.0,
-        line_height: label_lh,
-        color: label_color,
-        spans: Vec::new(),
-    });
+    if image_dims.is_none() {
+        let label_color = hsla_to_rgba(style.tag);
+        let label_lh = 13.0 * 1.35;
+        let (lw, lh) = measure_text_block(&TextRasterSpec {
+            text: "图片",
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::NORMAL.0,
+            line_height: label_lh,
+            color: label_color,
+            max_width: None,
+            spans: &[],
+            scale: STANDARD_RASTER_SCALE,
+        });
+        content_ops.push(DrawOp::Text {
+            x: pad + (inner_w - lw) * 0.5,
+            y: y + (img_h - lh) * 0.5,
+            max_width: None,
+            clip_width: None,
+            align_right_to: None,
+            text: "图片".into(),
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::NORMAL.0,
+            line_height: label_lh,
+            color: label_color,
+            spans: Vec::new(),
+        });
+    }
+    let image_slot = Some((Rect::new(pad, y, inner_w, img_h), m.image_radius));
     y += img_h;
 
     if md_h > 0.0 {
@@ -792,6 +828,7 @@ fn plan_image_card(node: &Node, markdown: &str, template: &Template) -> CardPlan
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
+        image_slot,
         ops,
     }
 }
@@ -1010,6 +1047,7 @@ fn plan_code_card(
         content_h,
         rotation: node.rotation,
         corner_radius: ct.outer_radius,
+        image_slot: None,
         ops: base_ops,
     }
 }
@@ -1142,7 +1180,11 @@ fn drop_baked_card(card: BakedCard, window: &mut Window) {
 }
 
 /// Hash a node's visual appearance (excluding `x, y` position) so dragging never rebakes textures.
-fn hash_node_visual_content(node: &Node, template: &Template) -> u64 {
+fn hash_node_visual_content(
+    node: &Node,
+    template: &Template,
+    image_dims: &HashMap<String, (u32, u32)>,
+) -> u64 {
     let mut h = DefaultHasher::new();
     template.id.hash(&mut h);
     node.w.to_bits().hash(&mut h);
@@ -1164,6 +1206,10 @@ fn hash_node_visual_content(node: &Node, template: &Template) -> u64 {
         } => {
             2u8.hash(&mut h);
             asset.hash(&mut h);
+            asset
+                .as_deref()
+                .and_then(|k| image_dims.get(k).copied())
+                .hash(&mut h);
             markdown.hash(&mut h);
         }
         NodeContent::Code {

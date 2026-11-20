@@ -321,6 +321,11 @@ pub enum FloatingToolbarKind {
         node_id: NodeId,
         style: StyleId,
     },
+    SingleImage {
+        node_id: NodeId,
+        style: StyleId,
+        has_asset: bool,
+    },
     SingleCode {
         node_id: NodeId,
         lang: CodeLang,
@@ -342,6 +347,7 @@ pub enum FloatingToolbarKind {
 pub struct ToolbarCallbacks {
     pub on_set_style: Box<dyn Fn(NodeId, StyleId, &mut Window, &mut App)>,
     pub on_set_text_size: Box<dyn Fn(NodeId, TextSize, &mut Window, &mut App)>,
+    pub on_pick_image: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
     pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
@@ -550,6 +556,24 @@ pub fn render_floating_toolbar(
         FloatingToolbarKind::SingleStyledCard { node_id, style } => {
             bar = bar
                 .child(build_swatches(node_id, &style))
+                .child(sep())
+                .child(play_btn());
+        }
+        FloatingToolbarKind::SingleImage {
+            node_id,
+            style,
+            has_asset,
+        } => {
+            let on_pick = Rc::new(cb.on_pick_image);
+            bar = bar
+                .child(build_swatches(node_id, &style))
+                .child(sep())
+                .child(pill_btn(
+                    "ftb-pick-image",
+                    if has_asset { "换图" } else { "选图" },
+                    false,
+                    Rc::new(move |window, cx| on_pick(node_id, window, cx)),
+                ))
                 .child(sep())
                 .child(play_btn());
         }
