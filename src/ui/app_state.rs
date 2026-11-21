@@ -14,9 +14,9 @@ use crate::platform;
 use crate::theme::UiTheme;
 
 use super::canvas::{
-    CanvasView, EditDelete, EditPaste, EditRedo, EditUndo, FitToWindow, NewBoard, OpenBoard,
-    PlayFromSelected, PlayFromStart, RenameBoard, ResizeMax16By9, SaveBoard, SaveBoardAs,
-    SelectAll, ToggleFullscreen, ToggleOrderPanel, ZoomIn, ZoomOut,
+    CanvasView, EditDelete, EditPaste, EditRedo, EditUndo, ExportHtml, FitToWindow, NewBoard,
+    OpenBoard, PlayFromSelected, PlayFromStart, RenameBoard, ResizeMax16By9, SaveBoard,
+    SaveBoardAs, SelectAll, ToggleFullscreen, ToggleOrderPanel, ZoomIn, ZoomOut,
 };
 use super::settings_window::{SettingsTab, SettingsView};
 use super::welcome::WelcomeView;
@@ -211,6 +211,10 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::action("存储", SaveBoard),
             MenuItem::action("另存为…", SaveBoardAs),
             MenuItem::action("重命名…", RenameBoard),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new("导出为").items([
+                MenuItem::action("HTML 演示…", ExportHtml),
+            ])),
         ]),
         Menu::new("编辑").items([
             MenuItem::os_action("撤销", EditUndo, OsAction::Undo),

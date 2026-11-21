@@ -2,6 +2,7 @@
 
 pub mod camera;
 pub mod editor;
+pub mod export_html;
 pub mod geometry;
 pub mod highlight;
 pub mod history;
@@ -24,6 +25,10 @@ pub use editor::{
     is_supported_image_extension, node_port_world_pos, point_in_rotated_rect,
     port_diameter_screen_px, port_hit_radius_screen_px, port_outset_screen_px,
     resize_edge_outward_screen_px, selection_shared_group,
+};
+pub use export_html::{
+    HtmlExportOptions, ensure_html_extension, export_board_to_html, suggested_html_filename,
+    write_board_html,
 };
 pub use geometry::{
     EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,

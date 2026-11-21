@@ -21,14 +21,15 @@ use image::{Frame, RgbaImage};
 use crate::engine::{
     AlignAxis, AssetStore, BoardStore, Camera, CameraTransition, CodeSpan,
     DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, DocumentSession, EditTool, EdgeGeometry,
-    EdgePlayVisual, EditorState, EscapeOutcome, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
-    PastedTextKind, PlayerState, Point2, Rect, ResizeHandle, Selectable, Size2, SnapGuide,
-    classify_pasted_text, compute_align_deltas, compute_distribute_deltas, compute_edges,
-    compute_resize_snap, compute_resized_rect, compute_snap, default_documents_dir,
-    default_free_for_tool, default_node_for_tool, display_name_from_path, ensure_telluma_extension,
-    expand_item_group, highlight_code_lines, hit_test, is_supported_image_extension, load_archive,
+    EdgePlayVisual, EditorState, EscapeOutcome, HitTarget, HtmlExportOptions,
+    PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
+    Selectable, Size2, SnapGuide, classify_pasted_text, compute_align_deltas,
+    compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
+    compute_snap, default_documents_dir, default_free_for_tool, default_node_for_tool,
+    display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
+    highlight_code_lines, hit_test, is_supported_image_extension, load_archive,
     node_port_world_pos, point_in_rotated_rect, rename_board_file, save_archive,
-    selection_shared_group,
+    selection_shared_group, suggested_html_filename, write_board_html,
 };
 use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
@@ -95,6 +96,7 @@ actions!(
         SaveBoard,
         SaveBoardAs,
         RenameBoard,
+        ExportHtml,
         ZoomIn,
         ZoomOut,
         FitToWindow,
@@ -136,6 +138,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenBoard, Some("Canvas")),
         KeyBinding::new("cmd-s", SaveBoard, Some("Canvas")),
         KeyBinding::new("shift-cmd-s", SaveBoardAs, Some("Canvas")),
+        KeyBinding::new("shift-cmd-e", ExportHtml, Some("Canvas")),
         KeyBinding::new("alt-cmd-r", ResizeMax16By9, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
         // Edit mode
@@ -317,6 +320,12 @@ pub struct CanvasView {
     signature_popover_open: bool,
     /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
     shortcuts_modal_open: bool,
+    /// Whether the single-file HTML presentation export modal (`⇧⌘E`) is open.
+    export_modal_open: bool,
+    /// Export modal toggle: include creator signature snapshot in exported HTML.
+    export_include_signature: bool,
+    /// Export modal toggle: automatically open exported HTML in the system default browser.
+    export_open_in_browser: bool,
     /// Decoded custom logo textures referenced by global `AppSettings::signature`.
     signature_custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// Live subscription to global `SettingsStore` so signature edits reflect immediately.
@@ -390,6 +399,9 @@ impl CanvasView {
             title_rename_field: None,
             signature_popover_open: false,
             shortcuts_modal_open: false,
+            export_modal_open: false,
+            export_include_signature: true,
+            export_open_in_browser: true,
             signature_custom_icons: HashMap::new(),
             _settings_sub: None,
             _theme_sub: None,
@@ -423,6 +435,7 @@ impl CanvasView {
     pub fn toggle_shortcuts_modal(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.active_menu = None;
         self.signature_popover_open = false;
+        self.export_modal_open = false;
         self.shortcuts_modal_open = !self.shortcuts_modal_open;
         self.sync_play_cursor_visibility(window, cx);
         cx.notify();
@@ -507,6 +520,7 @@ impl CanvasView {
     fn sync_play_cursor_visibility(&self, window: &Window, cx: &App) {
         let hide = self.play.is_some()
             && !self.shortcuts_modal_open
+            && !self.export_modal_open
             && window.is_window_active()
             && self.playback_always_hide_cursor(cx);
         platform::set_cursor_always_hidden(hide);
@@ -1080,10 +1094,11 @@ impl CanvasView {
             ("打开 / 关闭快捷键", "⌘/"),
         ];
 
-        let file_rows: [(&str, &str); 6] = [
+        let file_rows: [(&str, &str); 7] = [
             ("新建画布", "⌘N"),
             ("打开画布…", "⌘O"),
             ("存储 / 另存为…", "⌘S / ⇧⌘S"),
+            ("导出为 HTML 演示…", "⇧⌘E"),
             ("关闭当前窗口", "⌘W"),
             ("打开设置", "⌘,"),
             ("退出 Telluma", "⌘Q"),
@@ -1213,6 +1228,321 @@ impl CanvasView {
                             ),
                     ),
             )
+    }
+
+    /// 渲染单文件播放模式 HTML 导出确认弹窗（`文件 › 导出为 HTML 演示…` / `⇧⌘E`）。
+    fn render_export_html_modal(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let ui = self.ui_theme;
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let has_configured_sig = self.has_configured_signature(cx);
+        let include_sig = has_configured_sig && self.export_include_signature;
+        let open_browser = self.export_open_in_browser;
+
+        let modal_shadow = vec![BoxShadow {
+            color: gpui::black().opacity(0.20),
+            offset: point(px(0.0), px(18.0)),
+            blur_radius: px(48.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }];
+
+        let render_switch = |id: &'static str, on: bool, enabled: bool| {
+            div()
+                .id(id)
+                .w(px(36.0))
+                .h(px(20.0))
+                .rounded_full()
+                .bg(if on { accent } else { ui.border })
+                .p(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .when(on, |el| el.justify_end())
+                .when(!on, |el| el.justify_start())
+                .opacity(if enabled { 1.0 } else { 0.45 })
+                .flex_shrink_0()
+                .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(gpui::white()))
+        };
+
+        let sig_row = div()
+            .id("export-opt-sig")
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(9.0))
+            .bg(ui.window_bg)
+            .border_1()
+            .border_color(ui.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .when(has_configured_sig, |el| {
+                el.cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.export_include_signature = !this.export_include_signature;
+                            cx.notify();
+                        }),
+                    )
+            })
+            .when(!has_configured_sig, |el| el.opacity(0.6))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child("包含画布署名"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(ui.text_3)
+                            .child(if has_configured_sig {
+                                "将当前全局署名快照内联到导出的演示页角落"
+                            } else {
+                                "尚未在设置中配置署名内容"
+                            }),
+                    ),
+            )
+            .child(render_switch("export-sig-switch", include_sig, has_configured_sig));
+
+        let open_row = div()
+            .id("export-opt-open")
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(9.0))
+            .bg(ui.window_bg)
+            .border_1()
+            .border_color(ui.border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.export_open_in_browser = !this.export_open_in_browser;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child("导出后在浏览器中打开"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(ui.text_3)
+                            .child("写入完成后自动调用默认浏览器预览播放效果"),
+                    ),
+            )
+            .child(render_switch("export-open-switch", open_browser, true));
+
+        div()
+            .id("export-html-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.18))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.export_modal_open = false;
+                    this.sync_play_cursor_visibility(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id("export-html-modal-card")
+                    .w(px(420.0))
+                    .max_w(px(420.0))
+                    .rounded(px(14.0))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(ui.border)
+                    .shadow(modal_shadow)
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
+                    .child(
+                        div()
+                            .px(px(20.0))
+                            .py(px(14.0))
+                            .border_b_1()
+                            .border_color(ui.separator)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ui.text)
+                                            .child("导出为 HTML 演示"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(ui.window_bg)
+                                            .border_1()
+                                            .border_color(ui.border)
+                                            .font_family(self.template.fonts.mono)
+                                            .text_size(px(11.0))
+                                            .text_color(ui.text_3)
+                                            .child("⇧⌘E"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("export-modal-close")
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.export_modal_open = false;
+                                            this.sync_play_cursor_visibility(window, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(icon_close(14.0, ui.text_2)),
+                            ),
+                    )
+                    // Body
+                    .child(
+                        div()
+                            .px(px(20.0))
+                            .py(px(16.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(ui.text_2)
+                                    .child("导出为单个离线播放 HTML 文件，可在任意电脑、平板或手机浏览器中演示。"),
+                            )
+                            .child(sig_row)
+                            .child(open_row),
+                    )
+                    // Footer
+                    .child(
+                        div()
+                            .px(px(20.0))
+                            .py(px(12.0))
+                            .border_t_1()
+                            .border_color(ui.separator)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("export-modal-cancel")
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .border_1()
+                                    .border_color(ui.border)
+                                    .text_size(px(13.0))
+                                    .text_color(ui.text)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.export_modal_open = false;
+                                            this.sync_play_cursor_visibility(window, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("export-modal-confirm")
+                                    .px(px(16.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(accent)
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(gpui::white())
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(accent.opacity(0.90)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.perform_export_html(window, cx);
+                                        }),
+                                    )
+                                    .child("导出…"),
+                            ),
+                    ),
+            )
+    }
+
+    fn has_configured_signature(&self, cx: &App) -> bool {
+        global_settings(cx).is_some_and(|store| {
+            store
+                .read(cx)
+                .settings()
+                .signature
+                .items
+                .iter()
+                .any(|i| i.enabled && (!i.name.trim().is_empty() || !i.handle.trim().is_empty()))
+        })
     }
 
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
@@ -1459,6 +1789,91 @@ impl CanvasView {
             Ok(()) => self.show_toast("已保存", cx),
             Err(err) => self.show_toast(format!("保存失败：{err}"), cx),
         }
+    }
+
+    fn on_export_html(&mut self, _: &ExportHtml, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_title_rename(window, cx);
+        self.commit_inline_edit(window, cx);
+        if self.store.is_editing_transaction() {
+            self.store.finish_edit();
+        }
+        if self.store.board().steps.is_empty() {
+            self.show_toast("当前画布还没有卡片，无法导出播放页", cx);
+            return;
+        }
+        self.active_menu = None;
+        self.signature_popover_open = false;
+        self.shortcuts_modal_open = false;
+        let has_sig = self.has_configured_signature(cx);
+        self.export_include_signature = has_sig && self.store.board().signature.visible;
+        self.export_modal_open = true;
+        self.sync_play_cursor_visibility(window, cx);
+        cx.notify();
+    }
+
+    fn perform_export_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.export_modal_open = false;
+        self.sync_play_cursor_visibility(window, cx);
+        cx.notify();
+
+        let include_signature = self.has_configured_signature(cx) && self.export_include_signature;
+        let open_in_browser = self.export_open_in_browser;
+        let start_dir = if !self.doc_session.is_draft {
+            self.doc_session
+                .path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(default_documents_dir)
+        } else {
+            default_documents_dir()
+        };
+        let display_title = self.doc_session.display_title();
+        let suggested = suggested_html_filename(&display_title);
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        let window_handle = window.window_handle();
+
+        self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(chosen))) = rx.await else {
+                return;
+            };
+            let target_path = ensure_html_extension(&chosen);
+            let _ = window_handle.update(cx, |_, _window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let signature = global_settings(cx)
+                        .map(|s| s.read(cx).settings().signature.clone());
+                    let rgba: Rgba = view.ui_theme.accent.into();
+                    let accent_css = format!(
+                        "#{:02X}{:02X}{:02X}",
+                        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    );
+                    let options = HtmlExportOptions {
+                        title: display_title.clone(),
+                        include_signature,
+                        signature,
+                        image_dims: view.image_dims.clone(),
+                        accent_css,
+                    };
+                    match write_board_html(&target_path, view.store.board(), &view.assets, &options)
+                    {
+                        Ok(()) => {
+                            let file_name = target_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("演示.html");
+                            view.show_toast(format!("已导出「{file_name}」"), cx);
+                            if open_in_browser {
+                                platform::open_file_in_browser(&target_path);
+                            }
+                        }
+                        Err(err) => {
+                            view.show_toast(format!("导出失败：{err}"), cx);
+                        }
+                    }
+                });
+            });
+        }));
     }
 
     fn on_save_board_as(&mut self, _: &SaveBoardAs, window: &mut Window, cx: &mut Context<Self>) {
@@ -2022,6 +2437,7 @@ impl CanvasView {
         self.active_menu = None;
         self.signature_popover_open = false;
         self.shortcuts_modal_open = false;
+        self.export_modal_open = false;
         self.snap_guides.clear();
         self.prewarm_standard_textures();
 
@@ -2344,6 +2760,11 @@ impl CanvasView {
     }
 
     fn on_edit_escape(&mut self, _: &EditEscape, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_modal_open {
+            self.export_modal_open = false;
+            cx.notify();
+            return;
+        }
         if self.shortcuts_modal_open {
             self.shortcuts_modal_open = false;
             cx.notify();
@@ -2533,6 +2954,10 @@ impl CanvasView {
     // =========================================================================
 
     fn on_edit_text(&mut self, _: &EditText, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_modal_open {
+            self.perform_export_html(window, cx);
+            return;
+        }
         if self.play.is_some() || self.inline_edit.is_some() {
             return;
         }
@@ -2981,6 +3406,12 @@ impl CanvasView {
     }
 
     fn on_play_escape(&mut self, _: &PlayEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_modal_open {
+            self.export_modal_open = false;
+            self.sync_play_cursor_visibility(window, cx);
+            cx.notify();
+            return;
+        }
         if self.shortcuts_modal_open {
             self.shortcuts_modal_open = false;
             self.sync_play_cursor_visibility(window, cx);
@@ -4967,6 +5398,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_save_board))
             .on_action(cx.listener(Self::on_save_board_as))
             .on_action(cx.listener(Self::on_rename_board))
+            .on_action(cx.listener(Self::on_export_html))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_fit_to_window))
@@ -5527,6 +5959,11 @@ impl Render for CanvasView {
         // 6c. Centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键一览`).
         if self.shortcuts_modal_open {
             root = root.child(self.render_shortcuts_overlay(cx));
+        }
+
+        // 6d. Single-file HTML presentation export modal (`⇧⌘E` or `文件 › 导出为 HTML 演示…`).
+        if self.export_modal_open {
+            root = root.child(self.render_export_html_modal(cx));
         }
 
         // 7. Lightweight bottom-center toast notification (e.g. "已撤销" / "已重做").

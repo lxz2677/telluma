@@ -51,6 +51,7 @@ const tools = [
 const GUIDE_SHORTCUTS_SH: &str = "\
 $ ⌘⏎        # 从第一步开始播放
 $ ⌥⌘R       # 窗口调为最大 16:9（录屏推荐）
+$ ⇧⌘E       # 导出为离线 HTML 演示（浏览器讲课）
 $ ⌘\\        # 展开 / 收起左侧播放顺序面板
 $ ⌘,        # 打开设置（配置频道署名与播放偏好）
 ✓ ⌘/        # 随时呼出完整快捷键一览";
@@ -189,7 +190,7 @@ pub fn guide_board() -> Board {
         Node {
             id: n(6),
             x: 1780.0,
-            y: -60.0,
+            y: -80.0,
             w: 480.0,
             min_h: 230.0,
             rotation: 0.0,
@@ -203,24 +204,24 @@ pub fn guide_board() -> Board {
                 line_numbers: false,
             },
         },
-        // 7: Creator details — Signature & autosave
+        // 7: Creator details — Signature, autosave & HTML export
         Node {
             id: n(7),
             x: 1780.0,
-            y: 330.0,
+            y: 345.0,
             w: 480.0,
-            min_h: 240.0,
+            min_h: 245.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
                 markdown: "\
-> 创作者专属细节
-# 署名、重命名与自动保存
+> 创作者与分享细节
+# 署名、自动保存与 HTML 导出
 1. 按 `⌘,` 配置 **YouTube / 𝕏 / 自定义 Logo** 署名
-2. 编辑态点角落署名可单画布开关或换角
-3. 点击顶部标题原地重命名，修改**自动保存**"
+2. 点击顶部标题原地重命名，修改**自动保存**
+3. 按 `⇧⌘E` 或 **文件 › 导出为 › HTML 演示…** 生成单文件离线讲义（支持翻页笔与触屏）"
                     .into(),
             },
         },
@@ -291,7 +292,7 @@ pub fn guide_board() -> Board {
         edge(5, 3, 5, "开始讲", Side::Right, Side::Left),
         edge(6, 4, 5, "", Side::Right, Side::Left),
         edge(7, 5, 6, "快捷键", Side::Right, Side::Left),
-        edge(8, 5, 7, "录屏细节", Side::Right, Side::Left),
+        edge(8, 5, 7, "创作与导出", Side::Right, Side::Left),
         edge(9, 6, 8, "", Side::Right, Side::Left),
         edge(10, 7, 8, "", Side::Right, Side::Left),
     ];

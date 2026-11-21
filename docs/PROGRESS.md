@@ -16,10 +16,12 @@
 | **Phase 5** | `.telluma` 单文件 ZIP 归档与自动保存、真实图片渲染与导入、欢迎/设置窗口、原生菜单栏、标题栏重命名与画布署名 | ✅ 完成 | `2d008f7` |
 | **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | `24ab482` |
 | **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | `3512962` |
-| **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | *(本提交)* |
+| **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | `10a782e` |
+| **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与使用指南更新） | ✅ 完成 | *(本提交)* |
+| **Phase 9** | Telluma MCP 服务 + 配套 Skill（Agent 从零调用 MCP 生成标准 `.telluma`，**动手前需先详细对齐方案**） | 📋 规划中 | — |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，63/63 单元测试全绿**。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，67/67 单元测试全绿**。
 
 ---
 
@@ -99,6 +101,16 @@
    - 多选浮动工具栏的对齐（6 向）、等距分布（水平/垂直，≥3 项时出现）与锁定/解锁按钮全部采用直观纯图标，不堆砌文字标签；
    - 锁定成组支持任意卡片与自由元素混编（如把自由标题文字锁在卡片上方一起移动），点击任一成员整体选中拖动，双击仍可直接原地编辑该成员。
 9. **文件包双层版本号**：`.telluma` ZIP 顶层固定写入 `manifest.json`（`format_version` / `board_version` / `app_version`），独立于内部 `document.json` 的 `version`，便于后续容器级结构演进与旧文件向后兼容。
+10. **单文件播放模式 HTML 导出（Phase 8）**：
+    - 严格**仅包含播放模式**（不做浏览器端编辑），视觉、动效与交互尽量 **1:1 对齐客户端播放体验**，定位为可放到任意电脑、平板或手机浏览器离线讲课的演示文件；
+    - 入口仅放在顶部菜单栏二级菜单 **`文件 › 导出为 › HTML 演示…`（`⇧⌘E`）**，不在画布角落增加按钮噪音；
+    - 导出弹窗支持自由勾选 **`包含画布署名`** 与 **`导出后在浏览器中打开`**；
+    - 支持**自由缩放平移与一键归位（方案 A）**：外接鼠标滚轮直接以指针为中心缩放、Mac 触控板双指捏合缩放 + 双指滑动平移、左键拖拽平移、`+`/`-`/`0` 缩放与归位、双击空白/点击缩放比/`Esc`/翻页均丝滑飞回演示轨道，且自由漫游期间保持未播内容不剧透；
+    - 支持手机 / 平板触屏手势（双指无级捏合缩放+平移、放大态单指自由拖动、常规态左右滑翻页、双击空白归位、长按全景按钮进入全图幽灵跳转、安全区适配）。
+11. **Telluma MCP 服务 + 配套 Skill（Phase 9，暂未动工，实施前需先对齐详细方案）**：
+    - 定位为让其他 Agent 从零生成一份完整 `.telluma` 画布供用户打开微调，但**绝不让 Agent 手写 `.telluma` ZIP/JSON 包格式**；
+    - 由 Telluma 自身提供 MCP 服务（复用 Rust `model/` + `engine/` 校验、自动排版与标准文件打包），并**必须配套专用 Telluma Skill**（教会 Agent 讲课叙事结构、卡片字数克制、配色与步序节奏）协同工作——仅暴露接口不足以让 Agent 产出高质量画布；
+    - **开始实现 Phase 9 前，先与用户专门对齐 MCP 接口设计与 Skill 规范后再写代码**。
 
 ---
 
@@ -122,6 +134,7 @@ src/
     ops.rs                BoardStore（所有文档修改与事务合批入口）
     player.rs             播放模式状态机
     editor.rs             编辑态选择、命中测试、缩放几何、对齐吸附、智能粘贴分类
+    export_html.rs        单文件离线播放模式 HTML 导出引擎（Markdown/高亮预渲染、Base64/SVG 内联与原生 JS 播放内核）
     storage.rs            跨平台单文件 ZIP .telluma 归档读写、重命名与自定义图标导入
   theme/
     ui.rs                 应用界面 token（与画布模板解耦）
@@ -188,10 +201,21 @@ src/
    - [player.rs](../src/engine/player.rs) 的 `target_camera` 自动纳入当前步骤的外层分组框（含顶部 `18px` 标题胶囊高度）、锁定成组的自由元素与紧贴卡片的文字标签；
    - [camera.rs](../src/engine/camera.rs) 多卡步骤改为按 HUD 安全高度（`vh - 140`）的 `88%` 适配，确保高卡片组顶部标题不被裁切、底部不被播放控制条遮挡。
 
+### Phase 8：单文件离线播放模式 HTML 导出（✅ 已完成）
+1. **纯逻辑 HTML 导出引擎（[src/engine/export_html.rs](../src/engine/export_html.rs)，零 GPUI 依赖）**：
+   - 导出期直接复用 [markdown.rs](../src/model/markdown.rs) 与 Tree-sitter [highlight.rs](../src/engine/highlight.rs) 预渲染 4 种卡片（文字/图片/代码/便签）与 3 种自由元素（分组框/文字标签/椭圆圈注），零外部 CDN 与第三方 JS 依赖，100% 离线单文件运行；
+   - 自动将 `.telluma` 内嵌图片及自定义署名图标 Base64 内联、内置平台矢量图标 SVG 内联，并对内联 JSON 中的 `</script>` 做安全转义；
+   - 内置轻量原生 JS 播放引擎，1:1 复刻客户端 [camera.rs](../src/engine/camera.rs)（对数缩放飞镜、自适应时长、世界锁定点阵网格、多卡 HUD 安全留白）、[geometry.rs](../src/engine/geometry.rs)（加载后按实际 DOM 高度自动重算避障端口与三次贝塞尔连线，兼容跨平台字体差异）、[player.rs](../src/engine/player.rs)（步骤推进、短按/长按 `F` 锁存全景、点击已揭示/幽灵卡片窥视或直达跳转、`Home`/`End`/`Esc`）与 [play_anim.rs](../src/ui/play_anim.rs)（卡片上浮淡入、连线渐进绘出、橙色聚焦环与未播虚线态）；
+   - **讲课与移动端触屏增强**：底部自动隐藏 HUD 增加全屏切换按钮（不支持 Fullscreen API 的 iPhone Safari 自动隐藏）、兼容无线翻页笔（`PageDown`/`PageUp`/`→`/`←`/`Space`）、键盘翻页自动隐藏鼠标光标；支持手机/平板触屏手势（左/右滑翻页、上滑/双指捏合切全景、长按底栏全景按钮进入全部幽灵卡片跳转、轻点空白切换底栏与刘海/安全区适配）。
+2. **客户端菜单入口、导出弹窗与使用指南更新（[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/ui/canvas.rs](../src/ui/canvas.rs)、[src/model/sample.rs](../src/model/sample.rs)、[src/platform/mod.rs](../src/platform/mod.rs)）**：
+   - 顶部菜单栏新增二级子菜单 **`文件 › 导出为 › HTML 演示…`（`⇧⌘E`）** 并同步加入 `⌘/` 快捷键总览与内置「使用指南」画布，保持画布界面零噪音；
+   - 居中导出弹窗支持自由开关 **`包含画布署名`** 与 **`导出后在浏览器中打开`**，确认后经系统原生保存面板原子写入 `.html` 并弹 Toast 提示（勾选后自动调用系统默认浏览器打开预览）。
+
 ### 后续演进方向
+- **Phase 9（动手前先对齐方案）**：Telluma MCP 服务 + 配套 Telluma Skill（让外部 Agent 借助 MCP 接口与 Skill 创作规范从零生成合法且美观的 `.telluma` 画布，后续亦可顺手暴露 `export_html`）；
 - 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；
 - Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
-- 扩展画布模板、导出或更多创作者细节打磨。
+- 扩展画布模板与更多创作者细节打磨。
 
 ---
 
