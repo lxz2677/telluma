@@ -10,12 +10,16 @@ pub enum MarkdownBlock {
     Heading1(String),
     /// `## text` — secondary subheading (consecutive `## ` lines merge with `\n`).
     Heading2(String),
+    /// `---` / `***` / `___` — subtle horizontal divider.
+    Divider,
     /// Normal body paragraph (consecutive plain lines merge with `\n`).
     Paragraph(String),
-    /// `- text` or `* text` — unordered bullet item (revealable via `breaks`).
+    /// `- text` or `* text` — unordered bullet item.
     BulletItem(String),
-    /// `1. text` — ordered numbered item (revealable via `breaks`).
+    /// `1. text` — ordered numbered item.
     OrderedItem { number: usize, text: String },
+    /// `- [ ] text` or `- [x] text` — task checklist item.
+    ChecklistItem { checked: bool, text: String },
 }
 
 /// Live-editing classification for a single raw Markdown line, including the UTF-8 byte length
@@ -25,8 +29,10 @@ pub enum MarkdownLineKind {
     Tag { prefix_len: usize },
     Heading1 { prefix_len: usize },
     Heading2 { prefix_len: usize },
+    Divider,
     Bullet { prefix_len: usize },
     Ordered { prefix_len: usize, number: usize },
+    Checklist { prefix_len: usize, checked: bool },
     Body,
 }
 
@@ -58,6 +64,15 @@ pub fn classify_markdown_line(line: &str) -> MarkdownLineKind {
             prefix_len: leading + 1,
         };
     }
+    if is_divider_line(trimmed_start) {
+        return MarkdownLineKind::Divider;
+    }
+    if let Some((checked, prefix_bytes)) = parse_checklist_prefix(trimmed_start) {
+        return MarkdownLineKind::Checklist {
+            prefix_len: leading + prefix_bytes,
+            checked,
+        };
+    }
     if trimmed_start.starts_with("- ") || trimmed_start.starts_with("* ") {
         return MarkdownLineKind::Bullet {
             prefix_len: leading + 2,
@@ -71,6 +86,32 @@ pub fn classify_markdown_line(line: &str) -> MarkdownLineKind {
     }
 
     MarkdownLineKind::Body
+}
+
+fn is_divider_line(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let first = trimmed.as_bytes()[0];
+    matches!(first, b'-' | b'*' | b'_') && trimmed.bytes().all(|b| b == first)
+}
+
+fn parse_checklist_prefix(s: &str) -> Option<(bool, usize)> {
+    let rest = s.strip_prefix("- ").or_else(|| s.strip_prefix("* "))?;
+    if rest.starts_with("[ ] ") {
+        return Some((false, 6));
+    }
+    if rest == "[ ]" {
+        return Some((false, 5));
+    }
+    if rest.starts_with("[x] ") || rest.starts_with("[X] ") {
+        return Some((true, 6));
+    }
+    if rest == "[x]" || rest == "[X]" {
+        return Some((true, 5));
+    }
+    None
 }
 
 /// Parse `<digits>. ` at the start of `s`, returning `(number, byte_len_of_prefix)`.
@@ -129,6 +170,19 @@ pub fn parse_card_markdown(md: &str) -> Vec<MarkdownBlock> {
                     }
                 }
             }
+            MarkdownLineKind::Divider => {
+                blocks.push(MarkdownBlock::Divider);
+            }
+            MarkdownLineKind::Checklist {
+                prefix_len,
+                checked,
+            } => {
+                let text = line[prefix_len..].trim();
+                blocks.push(MarkdownBlock::ChecklistItem {
+                    checked,
+                    text: text.to_string(),
+                });
+            }
             MarkdownLineKind::Bullet { prefix_len } => {
                 let text = line[prefix_len..].trim();
                 blocks.push(MarkdownBlock::BulletItem(text.to_string()));
@@ -166,7 +220,9 @@ pub fn markdown_list_item_count(md: &str) -> usize {
         .filter(|b| {
             matches!(
                 b,
-                MarkdownBlock::BulletItem(_) | MarkdownBlock::OrderedItem { .. }
+                MarkdownBlock::BulletItem(_)
+                    | MarkdownBlock::OrderedItem { .. }
+                    | MarkdownBlock::ChecklistItem { .. }
             )
         })
         .count()
@@ -204,8 +260,10 @@ pub fn markdown_display_name(md: &str) -> String {
                     first_any = Some(t);
                 }
             }
+            MarkdownLineKind::Divider => {}
             MarkdownLineKind::Bullet { prefix_len }
-            | MarkdownLineKind::Ordered { prefix_len, .. } => {
+            | MarkdownLineKind::Ordered { prefix_len, .. }
+            | MarkdownLineKind::Checklist { prefix_len, .. } => {
                 let t = line[prefix_len..].trim();
                 if !t.is_empty() {
                     if first_non_tag.is_none() {
@@ -232,6 +290,123 @@ pub fn markdown_display_name(md: &str) -> String {
         .or(first_any)
         .unwrap_or("")
         .to_string()
+}
+
+/// Result of smart Markdown `Enter` list continuation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownEnterEdit {
+    pub content: String,
+    /// New collapsed caret UTF-8 byte offset inside `content`.
+    pub cursor: usize,
+}
+
+/// Handle `Enter` inside a Markdown card with Notion/Obsidian-style list continuation:
+/// - Ordered list (`2. text`) -> inserts `\n3. ` and automatically renumbers immediately following
+///   consecutive ordered items at the same indentation;
+/// - Unordered list (`- text` / `* text`) -> inserts `\n- ` (or `\n* `);
+/// - Checklist (`- [ ] text` / `- [x] text`) -> inserts `\n- [ ] `;
+/// - Empty list item (`3. `, `- `, `- [ ] `) -> clears the empty prefix to exit the list cleanly;
+/// - Non-list lines (or cursor placed inside the marker prefix) -> returns `None` for plain `\n`.
+pub fn apply_markdown_smart_enter(
+    content: &str,
+    selection: std::ops::Range<usize>,
+) -> Option<MarkdownEnterEdit> {
+    let start = selection.start.min(content.len());
+    let end = selection.end.min(content.len()).max(start);
+    if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+        return None;
+    }
+
+    let mut working = String::with_capacity(content.len() + 16);
+    working.push_str(&content[..start]);
+    working.push_str(&content[end..]);
+    let caret = start;
+
+    let line_start = working[..caret].rfind('\n').map_or(0, |idx| idx + 1);
+    let line_end = working[caret..]
+        .find('\n')
+        .map_or(working.len(), |rel| caret + rel);
+    let line = &working[line_start..line_end];
+
+    let leading_spaces = line.len() - line.trim_start_matches(' ').len();
+    let indent = line[..leading_spaces].to_string();
+
+    let kind = classify_markdown_line(line);
+    let prefix_len = match kind {
+        MarkdownLineKind::Ordered { prefix_len, .. }
+        | MarkdownLineKind::Bullet { prefix_len }
+        | MarkdownLineKind::Checklist { prefix_len, .. } => prefix_len,
+        _ => return None,
+    };
+
+    // Only trigger when the caret sits at or after the marker prefix.
+    if caret < line_start + prefix_len {
+        return None;
+    }
+
+    // Pressing Enter on an empty list item exits the list cleanly by removing the marker.
+    if line[prefix_len..].trim().is_empty() {
+        working.replace_range(line_start..line_end, "");
+        return Some(MarkdownEnterEdit {
+            content: working,
+            cursor: line_start,
+        });
+    }
+
+    let (insertion, renumber_from) = match kind {
+        MarkdownLineKind::Ordered { number, .. } => (
+            format!("\n{indent}{}. ", number + 1),
+            Some((leading_spaces, number + 2)),
+        ),
+        MarkdownLineKind::Bullet { .. } => {
+            let marker = line.as_bytes()[leading_spaces] as char;
+            (format!("\n{indent}{marker} "), None)
+        }
+        MarkdownLineKind::Checklist { .. } => {
+            let marker = line.as_bytes()[leading_spaces] as char;
+            (format!("\n{indent}{marker} [ ] "), None)
+        }
+        _ => return None,
+    };
+
+    working.insert_str(caret, &insertion);
+    let new_cursor = caret + insertion.len();
+
+    // Auto-renumber immediately following consecutive ordered items with matching indentation.
+    if let Some((target_indent, mut next_num)) = renumber_from {
+        let mut scan = working[new_cursor..]
+            .find('\n')
+            .map_or(working.len(), |rel| new_cursor + rel + 1);
+
+        while scan < working.len() {
+            let seg_end = working[scan..]
+                .find('\n')
+                .map_or(working.len(), |rel| scan + rel);
+            let seg = &working[scan..seg_end];
+            let seg_indent = seg.len() - seg.trim_start_matches(' ').len();
+            if seg_indent != target_indent {
+                break;
+            }
+            let MarkdownLineKind::Ordered { prefix_len, .. } = classify_markdown_line(seg) else {
+                break;
+            };
+            let new_prefix = format!("{indent}{next_num}. ");
+            let old_len = prefix_len;
+            let new_len = new_prefix.len();
+            working.replace_range(scan..scan + old_len, &new_prefix);
+            let updated_end = seg_end - old_len + new_len;
+            next_num += 1;
+            if updated_end >= working.len() {
+                break;
+            }
+            scan = updated_end + 1;
+        }
+    }
+
+    Some(MarkdownEnterEdit {
+        content: working,
+        cursor: new_cursor,
+    })
 }
 
 #[cfg(test)]
@@ -282,5 +457,68 @@ mod tests {
             ]
         );
         assert_eq!(markdown_display_name(md), "第一行");
+    }
+
+    #[test]
+    fn parses_dividers_and_checklists() {
+        let md = "\
+# 清单
+---
+- [x] 已完成
+- [ ] 待完成
+***";
+        let blocks = parse_card_markdown(md);
+        assert_eq!(
+            blocks,
+            vec![
+                MarkdownBlock::Heading1("清单".into()),
+                MarkdownBlock::Divider,
+                MarkdownBlock::ChecklistItem {
+                    checked: true,
+                    text: "已完成".into(),
+                },
+                MarkdownBlock::ChecklistItem {
+                    checked: false,
+                    text: "待完成".into(),
+                },
+                MarkdownBlock::Divider,
+            ]
+        );
+        assert_eq!(markdown_list_item_count(md), 2);
+        assert_eq!(markdown_display_name("---\n- [ ] 首项"), "首项");
+    }
+
+    #[test]
+    fn smart_enter_continues_renumbers_and_exits_lists() {
+        // Ordered list at end -> continues with next number.
+        let s1 = "1. 第一条\n2. 第二条";
+        let e1 = apply_markdown_smart_enter(s1, s1.len()..s1.len()).expect("ordered enter");
+        assert_eq!(e1.content, "1. 第一条\n2. 第二条\n3. ");
+        assert_eq!(e1.cursor, e1.content.len());
+
+        // Empty ordered item -> clears prefix to exit list cleanly.
+        let e1_exit =
+            apply_markdown_smart_enter(&e1.content, e1.cursor..e1.cursor).expect("exit list");
+        assert_eq!(e1_exit.content, "1. 第一条\n2. 第二条\n");
+        assert_eq!(e1_exit.cursor, e1_exit.content.len());
+
+        // Ordered list in the middle -> inserts 3. and renumbers subsequent 3./4. to 4./5.
+        let s2 = "1. A\n2. B\n3. C\n4. D\n普通段落";
+        let pos_after_b = "1. A\n2. B".len();
+        let e2 = apply_markdown_smart_enter(s2, pos_after_b..pos_after_b).expect("middle insert");
+        assert_eq!(e2.content, "1. A\n2. B\n3. \n4. C\n5. D\n普通段落");
+        assert_eq!(e2.cursor, "1. A\n2. B\n3. ".len());
+
+        // Bullet & checklist continuation.
+        let s3 = "- 第一点";
+        let e3 = apply_markdown_smart_enter(s3, s3.len()..s3.len()).expect("bullet enter");
+        assert_eq!(e3.content, "- 第一点\n- ");
+
+        let s4 = "- [x] 已完成";
+        let e4 = apply_markdown_smart_enter(s4, s4.len()..s4.len()).expect("checklist enter");
+        assert_eq!(e4.content, "- [x] 已完成\n- [ ] ");
+
+        // Plain body line returns None (falls back to normal newline).
+        assert_eq!(apply_markdown_smart_enter("普通文本", 6..6), None);
     }
 }

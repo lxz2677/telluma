@@ -25,7 +25,9 @@ use core_text::font::{
     self as ct_font, CTFont, kCTFontEmphasizedSystemFontType, kCTFontSystemFontType,
     kCTFontUserFixedPitchFontType,
 };
-use core_text::font_descriptor::{kCTFontTraitsAttribute, kCTFontWeightTrait};
+use core_text::font_descriptor::{
+    kCTFontItalicTrait, kCTFontTraitsAttribute, kCTFontWeightTrait,
+};
 use core_text::framesetter::CTFramesetter;
 use core_text::line::CTLine;
 use core_text::string_attributes::{kCTFontAttributeName, kCTForegroundColorAttributeName};
@@ -41,6 +43,8 @@ use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGS
 use objc2_foundation::{NSData, NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::engine::Rect;
+
 use super::{
     BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, compute_max_16_9_rect,
 };
@@ -54,6 +58,8 @@ struct LaidOutText {
     base_font: CTFont,
     lines: Vec<CTLine>,
     bg_ranges: Vec<(isize, isize, [f32; 4])>,
+    strike_ranges: Vec<(isize, isize, [f32; 4])>,
+    underline_ranges: Vec<(isize, isize, [f32; 4])>,
     world_w: f32,
     world_h: f32,
     line_height: f32,
@@ -82,6 +88,79 @@ pub fn measure_text_block(spec: &TextRasterSpec<'_>) -> (f32, f32) {
         Some(laid) => (laid.world_w, laid.world_h),
         None => (spec.max_width.unwrap_or(1.0), line_height.ceil().max(1.0)),
     }
+}
+
+/// Measure `(width, height)` AND exact per-line local bounding [`Rect`]s for queried UTF-8 byte ranges.
+pub fn measure_text_block_with_span_rects(
+    spec: &TextRasterSpec<'_>,
+    query_ranges: &[std::ops::Range<usize>],
+) -> (f32, f32, Vec<(usize, Rect)>) {
+    let font_size = spec.font_size.max(1.0);
+    let line_height = spec.line_height.max(font_size);
+
+    if spec.text.is_empty() || spec.text.chars().all(|c| c == ' ' || c == '\t') {
+        let w = spec.max_width.unwrap_or(font_size * 0.5).max(1.0);
+        return (w, line_height.ceil().max(1.0), Vec::new());
+    }
+
+    let Some(laid) = layout_text(
+        spec.text,
+        spec.mono,
+        font_size,
+        spec.font_weight,
+        line_height,
+        spec.color,
+        spec.max_width,
+        spec.spans,
+    ) else {
+        return (
+            spec.max_width.unwrap_or(1.0),
+            line_height.ceil().max(1.0),
+            Vec::new(),
+        );
+    };
+
+    if query_ranges.is_empty() {
+        return (laid.world_w, laid.world_h, Vec::new());
+    }
+
+    let u16_queries: Vec<(usize, isize, isize)> = query_ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(q_idx, range)| {
+            let s = range.start.min(spec.text.len());
+            let e = range.end.min(spec.text.len());
+            if s < e && spec.text.is_char_boundary(s) && spec.text.is_char_boundary(e) {
+                let u0 = utf8_to_utf16_offset(spec.text, s);
+                let u1 = utf8_to_utf16_offset(spec.text, e);
+                (u1 > u0).then_some((q_idx, u0, u1))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut rects = Vec::new();
+    for (line_idx, line) in laid.lines.iter().enumerate() {
+        let line_range = line.get_string_range();
+        let line_start = line_range.location;
+        let line_end = line_range.location + line_range.length;
+        let top_y = line_idx as f32 * laid.line_height;
+
+        for &(q_idx, q_start, q_end) in &u16_queries {
+            let s = q_start.max(line_start);
+            let e = q_end.min(line_end);
+            if s < e {
+                let x0 = line.get_string_offset_for_string_index(s) as f32;
+                let x1 = line.get_string_offset_for_string_index(e) as f32;
+                if x1 > x0 {
+                    rects.push((q_idx, Rect::new(x0, top_y, x1 - x0, laid.line_height)));
+                }
+            }
+        }
+    }
+
+    (laid.world_w, laid.world_h, rects)
 }
 
 /// Bake a standalone world-space (`s = 1.0`) styled text block into a GPU-ready [`RenderImage`].
@@ -300,6 +379,13 @@ fn layout_text(
     } else {
         None
     };
+    let italic_font = if spans.iter().any(|s| s.italic) {
+        base_font
+            .clone_with_symbolic_traits(kCTFontItalicTrait, kCTFontItalicTrait)
+            .or_else(|| Some(base_font.clone()))
+    } else {
+        None
+    };
 
     let mut attr_str = CFMutableAttributedString::new();
     let cf_text = CFString::new(text);
@@ -317,6 +403,8 @@ fn layout_text(
     }
 
     let mut bg_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
+    let mut strike_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
+    let mut underline_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
     for span in spans {
         let start_b = span.byte_range.start.min(text.len());
         let end_b = span.byte_range.end.min(text.len());
@@ -337,6 +425,12 @@ fn layout_text(
             unsafe {
                 attr_str.set_attribute(range, kCTFontAttributeName, bf);
             }
+        } else if span.italic
+            && let Some(itf) = &italic_font
+        {
+            unsafe {
+                attr_str.set_attribute(range, kCTFontAttributeName, itf);
+            }
         }
         if let Some(c) = span.color {
             let cg = cg_color(c);
@@ -346,6 +440,13 @@ fn layout_text(
         }
         if let Some(bg) = span.background {
             bg_ranges.push((u16_start, u16_end, bg));
+        }
+        let deco_color = span.color.unwrap_or(color);
+        if span.strikethrough {
+            strike_ranges.push((u16_start, u16_end, deco_color));
+        }
+        if span.underline {
+            underline_ranges.push((u16_start, u16_end, deco_color));
         }
     }
 
@@ -386,6 +487,8 @@ fn layout_text(
         base_font,
         lines,
         bg_ranges,
+        strike_ranges,
+        underline_ranges,
         world_w,
         world_h,
         line_height,
@@ -460,6 +563,56 @@ fn draw_laid_out_text(
 
         ctx.set_text_position(line_x, baseline_y);
         line.draw(ctx);
+
+        if !laid.underline_ranges.is_empty() || !laid.strike_ranges.is_empty() {
+            let line_range = line.get_string_range();
+            let line_start = line_range.location;
+            let line_end = line_range.location + line_range.length;
+            let ul_y = baseline_y - (descent as f64 * 0.42).max(1.5);
+            for &(u_start, u_end, rgba) in &laid.underline_ranges {
+                let s = u_start.max(line_start);
+                let e = u_end.min(line_end);
+                if s < e {
+                    let x0 = line_x + line.get_string_offset_for_string_index(s);
+                    let x1 = line_x + line.get_string_offset_for_string_index(e);
+                    if x1 > x0 {
+                        ctx.set_rgb_stroke_color(
+                            rgba[0] as f64,
+                            rgba[1] as f64,
+                            rgba[2] as f64,
+                            (rgba[3] as f64 * 0.62).clamp(0.0, 1.0),
+                        );
+                        ctx.set_line_width(1.1);
+                        ctx.begin_path();
+                        ctx.move_to_point(x0, ul_y);
+                        ctx.add_line_to_point(x1, ul_y);
+                        ctx.stroke_path();
+                    }
+                }
+            }
+            let st_y = baseline_y + ascent as f64 * 0.30;
+            for &(s_start, s_end, rgba) in &laid.strike_ranges {
+                let s = s_start.max(line_start);
+                let e = s_end.min(line_end);
+                if s < e {
+                    let x0 = line_x + line.get_string_offset_for_string_index(s);
+                    let x1 = line_x + line.get_string_offset_for_string_index(e);
+                    if x1 > x0 {
+                        ctx.set_rgb_stroke_color(
+                            rgba[0] as f64,
+                            rgba[1] as f64,
+                            rgba[2] as f64,
+                            (rgba[3] as f64 * 0.85).clamp(0.0, 1.0),
+                        );
+                        ctx.set_line_width(1.2);
+                        ctx.begin_path();
+                        ctx.move_to_point(x0, st_y);
+                        ctx.add_line_to_point(x1, st_y);
+                        ctx.stroke_path();
+                    }
+                }
+            }
+        }
     }
 
     if clipped {
@@ -884,6 +1037,9 @@ mod tests {
             color: Some([0.8, 0.4, 0.2, 1.0]),
             background: Some([0.9, 0.9, 0.85, 1.0]),
             bold: true,
+            italic: false,
+            strikethrough: false,
+            underline: true,
         }];
         let spec = TextRasterSpec {
             text,
@@ -897,6 +1053,10 @@ mod tests {
             scale: 2.0,
         };
         let (mw, mh) = measure_text_block(&spec);
+        let (sw, sh, link_rects) = measure_text_block_with_span_rects(&spec, &[0..8]);
+        assert_eq!((mw, mh), (sw, sh));
+        assert_eq!(link_rects.len(), 1);
+        assert!(link_rects[0].1.w > 20.0 && link_rects[0].1.h >= 24.0);
         let out = rasterize_text_block(&spec).expect("should rasterize Chinese wrapped text");
 
         assert_eq!((mw, mh), (out.world_w, out.world_h));

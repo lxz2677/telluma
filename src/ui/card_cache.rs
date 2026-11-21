@@ -18,7 +18,7 @@ use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
 use crate::model::{Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, parse_card_markdown};
 use crate::platform::{
     BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, measure_text_block,
-    rasterize_surface, rasterize_text_block,
+    measure_text_block_with_span_rects, rasterize_surface, rasterize_text_block,
 };
 use crate::theme::Template;
 
@@ -74,6 +74,8 @@ struct CardPlan {
     rotation: f32,
     corner_radius: f32,
     image_slot: Option<(Rect, f32)>,
+    /// Card-local world-space hitboxes for clickable Markdown links `(rect, url)`.
+    links: Vec<(Rect, String)>,
     ops: Vec<DrawOp>,
 }
 
@@ -99,6 +101,14 @@ impl CardTextureCache {
     /// Local world-space image frame `(rect, corner_radius)` for an `Image` card, if planned.
     pub fn node_image_slot(&self, id: NodeId) -> Option<(Rect, f32)> {
         self.plans.get(&id).and_then(|plan| plan.image_slot)
+    }
+
+    /// Card-local world-space clickable Markdown link hitboxes `(rect, url)` for `id`.
+    pub fn node_links(&self, id: NodeId) -> &[(Rect, String)] {
+        self.plans
+            .get(&id)
+            .map(|plan| plan.links.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Release all cached GPU textures from GPUI's `MetalAtlas`.
@@ -341,13 +351,14 @@ struct MarkdownRenderMetrics {
     code_tone: InlineCodeTone,
 }
 
-/// Lay out `markdown` blocks into draw ops, returning `(ops, total_height)`.
+/// Lay out `markdown` blocks into draw ops, returning `(ops, total_height, card_local_links)`.
 fn layout_markdown_blocks(
     markdown: &str,
     m: &MarkdownRenderMetrics,
     template: &Template,
-) -> (Vec<DrawOp>, f32) {
+) -> (Vec<DrawOp>, f32, Vec<(Rect, String)>) {
     let mut base_ops = Vec::new();
+    let mut links: Vec<(Rect, String)> = Vec::new();
     let mut y = m.start_y;
     let mut prev_was_list = false;
     let mut has_prev_block = false;
@@ -359,7 +370,9 @@ fn layout_markdown_blocks(
     for block in parse_card_markdown(markdown) {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_) | MarkdownBlock::OrderedItem { .. }
+            MarkdownBlock::BulletItem(_)
+                | MarkdownBlock::OrderedItem { .. }
+                | MarkdownBlock::ChecklistItem { .. }
         );
         if has_prev_block {
             if is_list && prev_was_list {
@@ -458,20 +471,46 @@ fn layout_markdown_blocks(
                 });
                 y += h;
             }
+            MarkdownBlock::Divider => {
+                let divider_color = [
+                    m.tag_color[0],
+                    m.tag_color[1],
+                    m.tag_color[2],
+                    (m.tag_color[3] * 0.28).clamp(0.14, 0.35),
+                ];
+                base_ops.push(DrawOp::HLine {
+                    x1: m.x,
+                    x2: m.x + m.inner_w,
+                    y: y + 4.0,
+                    color: divider_color,
+                    width: 1.0,
+                });
+                y += 8.0;
+            }
             MarkdownBlock::Paragraph(body) => {
                 let lh = m.body_size * m.body_line_height;
-                let (plain, spans) = build_inline_spans(&body, m.code_tone, template);
-                let (_, h) = measure_text_block(&TextRasterSpec {
-                    text: &plain,
-                    mono: false,
-                    font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
-                    line_height: lh,
-                    color: m.body_color,
-                    max_width: Some(m.inner_w),
-                    spans: &spans,
-                    scale: STANDARD_RASTER_SCALE,
-                });
+                let (plain, spans, raw_links) =
+                    build_inline_spans(&body, m.body_color, m.code_tone, template);
+                let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
+                let (_, h, hit_rects) = measure_text_block_with_span_rects(
+                    &TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size: m.body_size,
+                        font_weight: FontWeight::NORMAL.0,
+                        line_height: lh,
+                        color: m.body_color,
+                        max_width: Some(m.inner_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    },
+                    &query_ranges,
+                );
+                for (q_idx, r) in hit_rects {
+                    if let Some((_, url)) = raw_links.get(q_idx) {
+                        links.push((Rect::new(m.x + r.x, y + r.y, r.w, r.h), url.clone()));
+                    }
+                }
                 base_ops.push(DrawOp::Text {
                     x: m.x,
                     y,
@@ -489,19 +528,32 @@ fn layout_markdown_blocks(
                 y += h;
             }
             MarkdownBlock::BulletItem(text) => {
-                let (plain, spans) = build_inline_spans(&text, m.code_tone, template);
-                let (_, th) = measure_text_block(&TextRasterSpec {
-                    text: &plain,
-                    mono: false,
-                    font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
-                    line_height: list_lh,
-                    color: m.body_color,
-                    max_width: Some(item_w),
-                    spans: &spans,
-                    scale: STANDARD_RASTER_SCALE,
-                });
+                let (plain, spans, raw_links) =
+                    build_inline_spans(&text, m.body_color, m.code_tone, template);
+                let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
+                let (_, th, hit_rects) = measure_text_block_with_span_rects(
+                    &TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size: m.body_size,
+                        font_weight: FontWeight::NORMAL.0,
+                        line_height: list_lh,
+                        color: m.body_color,
+                        max_width: Some(item_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    },
+                    &query_ranges,
+                );
                 let row_h = th.max(list_lh);
+                for (q_idx, r) in hit_rects {
+                    if let Some((_, url)) = raw_links.get(q_idx) {
+                        links.push((
+                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            url.clone(),
+                        ));
+                    }
+                }
                 base_ops.push(DrawOp::Text {
                     x: m.x + 2.0,
                     y,
@@ -533,19 +585,32 @@ fn layout_markdown_blocks(
                 y += row_h;
             }
             MarkdownBlock::OrderedItem { number, text } => {
-                let (plain, spans) = build_inline_spans(&text, m.code_tone, template);
-                let (_, th) = measure_text_block(&TextRasterSpec {
-                    text: &plain,
-                    mono: false,
-                    font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
-                    line_height: list_lh,
-                    color: m.body_color,
-                    max_width: Some(item_w),
-                    spans: &spans,
-                    scale: STANDARD_RASTER_SCALE,
-                });
+                let (plain, spans, raw_links) =
+                    build_inline_spans(&text, m.body_color, m.code_tone, template);
+                let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
+                let (_, th, hit_rects) = measure_text_block_with_span_rects(
+                    &TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size: m.body_size,
+                        font_weight: FontWeight::NORMAL.0,
+                        line_height: list_lh,
+                        color: m.body_color,
+                        max_width: Some(item_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    },
+                    &query_ranges,
+                );
                 let row_h = th.max(list_lh);
+                for (q_idx, r) in hit_rects {
+                    if let Some((_, url)) = raw_links.get(q_idx) {
+                        links.push((
+                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            url.clone(),
+                        ));
+                    }
+                }
                 base_ops.push(DrawOp::Text {
                     x: m.x,
                     y: y + 0.5,
@@ -576,13 +641,116 @@ fn layout_markdown_blocks(
                 });
                 y += row_h;
             }
+            MarkdownBlock::ChecklistItem { checked, text } => {
+                let text_color = if checked {
+                    [
+                        m.body_color[0],
+                        m.body_color[1],
+                        m.body_color[2],
+                        m.body_color[3] * 0.65,
+                    ]
+                } else {
+                    m.body_color
+                };
+                let (plain, spans, raw_links) =
+                    build_inline_spans(&text, text_color, m.code_tone, template);
+                let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
+                let (_, th, hit_rects) = measure_text_block_with_span_rects(
+                    &TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size: m.body_size,
+                        font_weight: FontWeight::NORMAL.0,
+                        line_height: list_lh,
+                        color: text_color,
+                        max_width: Some(item_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    },
+                    &query_ranges,
+                );
+                let row_h = th.max(list_lh);
+                for (q_idx, r) in hit_rects {
+                    if let Some((_, url)) = raw_links.get(q_idx) {
+                        links.push((
+                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            url.clone(),
+                        ));
+                    }
+                }
+
+                let box_sz = (m.body_size * 0.80).clamp(12.5, 15.0);
+                let box_y = y + (list_lh - box_sz) * 0.5;
+                if checked {
+                    base_ops.push(DrawOp::RoundedRect {
+                        x: m.x,
+                        y: box_y,
+                        w: box_sz,
+                        h: box_sz,
+                        radius: 3.5,
+                        fill: Some(m.num_color),
+                        stroke: None,
+                    });
+                    let check_fg = match m.code_tone {
+                        InlineCodeTone::Accent => hsla_to_rgba(template.highlight),
+                        _ => [1.0, 1.0, 1.0, 1.0],
+                    };
+                    let check_size = (box_sz * 0.72).max(9.0);
+                    base_ops.push(DrawOp::Text {
+                        x: m.x + (box_sz - check_size * 0.72) * 0.5,
+                        y: box_y + (box_sz - check_size) * 0.5 - 0.5,
+                        max_width: None,
+                        clip_width: Some(box_sz),
+                        align_right_to: None,
+                        text: "✓".into(),
+                        mono: false,
+                        font_size: check_size,
+                        font_weight: FontWeight::BOLD.0,
+                        line_height: check_size,
+                        color: check_fg,
+                        spans: Vec::new(),
+                    });
+                } else {
+                    let stroke_col = [
+                        m.tag_color[0],
+                        m.tag_color[1],
+                        m.tag_color[2],
+                        (m.tag_color[3] * 0.65).max(0.4),
+                    ];
+                    base_ops.push(DrawOp::RoundedRect {
+                        x: m.x,
+                        y: box_y,
+                        w: box_sz,
+                        h: box_sz,
+                        radius: 3.5,
+                        fill: None,
+                        stroke: Some((stroke_col, 1.5)),
+                    });
+                }
+
+                base_ops.push(DrawOp::Text {
+                    x: m.x + item_x_off,
+                    y,
+                    max_width: Some(item_w),
+                    clip_width: None,
+                    align_right_to: None,
+                    text: plain,
+                    mono: false,
+                    font_size: m.body_size,
+                    font_weight: FontWeight::NORMAL.0,
+                    line_height: list_lh,
+                    color: text_color,
+                    spans,
+                });
+                y += row_h;
+            }
         }
 
         has_prev_block = true;
         prev_was_list = is_list;
     }
 
-    (base_ops, (y - m.start_y).max(0.0))
+    (base_ops, (y - m.start_y).max(0.0), links)
 }
 
 fn plan_text_card(
@@ -598,7 +766,7 @@ fn plan_text_card(
     let pad = preset.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
-    let (content_ops, blocks_h) = layout_markdown_blocks(
+    let (content_ops, blocks_h, links) = layout_markdown_blocks(
         markdown,
         &MarkdownRenderMetrics {
             x: pad,
@@ -652,6 +820,7 @@ fn plan_text_card(
         rotation: node.rotation,
         corner_radius: style.radius,
         image_slot: None,
+        links,
         ops,
     }
 }
@@ -664,7 +833,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
-    let (content_ops, blocks_h) = layout_markdown_blocks(
+    let (content_ops, blocks_h, links) = layout_markdown_blocks(
         markdown,
         &MarkdownRenderMetrics {
             x: pad,
@@ -718,6 +887,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
         rotation: node.rotation,
         corner_radius: style.radius,
         image_slot: None,
+        links,
         ops,
     }
 }
@@ -767,7 +937,7 @@ fn plan_image_card(
     };
 
     // Measure Markdown caption block first so stretching `min_h` expands the image box cleanly.
-    let (raw_md_ops, md_h) = layout_markdown_blocks(markdown, &md_metrics, template);
+    let (raw_md_ops, md_h, raw_md_links) = layout_markdown_blocks(markdown, &md_metrics, template);
     let meta_total_h = if md_h > 0.0 {
         m.block_gap + md_h + 4.0
     } else {
@@ -828,10 +998,17 @@ fn plan_image_card(
     let image_slot = Some((Rect::new(pad, y, inner_w, img_h), m.image_radius));
     y += img_h;
 
+    let mut links = Vec::new();
     if md_h > 0.0 {
         let md_y = y + m.block_gap;
         for op in raw_md_ops {
             content_ops.push(offset_draw_op(&op, 0.0, md_y));
+        }
+        for (rect, url) in raw_md_links {
+            links.push((
+                Rect::new(rect.x, rect.y + md_y, rect.w, rect.h),
+                url,
+            ));
         }
     }
 
@@ -854,6 +1031,7 @@ fn plan_image_card(
         rotation: node.rotation,
         corner_radius: style.radius,
         image_slot,
+        links,
         ops,
     }
 }
@@ -1045,6 +1223,9 @@ fn plan_code_card(
                         color: Some(hsla_to_rgba(ct.colors.color_for(sp.kind))),
                         background: None,
                         bold: false,
+                        italic: false,
+                        strikethrough: false,
+                        underline: false,
                     })
                     .collect()
             })
@@ -1073,6 +1254,7 @@ fn plan_code_card(
         rotation: node.rotation,
         corner_radius: ct.outer_radius,
         image_slot: None,
+        links: Vec::new(),
         ops: base_ops,
     }
 }
@@ -1141,9 +1323,10 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
 
 fn build_inline_spans(
     input: &str,
+    base_color: [f32; 4],
     tone: InlineCodeTone,
     template: &Template,
-) -> (String, Vec<TextSpanStyle>) {
+) -> (String, Vec<TextSpanStyle>, Vec<(std::ops::Range<usize>, String)>) {
     let parsed = parse_inline_markup(input);
     let (code_bg_hsla, code_fg_hsla) = match tone {
         InlineCodeTone::Dark => (gpui::white().opacity(0.12), template.code_theme.colors.keyword),
@@ -1152,27 +1335,90 @@ fn build_inline_spans(
     };
     let code_bg = hsla_to_rgba(code_bg_hsla);
     let code_fg = hsla_to_rgba(code_fg_hsla);
+    let mark_bg: [f32; 4] = match tone {
+        InlineCodeTone::Dark => [0.91, 0.65, 0.35, 0.28],
+        InlineCodeTone::Accent => [1.0, 1.0, 1.0, 0.28],
+        InlineCodeTone::Light => [0.97, 0.84, 0.46, 0.50],
+    };
+    let link_fg = match tone {
+        InlineCodeTone::Dark => hsla_to_rgba(template.code_theme.colors.property),
+        InlineCodeTone::Accent => [1.0, 1.0, 1.0, 1.0],
+        InlineCodeTone::Light => hsla_to_rgba(template.inline_code_fg),
+    };
+    let strike_fg = [
+        base_color[0],
+        base_color[1],
+        base_color[2],
+        base_color[3] * 0.58,
+    ];
 
-    let spans = parsed
-        .spans
-        .into_iter()
-        .map(|span| match span.style {
-            InlineStyle::Bold => TextSpanStyle {
+    let mut spans = Vec::with_capacity(parsed.spans.len());
+    let mut links = Vec::new();
+    for span in parsed.spans {
+        match span.style {
+            InlineStyle::Bold => spans.push(TextSpanStyle {
                 byte_range: span.range,
                 color: None,
                 background: None,
                 bold: true,
-            },
-            InlineStyle::Code => TextSpanStyle {
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            }),
+            InlineStyle::Italic => spans.push(TextSpanStyle {
+                byte_range: span.range,
+                color: None,
+                background: None,
+                bold: false,
+                italic: true,
+                strikethrough: false,
+                underline: false,
+            }),
+            InlineStyle::Strikethrough => spans.push(TextSpanStyle {
+                byte_range: span.range,
+                color: Some(strike_fg),
+                background: None,
+                bold: false,
+                italic: false,
+                strikethrough: true,
+                underline: false,
+            }),
+            InlineStyle::Highlight => spans.push(TextSpanStyle {
+                byte_range: span.range,
+                color: None,
+                background: Some(mark_bg),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            }),
+            InlineStyle::Code => spans.push(TextSpanStyle {
                 byte_range: span.range,
                 color: Some(code_fg),
                 background: Some(code_bg),
                 bold: false,
-            },
-        })
-        .collect();
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            }),
+            InlineStyle::Link => {
+                if let Some(url) = span.url {
+                    links.push((span.range.clone(), url));
+                }
+                spans.push(TextSpanStyle {
+                    byte_range: span.range,
+                    color: Some(link_fg),
+                    background: None,
+                    bold: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: true,
+                });
+            }
+        }
+    }
 
-    (parsed.text, spans)
+    (parsed.text, spans, links)
 }
 
 fn hash_label(

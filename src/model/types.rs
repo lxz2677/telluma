@@ -25,6 +25,10 @@ impl StyleId {
     pub const DARK_ID: &'static str = "dark";
     pub const ACCENT_ID: &'static str = "accent";
     pub const STICKY_ID: &'static str = "sticky";
+    pub const SAGE_ID: &'static str = "sage";
+    pub const SKY_ID: &'static str = "sky";
+    pub const ROSE_ID: &'static str = "rose";
+    pub const LAVENDER_ID: &'static str = "lavender";
 
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
@@ -48,6 +52,22 @@ impl StyleId {
 
     pub fn sticky() -> Self {
         Self::new(Self::STICKY_ID)
+    }
+
+    pub fn sage() -> Self {
+        Self::new(Self::SAGE_ID)
+    }
+
+    pub fn sky() -> Self {
+        Self::new(Self::SKY_ID)
+    }
+
+    pub fn rose() -> Self {
+        Self::new(Self::ROSE_ID)
+    }
+
+    pub fn lavender() -> Self {
+        Self::new(Self::LAVENDER_ID)
     }
 
     pub fn as_str(&self) -> &str {

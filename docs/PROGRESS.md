@@ -21,7 +21,7 @@
 | **Phase 9** | Telluma MCP 服务 + 配套 Skill（Agent 从零调用 MCP 生成标准 `.telluma`，**动手前需先详细对齐方案**） | 📋 规划中 | — |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，67/67 单元测试全绿**。
+- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，70/70 单元测试全绿**。
 
 ---
 
@@ -210,6 +210,10 @@ src/
 2. **客户端菜单入口、导出弹窗与使用指南更新（[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/ui/canvas.rs](../src/ui/canvas.rs)、[src/model/sample.rs](../src/model/sample.rs)、[src/platform/mod.rs](../src/platform/mod.rs)）**：
    - 顶部菜单栏新增二级子菜单 **`文件 › 导出为 › HTML 演示…`（`⇧⌘E`）** 并同步加入 `⌘/` 快捷键总览与内置「使用指南」画布，保持画布界面零噪音；
    - 居中导出弹窗支持自由开关 **`包含画布署名`** 与 **`导出后在浏览器中打开`**，确认后经系统原生保存面板原子写入 `.html` 并弹 Toast 提示（勾选后自动调用系统默认浏览器打开预览）。
+3. **9 色低饱和纸感色板与扩展 Markdown + 可点击链接（客户端与 HTML 导出 1:1 同步）**：
+   - [template.rs](../src/theme/template.rs) 与 [export_html.rs](../src/engine/export_html.rs) 在原有 5 个基础色外新增 4 个低饱和语义色：**鼠尾草绿（`sage`）**、**雾霾蓝（`sky`）**、**珊瑚粉红（`rose`）**、**浅丁香紫（`lavender`）**，浮动工具栏中以细竖线分组呈现；
+   - [markdown.rs](../src/model/markdown.rs) 与 [highlight.rs](../src/engine/highlight.rs) 扩展支持 **`[文字](url)` 链接与裸网址自动识别**、`*斜体*`、`~~删除线~~`、`==荧光高亮==`、`---` 分割线、`- [ ]` / `- [x]` 任务清单勾选框，并在 [text_field.rs](../src/ui/text_field.rs) 接入**列表回车智能续编**（有序列表自动续号并顺延后续序号、无序列表/清单自动续前缀、空列表项再回车自动退出列表）；
+   - [mac.rs](../src/platform/mac.rs)、[card_cache.rs](../src/ui/card_cache.rs) 与 [canvas.rs](../src/ui/canvas.rs) 基于 CoreText 精确计算链接字符热区，支持**客户端播放态直接点击打开外链**、**编辑态 `⌘+点击` 打开外链**，以及**导出 HTML 内原生 `<a target="_blank">` 点击打开**（仅允许 `http://`/`https://`/`mailto:` 安全协议）。
 
 ### 后续演进方向
 - **Phase 9（动手前先对齐方案）**：Telluma MCP 服务 + 配套 Telluma Skill（让外部 Agent 借助 MCP 接口与 Skill 创作规范从零生成合法且美观的 `.telluma` 画布，后续亦可顺手暴露 `export_html`）；

@@ -459,6 +459,9 @@ pub fn render_floating_toolbar(
     let build_swatches = |node_id: NodeId, current: &StyleId| {
         let mut row = div().flex().flex_row().items_center().gap(px(3.0)).px(px(2.0));
         for (idx, style_def) in template.card_styles.iter().enumerate() {
+            if idx == 5 {
+                row = row.child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator));
+            }
             let is_active = style_def.id == *current;
             let style_id = style_def.id.clone();
             let cb_s = on_style.clone();

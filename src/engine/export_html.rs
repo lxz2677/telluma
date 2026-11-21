@@ -324,13 +324,17 @@ fn resolve_style_slot(style: &StyleId) -> &'static str {
         StyleId::DARK_ID => StyleId::DARK_ID,
         StyleId::ACCENT_ID => StyleId::ACCENT_ID,
         StyleId::STICKY_ID => StyleId::STICKY_ID,
+        StyleId::SAGE_ID => StyleId::SAGE_ID,
+        StyleId::SKY_ID => StyleId::SKY_ID,
+        StyleId::ROSE_ID => StyleId::ROSE_ID,
+        StyleId::LAVENDER_ID => StyleId::LAVENDER_ID,
         _ => StyleId::DEFAULT_ID,
     }
 }
 
 const fn style_radius(style_slot: &str) -> f32 {
     match style_slot.as_bytes() {
-        b"soft" | b"dark" | b"accent" => 16.0,
+        b"soft" | b"dark" | b"accent" | b"sage" | b"sky" | b"rose" | b"lavender" => 16.0,
         b"sticky" => 6.0,
         _ => 12.0,
     }
@@ -512,7 +516,9 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
     for block in blocks {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_) | MarkdownBlock::OrderedItem { .. }
+            MarkdownBlock::BulletItem(_)
+                | MarkdownBlock::OrderedItem { .. }
+                | MarkdownBlock::ChecklistItem { .. }
         );
         let gap_cls = if !has_prev {
             " md-first"
@@ -532,6 +538,9 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
             MarkdownBlock::Heading2(h2) => {
                 let _ = write!(out, "<div class=\"md-h2{gap_cls}\">{}</div>", escape_html(h2));
             }
+            MarkdownBlock::Divider => {
+                let _ = write!(out, "<div class=\"md-hr{gap_cls}\"></div>");
+            }
             MarkdownBlock::Paragraph(body) => {
                 let _ = write!(out, "<div class=\"md-p{gap_cls}\">");
                 append_inline_markup_html(out, body);
@@ -549,6 +558,16 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
                 let _ = write!(
                     out,
                     "<div class=\"md-li{gap_cls}\"><span class=\"md-num\">{number}</span><span class=\"md-li-body\">"
+                );
+                append_inline_markup_html(out, text);
+                out.push_str("</span></div>");
+            }
+            MarkdownBlock::ChecklistItem { checked, text } => {
+                let checked_cls = if *checked { " is-checked" } else { "" };
+                let mark = if *checked { "✓" } else { "" };
+                let _ = write!(
+                    out,
+                    "<div class=\"md-li md-check{checked_cls}{gap_cls}\"><span class=\"md-cb{checked_cls}\">{mark}</span><span class=\"md-li-body\">"
                 );
                 append_inline_markup_html(out, text);
                 out.push_str("</span></div>");
@@ -578,8 +597,28 @@ fn append_inline_markup_html(out: &mut String, input: &str) {
             InlineStyle::Bold => {
                 let _ = write!(out, "<strong class=\"md-b\">{seg}</strong>");
             }
+            InlineStyle::Italic => {
+                let _ = write!(out, "<em class=\"md-i\">{seg}</em>");
+            }
+            InlineStyle::Strikethrough => {
+                let _ = write!(out, "<del class=\"md-s\">{seg}</del>");
+            }
+            InlineStyle::Highlight => {
+                let _ = write!(out, "<mark class=\"md-mark\">{seg}</mark>");
+            }
             InlineStyle::Code => {
                 let _ = write!(out, "<code class=\"md-code\">{seg}</code>");
+            }
+            InlineStyle::Link => {
+                if let Some(url) = &span.url {
+                    let href = escape_html(url);
+                    let _ = write!(
+                        out,
+                        "<a class=\"md-link\" href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">{seg}</a>"
+                    );
+                } else {
+                    out.push_str(&seg);
+                }
             }
         }
         cursor = span.range.end;
@@ -1111,6 +1150,9 @@ html, body {
   --c-num: #a9583e;
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
   background: var(--c-bg);
   border: 1px solid var(--c-border);
 }
@@ -1122,6 +1164,9 @@ html, body {
   --c-num: #a9583e;
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
   background: var(--c-bg);
 }
 .style-dark {
@@ -1132,6 +1177,9 @@ html, body {
   --c-num: #cc785c;
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #ffffff;
   background: var(--c-bg);
 }
 .style-accent {
@@ -1142,6 +1190,9 @@ html, body {
   --c-num: rgba(255, 255, 255, 0.85);
   --c-code-fg: #ffffff;
   --c-code-bg: rgba(0, 0, 0, 0.18);
+  --c-mark-bg: rgba(255, 255, 255, 0.28);
+  --c-link: #ffffff;
+  --c-cb-fg: #cc785c;
   background: var(--c-bg);
 }
 .style-sticky {
@@ -1152,6 +1203,61 @@ html, body {
   --c-num: #a9583e;
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
+  background: var(--c-bg);
+}
+.style-sage {
+  --c-bg: #e3ece3;
+  --c-text: #141413;
+  --c-tag: #4f6b52;
+  --c-body: #2c3a2e;
+  --c-num: #a9583e;
+  --c-code-fg: #a9583e;
+  --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
+  background: var(--c-bg);
+}
+.style-sky {
+  --c-bg: #e3ebf2;
+  --c-text: #141413;
+  --c-tag: #4a647a;
+  --c-body: #2b3844;
+  --c-num: #a9583e;
+  --c-code-fg: #a9583e;
+  --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
+  background: var(--c-bg);
+}
+.style-rose {
+  --c-bg: #f4e4e1;
+  --c-text: #141413;
+  --c-tag: #8a4b44;
+  --c-body: #442b29;
+  --c-num: #a9583e;
+  --c-code-fg: #a9583e;
+  --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
+  background: var(--c-bg);
+}
+.style-lavender {
+  --c-bg: #ece6f3;
+  --c-text: #141413;
+  --c-tag: #63557a;
+  --c-body: #362f42;
+  --c-num: #a9583e;
+  --c-code-fg: #a9583e;
+  --c-code-bg: rgba(20, 20, 19, 0.06);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
   background: var(--c-bg);
 }
 
@@ -1321,6 +1427,56 @@ html, body {
   min-width: 0;
 }
 .md-b { font-weight: 600; }
+.md-i { font-style: italic; }
+.md-s {
+  text-decoration: line-through;
+  opacity: 0.58;
+}
+.md-mark {
+  background: var(--c-mark-bg);
+  color: inherit;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.md-link {
+  color: var(--c-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1.1px;
+  text-underline-offset: 2.5px;
+  text-decoration-color: color-mix(in srgb, var(--c-link) 62%, transparent);
+  cursor: pointer;
+}
+.md-link:hover {
+  text-decoration-color: var(--c-link);
+}
+.md-hr {
+  margin-top: var(--blk-gap);
+  height: 1px;
+  background: color-mix(in srgb, var(--c-tag) 28%, transparent);
+}
+.md-check.is-checked .md-li-body {
+  opacity: 0.65;
+}
+.md-cb {
+  width: 14px;
+  height: 14px;
+  margin-right: var(--num-gap);
+  margin-top: 0.25em;
+  border-radius: 3.5px;
+  border: 1.5px solid color-mix(in srgb, var(--c-tag) 65%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.md-cb.is-checked {
+  background: var(--c-num);
+  border-color: var(--c-num);
+  color: var(--c-cb-fg);
+}
 .md-code {
   font-family: var(--font-mono);
   font-size: 0.90em;
@@ -1720,6 +1876,11 @@ const PLAYER_JS: &str = r##"
     el.appendChild(ghostRing);
 
     el.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('a.md-link')) {
+        ev.stopPropagation();
+        if (performance.now() < suppressClickUntil) ev.preventDefault();
+        return;
+      }
       ev.stopPropagation();
       handleClickNode(n.id);
     });
@@ -3417,6 +3578,44 @@ mod tests {
         // 原始 </script> 必须被安全转义，绝不能提前闭合内联脚本
         assert!(!html.contains("含</script>标签"));
         assert_eq!(html.matches("</script>").count(), 1);
+    }
+
+    #[test]
+    fn renders_new_semantic_styles_and_expanded_markdown_with_clickable_links() {
+        let mut board = Board::empty(TemplateId::Beige);
+        let node = Node {
+            id: crate::model::NodeId::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 420.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::sage(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                markdown: "\
+# 新特性
+---
+看 *斜体*、~~划掉~~、==重点== 和 [官网](https://telluma.app)
+- [x] 勾选完成
+- [ ] 待办 https://example.com"
+                    .into(),
+            },
+        };
+        let id = node.id;
+        board.nodes.push(node);
+        board.steps.push(vec![id]);
+
+        let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(html.contains("style-sage"));
+        assert!(html.contains("md-hr"));
+        assert!(html.contains("md-i"));
+        assert!(html.contains("md-s"));
+        assert!(html.contains("md-mark"));
+        assert!(html.contains("md-cb is-checked"));
+        assert!(html.contains(r#"href=\"https://telluma.app\""#));
+        assert!(html.contains(r#"href=\"https://example.com\""#));
     }
 
     #[test]

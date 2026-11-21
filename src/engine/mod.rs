@@ -36,7 +36,7 @@ pub use geometry::{
 };
 pub use highlight::{
     CodeSpan, CodeTokenKind, InlineSpan, InlineStyle, InlineText, highlight_code,
-    highlight_code_lines, parse_inline_markup,
+    highlight_code_lines, is_safe_link_url, parse_inline_markup,
 };
 pub use history::{History, MAX_HISTORY_LEN};
 pub use ops::BoardStore;

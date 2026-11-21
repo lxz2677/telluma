@@ -11,8 +11,8 @@ pub use board::{
     LoadError, Node, NodeContent, NodeId, ValidationError,
 };
 pub use markdown::{
-    MarkdownBlock, MarkdownLineKind, classify_markdown_line, markdown_display_name,
-    markdown_list_item_count, parse_card_markdown,
+    MarkdownBlock, MarkdownEnterEdit, MarkdownLineKind, apply_markdown_smart_enter,
+    classify_markdown_line, markdown_display_name, markdown_list_item_count, parse_card_markdown,
 };
 pub use settings::{
     AppSettings, MAX_RECENT_FILES, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION,

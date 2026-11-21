@@ -324,14 +324,19 @@ fn apply_shell_line_markers(source: &str, spans: &mut Vec<CodeSpan>) {
 }
 
 // =============================================================================
-// Inline text-card markup (`**bold**` and `` `inline code` ``)
+// Inline text-card markup (`**bold**`, `*italic*`, `~~strike~~`, `==mark==`,
+// `` `inline code` ``, `[label](url)`, and bare `https://` / `http://` URLs)
 // =============================================================================
 
 /// Supported inline styles inside text-card body and list items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InlineStyle {
     Bold,
+    Italic,
+    Strikethrough,
+    Highlight,
     Code,
+    Link,
 }
 
 /// A styled byte range inside [`InlineText::text`].
@@ -339,6 +344,8 @@ pub enum InlineStyle {
 pub struct InlineSpan {
     pub range: Range<usize>,
     pub style: InlineStyle,
+    /// Validated target URL (`http://`, `https://`, or `mailto:`) when `style == InlineStyle::Link`.
+    pub url: Option<String>,
 }
 
 /// Plain text stripped of recognized markers plus its styled byte spans.
@@ -348,7 +355,19 @@ pub struct InlineText {
     pub spans: Vec<InlineSpan>,
 }
 
-/// Parse `**bold**` and `` `inline code` `` without nesting; unknown syntax is kept verbatim.
+/// Validate that a link target uses a safe browser-openable scheme (`http://`, `https://`, `mailto:`).
+pub fn is_safe_link_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("https://") && trimmed.len() > 8)
+        || (lower.starts_with("http://") && trimmed.len() > 7)
+        || (lower.starts_with("mailto:") && trimmed.len() > 7)
+}
+
+/// Parse inline Markdown markup without nesting; unknown or unclosed syntax stays verbatim.
 pub fn parse_inline_markup(input: &str) -> InlineText {
     let mut text = String::with_capacity(input.len());
     let mut spans = Vec::new();
@@ -356,6 +375,7 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
     let mut i = 0;
 
     while i < bytes.len() {
+        // 1. Inline code: `` `...` ``
         if bytes[i] == b'`'
             && let Some(rel_end) = input[i + 1..].find('`')
             && rel_end > 0
@@ -367,11 +387,29 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
             spans.push(InlineSpan {
                 range: start..end,
                 style: InlineStyle::Code,
+                url: None,
             });
             i += rel_end + 2;
             continue;
         }
 
+        // 2. Markdown link: `[label](https://...)`
+        if bytes[i] == b'['
+            && let Some((label, url, consumed)) = parse_markdown_link(&input[i..])
+        {
+            let start = text.len();
+            text.push_str(label);
+            let end = text.len();
+            spans.push(InlineSpan {
+                range: start..end,
+                style: InlineStyle::Link,
+                url: Some(url.to_string()),
+            });
+            i += consumed;
+            continue;
+        }
+
+        // 3. Bold: `**...**`
         if bytes[i] == b'*'
             && i + 1 < bytes.len()
             && bytes[i + 1] == b'*'
@@ -385,8 +423,86 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
             spans.push(InlineSpan {
                 range: start..end,
                 style: InlineStyle::Bold,
+                url: None,
             });
             i += rel_end + 4;
+            continue;
+        }
+
+        // 4. Strikethrough: `~~...~~`
+        if bytes[i] == b'~'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'~'
+            && let Some(rel_end) = input[i + 2..].find("~~")
+            && rel_end > 0
+        {
+            let content = &input[i + 2..i + 2 + rel_end];
+            let start = text.len();
+            text.push_str(content);
+            let end = text.len();
+            spans.push(InlineSpan {
+                range: start..end,
+                style: InlineStyle::Strikethrough,
+                url: None,
+            });
+            i += rel_end + 4;
+            continue;
+        }
+
+        // 5. Highlight marker: `==...==`
+        if bytes[i] == b'='
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'='
+            && let Some(rel_end) = input[i + 2..].find("==")
+            && rel_end > 0
+        {
+            let content = &input[i + 2..i + 2 + rel_end];
+            let start = text.len();
+            text.push_str(content);
+            let end = text.len();
+            spans.push(InlineSpan {
+                range: start..end,
+                style: InlineStyle::Highlight,
+                url: None,
+            });
+            i += rel_end + 4;
+            continue;
+        }
+
+        // 6. Italic: `*...*` (single asterisk, non-empty, not flanked by inner whitespace/newline)
+        if bytes[i] == b'*'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] != b'*'
+            && !input[i + 1..].starts_with(char::is_whitespace)
+            && let Some(rel_end) = find_closing_italic(&input[i + 1..])
+        {
+            let content = &input[i + 1..i + 1 + rel_end];
+            let start = text.len();
+            text.push_str(content);
+            let end = text.len();
+            spans.push(InlineSpan {
+                range: start..end,
+                style: InlineStyle::Italic,
+                url: None,
+            });
+            i += rel_end + 2;
+            continue;
+        }
+
+        // 7. Bare URL auto-link: `https://...` or `http://...`
+        if (input[i..].starts_with("https://") || input[i..].starts_with("http://"))
+            && let Some(url_len) = scan_bare_url_len(&input[i..])
+        {
+            let url = &input[i..i + url_len];
+            let start = text.len();
+            text.push_str(url);
+            let end = text.len();
+            spans.push(InlineSpan {
+                range: start..end,
+                style: InlineStyle::Link,
+                url: Some(url.to_string()),
+            });
+            i += url_len;
             continue;
         }
 
@@ -396,6 +512,100 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
     }
 
     InlineText { text, spans }
+}
+
+fn parse_markdown_link(s: &str) -> Option<(&str, &str, usize)> {
+    debug_assert!(s.starts_with('['));
+    let close_bracket = s[1..].find(']')? + 1;
+    let label = &s[1..close_bracket];
+    if label.is_empty() || label.contains('\n') || label.contains('[') {
+        return None;
+    }
+    let after = &s[close_bracket + 1..];
+    if !after.starts_with('(') {
+        return None;
+    }
+    let close_paren = after[1..].find(')')? + 1;
+    let raw_url = after[1..close_paren].trim();
+    if !is_safe_link_url(raw_url) {
+        return None;
+    }
+    let consumed = close_bracket + 1 + close_paren + 1;
+    Some((label, raw_url, consumed))
+}
+
+fn find_closing_italic(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            return None;
+        }
+        if bytes[i] == b'*' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                i += 2;
+                continue;
+            }
+            if i > 0 && !rest[..i].ends_with(char::is_whitespace) {
+                return Some(i);
+            }
+            return None;
+        }
+        i += rest[i..].chars().next()?.len_utf8();
+    }
+    None
+}
+
+fn scan_bare_url_len(s: &str) -> Option<usize> {
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '<' | '>'
+                    | '"'
+                    | '\''
+                    | '`'
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '！'
+                    | '？'
+                    | '、'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '《'
+                    | '》'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
+            )
+        {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    // Trim common sentence-ending ASCII punctuation while preserving balanced parentheses in URLs.
+    while end > 0 {
+        let candidate = &s[..end];
+        let last = candidate.chars().next_back()?;
+        let trim = match last {
+            '.' | ',' | ';' | '!' | '?' | ':' => true,
+            ')' => candidate.matches(')').count() > candidate.matches('(').count(),
+            ']' => candidate.matches(']').count() > candidate.matches('[').count(),
+            _ => false,
+        };
+        if trim {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let url = &s[..end];
+    is_safe_link_url(url).then_some(end)
 }
 
 #[cfg(test)]
@@ -518,20 +728,47 @@ mod tests {
     }
 
     #[test]
-    fn parses_inline_bold_and_code_without_nesting() {
-        let parsed = parse_inline_markup("模型通过 `tool_use` 调用**外部能力**！");
-        assert_eq!(parsed.text, "模型通过 tool_use 调用外部能力！");
-        assert_eq!(parsed.spans.len(), 2);
+    fn parses_inline_bold_italic_strike_mark_code_and_links() {
+        let parsed = parse_inline_markup(
+            "模型通过 `tool_use` 调用**外部能力**，见 [文档](https://telluma.app) 与 https://example.com/a(b)。",
+        );
+        assert_eq!(
+            parsed.text,
+            "模型通过 tool_use 调用外部能力，见 文档 与 https://example.com/a(b)。"
+        );
+        assert_eq!(parsed.spans.len(), 4);
         assert_eq!(&parsed.text[parsed.spans[0].range.clone()], "tool_use");
         assert_eq!(parsed.spans[0].style, InlineStyle::Code);
         assert_eq!(&parsed.text[parsed.spans[1].range.clone()], "外部能力");
         assert_eq!(parsed.spans[1].style, InlineStyle::Bold);
+        assert_eq!(&parsed.text[parsed.spans[2].range.clone()], "文档");
+        assert_eq!(parsed.spans[2].style, InlineStyle::Link);
+        assert_eq!(parsed.spans[2].url.as_deref(), Some("https://telluma.app"));
+        assert_eq!(
+            &parsed.text[parsed.spans[3].range.clone()],
+            "https://example.com/a(b)"
+        );
+        assert_eq!(parsed.spans[3].style, InlineStyle::Link);
+        assert_eq!(
+            parsed.spans[3].url.as_deref(),
+            Some("https://example.com/a(b)")
+        );
 
-        // Unclosed or unknown syntax stays verbatim; no nesting inside inline code.
-        let verbatim = parse_inline_markup("*斜体* `**not bold**` **未闭合");
-        assert_eq!(verbatim.text, "*斜体* **not bold** **未闭合");
-        assert_eq!(verbatim.spans.len(), 1);
-        assert_eq!(&verbatim.text[verbatim.spans[0].range.clone()], "**not bold**");
-        assert_eq!(verbatim.spans[0].style, InlineStyle::Code);
+        let rich = parse_inline_markup(
+            "*斜体* ~~旧方案~~ ==核心结论== `**not bold**` [bad](javascript:alert(1)) **未闭合",
+        );
+        assert_eq!(
+            rich.text,
+            "斜体 旧方案 核心结论 **not bold** [bad](javascript:alert(1)) **未闭合"
+        );
+        assert_eq!(rich.spans.len(), 4);
+        assert_eq!(rich.spans[0].style, InlineStyle::Italic);
+        assert_eq!(&rich.text[rich.spans[0].range.clone()], "斜体");
+        assert_eq!(rich.spans[1].style, InlineStyle::Strikethrough);
+        assert_eq!(&rich.text[rich.spans[1].range.clone()], "旧方案");
+        assert_eq!(rich.spans[2].style, InlineStyle::Highlight);
+        assert_eq!(&rich.text[rich.spans[2].range.clone()], "核心结论");
+        assert_eq!(rich.spans[3].style, InlineStyle::Code);
+        assert_eq!(&rich.text[rich.spans[3].range.clone()], "**not bold**");
     }
 }

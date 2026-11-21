@@ -365,6 +365,46 @@ impl Template {
                 body: hex(0x141413),
                 radius: 6.0,
             },
+            CardStyleDef {
+                id: StyleId::sage(),
+                name: "绿",
+                bg: hex(0xe3ece3),
+                border: None,
+                text: hex(0x141413),
+                tag: hex(0x4f6b52),
+                body: hex(0x2c3a2e),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::sky(),
+                name: "蓝",
+                bg: hex(0xe3ebf2),
+                border: None,
+                text: hex(0x141413),
+                tag: hex(0x4a647a),
+                body: hex(0x2b3844),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::rose(),
+                name: "红",
+                bg: hex(0xf4e4e1),
+                border: None,
+                text: hex(0x141413),
+                tag: hex(0x8a4b44),
+                body: hex(0x442b29),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::lavender(),
+                name: "紫",
+                bg: hex(0xece6f3),
+                border: None,
+                text: hex(0x141413),
+                tag: hex(0x63557a),
+                body: hex(0x362f42),
+                radius: 16.0,
+            },
         ];
 
         Self {
@@ -494,9 +534,13 @@ mod tests {
     #[test]
     fn beige_template_resolves_known_and_unknown_style_ids() {
         let tpl = Template::for_id(TemplateId::Beige);
-        assert_eq!(tpl.card_styles.len(), 5);
+        assert_eq!(tpl.card_styles.len(), 9);
         assert_eq!(tpl.card_style(&StyleId::accent()).bg, hex(0xcc785c));
         assert_eq!(tpl.card_style(&StyleId::sticky()).radius, 6.0);
+        assert_eq!(tpl.card_style(&StyleId::sage()).bg, hex(0xe3ece3));
+        assert_eq!(tpl.card_style(&StyleId::sky()).bg, hex(0xe3ebf2));
+        assert_eq!(tpl.card_style(&StyleId::rose()).bg, hex(0xf4e4e1));
+        assert_eq!(tpl.card_style(&StyleId::lavender()).bg, hex(0xece6f3));
 
         // Unknown style IDs safely fall back to the template's primary default style.
         let fallback = tpl.card_style(&StyleId::new("future_neon_green"));

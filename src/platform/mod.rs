@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use gpui::{Hsla, RenderImage, Window};
 
+use crate::engine::{Rect, is_safe_link_url};
+
 #[cfg(target_os = "macos")]
 mod mac;
 
@@ -17,10 +19,16 @@ pub struct TextSpanStyle {
     pub byte_range: Range<usize>,
     /// Optional foreground RGBA override (`0.0..=1.0`).
     pub color: Option<[f32; 4]>,
-    /// Optional inline background pill RGBA (`0.0..=1.0`, used for inline `` `code` ``).
+    /// Optional inline background pill RGBA (`0.0..=1.0`, used for inline `` `code` `` and `==mark==`).
     pub background: Option<[f32; 4]>,
     /// Render this span with Semibold weight.
     pub bold: bool,
+    /// Render this span in italic slant (`*italic*`).
+    pub italic: bool,
+    /// Render a horizontal strikethrough line across this span (`~~strike~~`).
+    pub strikethrough: bool,
+    /// Render a subtle underline beneath this span (links).
+    pub underline: bool,
 }
 
 /// Parameters for measuring or baking a world-space (`s = 1.0`) styled text block.
@@ -115,8 +123,28 @@ pub fn measure_text_block(spec: &TextRasterSpec<'_>) -> (f32, f32) {
     #[cfg(not(target_os = "macos"))]
     {
         let h = spec.line_height.max(spec.font_size).ceil().max(1.0);
-        let w = spec.max_width.unwrap_or(spec.font_size * spec.text.chars().count() as f32 * 0.6);
+        let w = spec
+            .max_width
+            .unwrap_or(spec.font_size * spec.text.chars().count() as f32 * 0.6);
         (w.max(1.0), h)
+    }
+}
+
+/// Measure world-space `(width, height)` AND local bounding [`Rect`]s for queried UTF-8 byte ranges
+/// (e.g. clickable Markdown links, split cleanly across wrapped lines).
+pub fn measure_text_block_with_span_rects(
+    spec: &TextRasterSpec<'_>,
+    query_ranges: &[Range<usize>],
+) -> (f32, f32, Vec<(usize, Rect)>) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::measure_text_block_with_span_rects(spec, query_ranges)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = query_ranges;
+        let (w, h) = measure_text_block(spec);
+        (w, h, Vec::new())
     }
 }
 
@@ -275,6 +303,27 @@ pub fn open_file_in_browser(path: &std::path::Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// 在系统默认浏览器中打开经过安全协议校验的外链（仅允许 `http://`、`https://`、`mailto:`）。
+pub fn open_url(url: &str) {
+    if !is_safe_link_url(url) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
 

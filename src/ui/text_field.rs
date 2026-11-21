@@ -15,7 +15,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
-use crate::model::{MarkdownLineKind, classify_markdown_line};
+use crate::model::{MarkdownLineKind, apply_markdown_smart_enter, classify_markdown_line};
 
 actions!(
     text_field,
@@ -518,6 +518,19 @@ impl TextField {
         }
         match self.cfg.enter_mode {
             EnterMode::Newline => {
+                if self.cfg.markdown_theme.is_some()
+                    && let Some(edit) =
+                        apply_markdown_smart_enter(&self.content, self.selected_range.clone())
+                {
+                    self.content = edit.content;
+                    self.selected_range = edit.cursor..edit.cursor;
+                    self.selection_reversed = false;
+                    self.marked_range = None;
+                    window.notify_text_input_changed(&self.focus_handle);
+                    cx.emit(TextFieldEvent::Changed(self.content.clone()));
+                    cx.notify();
+                    return;
+                }
                 self.replace_text_in_range(None, "\n", window, cx);
             }
             EnterMode::EmitEvent => {
@@ -1146,7 +1159,19 @@ fn markdown_line_typography(
                 Some((prefix_len, md.syntax_color)),
             )
         }
-        MarkdownLineKind::Bullet { prefix_len } | MarkdownLineKind::Ordered { prefix_len, .. } => {
+        MarkdownLineKind::Divider => {
+            let sz = md.body_size_px.max(1.0);
+            (
+                px(sz),
+                px((sz * md.body_line_height).max(1.0)),
+                make_font(FontWeight::NORMAL),
+                md.syntax_color,
+                None,
+            )
+        }
+        MarkdownLineKind::Bullet { prefix_len }
+        | MarkdownLineKind::Ordered { prefix_len, .. }
+        | MarkdownLineKind::Checklist { prefix_len, .. } => {
             let sz = md.body_size_px.max(1.0);
             (
                 px(sz),
@@ -1180,7 +1205,9 @@ fn inter_line_markdown_gap(
     let is_list = |k: MarkdownLineKind| {
         matches!(
             k,
-            MarkdownLineKind::Bullet { .. } | MarkdownLineKind::Ordered { .. }
+            MarkdownLineKind::Bullet { .. }
+                | MarkdownLineKind::Ordered { .. }
+                | MarkdownLineKind::Checklist { .. }
         )
     };
     if is_list(prev) && is_list(cur) {

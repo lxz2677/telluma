@@ -3562,6 +3562,51 @@ impl CanvasView {
         cx.notify();
     }
 
+    /// 命中检测画布卡片内的可点击 Markdown 链接，返回目标 URL（自动支持旋转卡片）。
+    fn hit_test_card_link(&self, screen_pos: Point<Pixels>, revealed_only: bool) -> Option<String> {
+        let cam = self.current_camera();
+        let world = cam.screen_to_world(Point2::new(
+            f32::from(screen_pos.x),
+            f32::from(screen_pos.y),
+        ));
+        let board = self.store.board();
+
+        for node in board.nodes.iter().rev() {
+            if revealed_only
+                && let Some(play) = &self.play
+                && !play.player.is_node_revealed(board, node.id)
+            {
+                continue;
+            }
+            let links = self.card_cache.node_links(node.id);
+            if links.is_empty() {
+                continue;
+            }
+            let Some(&rect) = self.node_rects_cache.get(&node.id) else {
+                continue;
+            };
+            let local = if node.rotation.abs() > 0.01 {
+                let cx = rect.x + rect.w * 0.5;
+                let cy = rect.y + rect.h * 0.5;
+                let dx = world.x - cx;
+                let dy = world.y - cy;
+                let (sin_a, cos_a) = node.rotation.to_radians().sin_cos();
+                Point2::new(
+                    dx * cos_a + dy * sin_a + rect.w * 0.5,
+                    -dx * sin_a + dy * cos_a + rect.h * 0.5,
+                )
+            } else {
+                Point2::new(world.x - rect.x, world.y - rect.y)
+            };
+            for (hit_rect, url) in links {
+                if hit_rect.contains(local) {
+                    return Some(url.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -3574,6 +3619,14 @@ impl CanvasView {
         window.focus(&self.focus_handle, cx);
 
         if self.play.is_some() {
+            // 播放态：优先触发已揭示卡片上的 Markdown 链接点击（预览全部全景时仍可点卡片跳转）
+            let in_preview_all = self.play.as_ref().is_some_and(|p| p.player.preview_all);
+            if !in_preview_all
+                && let Some(url) = self.hit_test_card_link(event.position, true)
+            {
+                platform::open_url(&url);
+                return;
+            }
             let hit = self.hit_test_play_node(event.position);
             let was_preview_all = self.play.as_ref().is_some_and(|p| p.player.preview_all);
             let changed = if let Some(play) = &mut self.play {
@@ -3610,6 +3663,16 @@ impl CanvasView {
         }
         if self.active_menu.take().is_some() {
             cx.notify();
+            return;
+        }
+
+        // 编辑态：按住 ⌘ 点击卡片内的 Markdown 链接直接用默认浏览器打开
+        if event.modifiers.platform
+            && !self.editor.tool.is_creation_tool()
+            && let Some(url) = self.hit_test_card_link(event.position, false)
+        {
+            platform::open_url(&url);
+            self.show_toast("已在浏览器中打开链接", cx);
             return;
         }
 
