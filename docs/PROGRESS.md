@@ -18,10 +18,11 @@
 | **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | `3512962` |
 | **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | `10a782e` |
 | **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与 9 色色板/扩展 Markdown） | ✅ 完成 | `cdd8079` |
-| **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | *(本提交)* |
+| **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | `8c0c96f` |
+| **Phase 10** | 中英双语国际化（默认跟随 macOS 系统语言 + 设置「通用」热切换无需重启 + 地道英文文案 + 英文交互式「使用指南」+ 离线 HTML 随应用语言导出） | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，75/75 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，82/82 单元测试全绿**。
 
 ---
 
@@ -232,6 +233,17 @@ src/
      - Antigravity：全局合并写 `~/.gemini/config/mcp_config.json` + `~/.gemini/config/skills/telluma/SKILL.md`；项目级打包写入 `<项目>/.agents/plugins/telluma/`（`plugin.json` + `mcp_config.json` + `skills/telluma/SKILL.md`）；
      - Codex：全局/项目级安全合并写入 `config.toml`（保留原有注释与其他配置）与 `.agents/skills/telluma/SKILL.md`；
      - 通用 / 其他（DeepSeek Harness / Claude Code / Cursor 等）：项目级一键写入 `.mcp.json` + `.agents/skills/telluma/SKILL.md`，支持 `JSON` / `TOML` / `启动命令` 切换复制，并提供「复制给 Agent 自动配置」通用指令。
+
+### Phase 10：中英双语国际化（✅ 已完成）
+1. **纯逻辑编译期类型安全 i18n 模块（[src/i18n.rs](../src/i18n.rs)，零 GPUI 依赖）**：
+   - 定义 `LanguagePreference`（`System` 默认 / `Zh` / `En`，兼容旧 `settings.json`）与运行期 `Lang`（`Zh` / `En`）；
+   - 中文文案完整保留现有表达，英文文案遵循 macOS HIG 与创意工具原生习惯重写（含英文单复数与按钮宽度适配）。
+2. **系统语言检测与全局零重启热切换（[src/platform/mac.rs](../src/platform/mac.rs)、[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/ui/settings_window.rs](../src/ui/settings_window.rs)）**：
+   - macOS 通过 `NSLocale.preferredLanguages()` 自动检测系统首选语言（并在 `Info.plist.template` 声明 `CFBundleLocalizations`）；
+   - 设置窗口「通用」页签新增 3 档分段语言开关（`跟随系统 / System` · `简体中文` · `English`），切换后即时刷新顶部原生菜单栏、欢迎页、设置页（含标题栏与输入框 placeholder）、所有已打开画布窗口、空图片卡纹理缓存与未命名标题。
+3. **双语交互式使用指南与离线 HTML 导出（[src/model/sample.rs](../src/model/sample.rs)、[src/engine/export_html.rs](../src/engine/export_html.rs)）**：
+   - 新增 `guide_board_for(lang)`，英文界面打开「User Guide」直接进入地道英文交互式使用指南画布；
+   - 单文件 HTML 导出自动跟随当前应用语言设置 `<html lang>`、默认标题、空图片占位、空画布提示与底部 HUD 提示。
 
 ### 后续演进方向
 - 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；

@@ -28,9 +28,10 @@ use crate::engine::{
     compute_snap, default_documents_dir, default_free_for_tool, default_node_for_tool,
     display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
     highlight_code_lines, hit_test, is_supported_image_extension, load_archive,
-    node_port_world_pos, point_in_rotated_rect, rename_board_file, save_archive,
-    selection_shared_group, suggested_html_filename, write_board_html,
+    node_port_world_pos, point_in_rotated_rect, rename_board_file_for, save_archive,
+    selection_shared_group, suggested_html_filename_for, write_board_html,
 };
+use crate::i18n::Lang;
 use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
     SignaturePlatform, StyleId, TemplateId, TextSize,
@@ -39,7 +40,8 @@ use crate::platform;
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
-    ToggleShortcuts, current_ui_theme, global_settings, global_ui_theme, open_settings_window,
+    ToggleShortcuts, current_lang, current_ui_theme, global_settings, global_ui_theme,
+    open_settings_window,
 };
 use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
@@ -328,6 +330,8 @@ pub struct CanvasView {
     export_open_in_browser: bool,
     /// Decoded custom logo textures referenced by global `AppSettings::signature`.
     signature_custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
+    /// Active UI language observed on last render (triggers placeholder & untitled title refresh).
+    last_lang: Lang,
     /// Live subscription to global `SettingsStore` so signature edits reflect immediately.
     _settings_sub: Option<Subscription>,
     /// Live subscription to OS accent-color [`UiThemeStore`].
@@ -350,11 +354,13 @@ impl CanvasView {
         mut doc_session: DocumentSession,
         cx: &mut Context<Self>,
     ) -> Self {
+        let lang = current_lang(cx);
         let template = Template::for_id(board.template);
         let dot_tile = build_dot_grid_tile(template.dot_color);
         let store = BoardStore::new(board);
         let highlight_cache = build_highlight_cache(store.board());
         let mut card_cache = CardTextureCache::new();
+        card_cache.set_lang(lang);
         let image_dims = HashMap::new();
         let node_rects_cache =
             card_cache.node_rects(store.board(), &template, &highlight_cache, &image_dims);
@@ -403,6 +409,7 @@ impl CanvasView {
             export_include_signature: true,
             export_open_in_browser: true,
             signature_custom_icons: HashMap::new(),
+            last_lang: lang,
             _settings_sub: None,
             _theme_sub: None,
             _window_subs: Vec::new(),
@@ -561,10 +568,11 @@ impl CanvasView {
         self.active_menu = None;
         self.signature_popover_open = false;
 
-        let current = self.doc_session.display_title();
+        let lang = current_lang(cx);
+        let current = self.doc_session.display_title_for(lang);
         let ui = self.ui_theme;
         let cfg = TextFieldConfig {
-            placeholder: "输入画布名称".into(),
+            placeholder: lang.canvas_rename_placeholder().into(),
             multiline: false,
             enter_mode: EnterMode::EmitEvent,
             tab_spaces: None,
@@ -613,8 +621,9 @@ impl CanvasView {
             return false;
         };
         window.focus(&self.focus_handle, cx);
+        let lang = current_lang(cx);
         let raw = field.read(cx).text().trim().to_string();
-        if raw.is_empty() || raw == self.doc_session.display_title() {
+        if raw.is_empty() || raw == self.doc_session.display_title_for(lang) {
             cx.notify();
             return true;
         }
@@ -622,7 +631,7 @@ impl CanvasView {
         if self.doc_session.is_draft {
             self.doc_session.draft_label = Some(raw.clone());
             window.set_window_title(&raw);
-            self.show_toast(format!("已重命名为「{raw}」"), cx);
+            self.show_toast(lang.toast_renamed(&raw), cx);
             cx.notify();
             return true;
         }
@@ -630,7 +639,7 @@ impl CanvasView {
         // Flush any dirty edits before renaming the backing `.telluma` file on disk.
         self.flush_current_before_switch(cx);
         let old_path = self.doc_session.path.clone();
-        match rename_board_file(&old_path, &raw) {
+        match rename_board_file_for(&old_path, &raw, lang) {
             Ok(new_path) => {
                 let new_title = display_name_from_path(&new_path);
                 self.doc_session.path = new_path.clone();
@@ -643,7 +652,7 @@ impl CanvasView {
                         });
                     });
                 }
-                self.show_toast(format!("已重命名为「{new_title}」"), cx);
+                self.show_toast(lang.toast_renamed(&new_title), cx);
             }
             Err(err) => {
                 self.show_toast(err, cx);
@@ -801,13 +810,14 @@ impl CanvasView {
                 badge_row = badge_row.child(item_el);
             }
         } else {
+            let lang = current_lang(cx);
             badge_row = badge_row
                 .bg(gpui::white().opacity(0.55))
                 .border_1()
                 .border_color(ui.border)
                 .text_size(px(12.0))
                 .text_color(ui.text_3)
-                .child("署名已隐藏");
+                .child(lang.sig_hidden_badge());
         }
 
         // Compute screen-corner anchor (offset away from Edit-mode toolbars; crisp 22px in Play).
@@ -868,12 +878,13 @@ impl CanvasView {
                 )
                 .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(gpui::white()));
 
+            let lang = current_lang(cx);
             let pos_opts: [(&str, Option<Corner>); 5] = [
-                ("默认", None),
-                ("左下", Some(Corner::BottomLeft)),
-                ("右下", Some(Corner::BottomRight)),
-                ("左上", Some(Corner::TopLeft)),
-                ("右上", Some(Corner::TopRight)),
+                (lang.corner_default(), None),
+                (lang.corner_short_bottom_left(), Some(Corner::BottomLeft)),
+                (lang.corner_short_bottom_right(), Some(Corner::BottomRight)),
+                (lang.corner_short_top_left(), Some(Corner::TopLeft)),
+                (lang.corner_short_top_right(), Some(Corner::TopRight)),
             ];
             let mut pos_row = div()
                 .w_full()
@@ -943,7 +954,7 @@ impl CanvasView {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ui.text)
-                                    .child("在此画布显示署名"),
+                                    .child(lang.sig_popover_show_on_board()),
                             )
                             .child(toggle_vis),
                     )
@@ -956,7 +967,7 @@ impl CanvasView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(ui.text_3)
-                                    .child("此画布位置"),
+                                    .child(lang.sig_popover_board_corner()),
                             )
                             .child(pos_row),
                     )
@@ -984,7 +995,7 @@ impl CanvasView {
                                     cx.notify();
                                 }),
                             )
-                            .child("编辑署名内容…"),
+                            .child(lang.sig_popover_edit_content()),
                     ),
             )
         } else {
@@ -1061,47 +1072,48 @@ impl CanvasView {
             col
         };
 
+        let lang = current_lang(cx);
         let edit_rows: [(&str, &str); 10] = [
-            ("选择工具", "V"),
-            ("新建文本 / 图片 / 代码 / 便签", "T / I / C / S"),
-            ("编辑卡片文字（完成）", "⏎（⌘⏎）"),
-            ("按多选顺序连线", "L"),
-            ("将多选卡片合为同一步", "G"),
-            ("锁定 / 解锁多选组合", "⌘G / ⇧⌘G"),
-            ("智能粘贴（图片 / 代码 / 文本）", "⌘V"),
-            ("撤销 / 重做", "⌘Z / ⇧⌘Z"),
-            ("全选 / 删除选中", "⌘A / ⌫"),
-            ("拖拽时临时关闭吸附对齐", "按住 ⌘"),
+            (lang.sc_select_tool(), "V"),
+            (lang.sc_new_cards(), "T / I / C / S"),
+            (lang.sc_edit_card(), "⏎ (⌘⏎)"),
+            (lang.sc_connect_order(), "L"),
+            (lang.sc_group_step(), "G"),
+            (lang.sc_lock_group(), "⌘G / ⇧⌘G"),
+            (lang.sc_smart_paste(), "⌘V"),
+            (lang.sc_undo_redo(), "⌘Z / ⇧⌘Z"),
+            (lang.sc_select_all_delete(), "⌘A / ⌫"),
+            (lang.sc_disable_snap(), lang.sc_hold_cmd()),
         ];
 
         let play_rows: [(&str, &str); 8] = [
-            ("从第一步开始播放", "⌘⏎"),
-            ("从选中卡片开始播放", "⌥⌘⏎"),
-            ("下一步", "→ / 空格 / ⏎"),
-            ("上一步", "← / ⌫"),
-            ("切换已揭示全景", "短按 F"),
-            ("锁存全部全景（点卡片直达）", "长按 F"),
-            ("跳至开头 / 结尾", "Home / End"),
-            ("退出全景或返回编辑", "Esc"),
+            (lang.sc_play_start(), "⌘⏎"),
+            (lang.sc_play_selected(), "⌥⌘⏎"),
+            (lang.sc_next_step(), lang.sc_next_step_keys()),
+            (lang.sc_prev_step(), "← / ⌫"),
+            (lang.sc_toggle_overview(), lang.sc_tap_f()),
+            (lang.sc_hold_overview(), lang.sc_hold_f()),
+            (lang.sc_home_end(), "Home / End"),
+            (lang.sc_exit_play(), "Esc"),
         ];
 
         let view_rows: [(&str, &str); 6] = [
-            ("放大 / 缩小画布", "⌘+ / ⌘−"),
-            ("适合窗口显示全部", "⇧1"),
-            ("显示 / 隐藏播放顺序面板", "⌘\\"),
-            ("调整窗口为最大 16:9", "⌥⌘R"),
-            ("进入 / 退出全屏", "⌃⌘F"),
-            ("打开 / 关闭快捷键", "⌘/"),
+            (lang.sc_zoom(), "⌘+ / ⌘−"),
+            (lang.sc_fit_all(), "⇧1"),
+            (lang.sc_toggle_order(), "⌘\\"),
+            (lang.sc_max_16_9(), "⌥⌘R"),
+            (lang.sc_fullscreen(), "⌃⌘F"),
+            (lang.sc_toggle_shortcuts(), "⌘/"),
         ];
 
         let file_rows: [(&str, &str); 7] = [
-            ("新建画布", "⌘N"),
-            ("打开画布…", "⌘O"),
-            ("存储 / 另存为…", "⌘S / ⇧⌘S"),
-            ("导出为 HTML 演示…", "⇧⌘E"),
-            ("关闭当前窗口", "⌘W"),
-            ("打开设置", "⌘,"),
-            ("退出 Telluma", "⌘Q"),
+            (lang.sc_new_board(), "⌘N"),
+            (lang.sc_open_board(), "⌘O"),
+            (lang.sc_save_as(), "⌘S / ⇧⌘S"),
+            (lang.sc_export_html(), "⇧⌘E"),
+            (lang.sc_close_window(), "⌘W"),
+            (lang.sc_open_settings(), "⌘,"),
+            (lang.sc_quit(), "⌘Q"),
         ];
 
         div()
@@ -1127,8 +1139,8 @@ impl CanvasView {
             .child(
                 div()
                     .id("shortcuts-modal-card")
-                    .w(px(700.0))
-                    .max_w(px(700.0))
+                    .w(px(740.0))
+                    .max_w(px(740.0))
                     .rounded(px(14.0))
                     .bg(gpui::white())
                     .border_1()
@@ -1161,7 +1173,7 @@ impl CanvasView {
                                             .text_size(px(15.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui.text)
-                                            .child("快捷键"),
+                                            .child(lang.shortcuts_modal_title()),
                                     )
                                     .child(
                                         div()
@@ -1212,9 +1224,9 @@ impl CanvasView {
                                     .flex()
                                     .flex_row()
                                     .gap(px(28.0))
-                                    .child(div().flex_1().child(render_section("编辑与创作", &edit_rows)))
+                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_edit(), &edit_rows)))
                                     .child(div().w(px(1.0)).bg(ui.separator))
-                                    .child(div().flex_1().child(render_section("播放与演示", &play_rows))),
+                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_play(), &play_rows))),
                             )
                             .child(div().w_full().h(px(1.0)).bg(ui.separator))
                             .child(
@@ -1222,9 +1234,9 @@ impl CanvasView {
                                     .flex()
                                     .flex_row()
                                     .gap(px(28.0))
-                                    .child(div().flex_1().child(render_section("视图与窗口", &view_rows)))
+                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_view(), &view_rows)))
                                     .child(div().w(px(1.0)).bg(ui.separator))
-                                    .child(div().flex_1().child(render_section("文件与应用", &file_rows))),
+                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_file(), &file_rows))),
                             ),
                     ),
             )
@@ -1232,6 +1244,7 @@ impl CanvasView {
 
     /// 渲染单文件播放模式 HTML 导出确认弹窗（`文件 › 导出为 HTML 演示…` / `⇧⌘E`）。
     fn render_export_html_modal(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let lang = current_lang(cx);
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
@@ -1301,16 +1314,16 @@ impl CanvasView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child("包含画布署名"),
+                            .child(lang.export_include_sig_title()),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
                             .child(if has_configured_sig {
-                                "将当前全局署名快照内联到导出的演示页角落"
+                                lang.export_include_sig_desc()
                             } else {
-                                "尚未在设置中配置署名内容"
+                                lang.export_include_sig_unconfigured()
                             }),
                     ),
             )
@@ -1349,13 +1362,13 @@ impl CanvasView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child("导出后在浏览器中打开"),
+                            .child(lang.export_open_browser_title()),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child("写入完成后自动调用默认浏览器预览播放效果"),
+                            .child(lang.export_open_browser_desc()),
                     ),
             )
             .child(render_switch("export-open-switch", open_browser, true));
@@ -1383,8 +1396,8 @@ impl CanvasView {
             .child(
                 div()
                     .id("export-html-modal-card")
-                    .w(px(420.0))
-                    .max_w(px(420.0))
+                    .w(px(440.0))
+                    .max_w(px(440.0))
                     .rounded(px(14.0))
                     .bg(gpui::white())
                     .border_1()
@@ -1417,7 +1430,7 @@ impl CanvasView {
                                             .text_size(px(15.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui.text)
-                                            .child("导出为 HTML 演示"),
+                                            .child(lang.export_modal_title()),
                                     )
                                     .child(
                                         div()
@@ -1468,7 +1481,7 @@ impl CanvasView {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(ui.text_2)
-                                    .child("导出为单个离线播放 HTML 文件，可在任意电脑、平板或手机浏览器中演示。"),
+                                    .child(lang.export_modal_desc()),
                             )
                             .child(sig_row)
                             .child(open_row),
@@ -1506,7 +1519,7 @@ impl CanvasView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child("取消"),
+                                    .child(lang.btn_cancel()),
                             )
                             .child(
                                 div()
@@ -1527,7 +1540,7 @@ impl CanvasView {
                                             this.perform_export_html(window, cx);
                                         }),
                                     )
-                                    .child("导出…"),
+                                    .child(lang.btn_export()),
                             ),
                     ),
             )
@@ -1635,7 +1648,8 @@ impl CanvasView {
         if now.duration_since(dirty_start).as_secs_f64() >= AUTOSAVE_MAX_DELAY_SECS {
             self._autosave_timer = None;
             if let Err(err) = self.persist_to_current_path(rev, cx) {
-                self.show_toast(format!("自动保存失败：{err}"), cx);
+                let lang = current_lang(cx);
+                self.show_toast(lang.toast_autosave_failed(&err.to_string()), cx);
             }
             return;
         }
@@ -1654,7 +1668,8 @@ impl CanvasView {
                     if view.doc_session.is_dirty(current_rev)
                         && let Err(err) = view.persist_to_current_path(current_rev, cx)
                     {
-                        view.show_toast(format!("自动保存失败：{err}"), cx);
+                        let lang = current_lang(cx);
+                        view.show_toast(lang.toast_autosave_failed(&err.to_string()), cx);
                     }
                 });
             }));
@@ -1705,10 +1720,11 @@ impl CanvasView {
         self.last_autosave_scheduled_rev = self.caches_rev;
         self.doc_session = session;
 
+        let lang = current_lang(cx);
         let viewport = Self::viewport_size2(window);
         let fit = self.compute_fit_camera(viewport);
         self.camera.snap_to(fit);
-        window.set_window_title(&self.doc_session.display_title());
+        window.set_window_title(&self.doc_session.display_title_for(lang));
         cx.notify();
     }
 
@@ -1731,16 +1747,18 @@ impl CanvasView {
         let board = Board::empty(TemplateId::Beige);
         let session = DocumentSession::new_draft(0, None);
         self.load_board_into_view(board, AssetStore::new(), session, window, cx);
-        self.show_toast("已新建空白画布", cx);
+        let lang = current_lang(cx);
+        self.show_toast(lang.toast_new_empty_board(), cx);
     }
 
     fn on_open_board(&mut self, _: &OpenBoard, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_edit(window, cx);
+        let lang = current_lang(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开 Telluma 画布".into()),
+            prompt: Some(lang.prompt_open_board().into()),
         });
         let window_handle = window.window_handle();
         self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
@@ -1754,9 +1772,10 @@ impl CanvasView {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| match load_result {
                     Ok(archive) => {
+                        let lang = current_lang(cx);
                         view.flush_current_before_switch(cx);
                         let session = DocumentSession::from_file(path, 0);
-                        let title = session.display_title();
+                        let title = session.display_title_for(lang);
                         view.load_board_into_view(
                             archive.board,
                             archive.assets,
@@ -1765,7 +1784,7 @@ impl CanvasView {
                             cx,
                         );
                         view.record_session_in_settings(cx);
-                        view.show_toast(format!("已打开「{title}」"), cx);
+                        view.show_toast(lang.toast_opened(&title), cx);
                     }
                     Err(err) => {
                         view.show_toast(err.to_string(), cx);
@@ -1784,10 +1803,11 @@ impl CanvasView {
             self.prompt_save_as(window, cx);
             return;
         }
+        let lang = current_lang(cx);
         let rev = self.store.revision();
         match self.persist_to_current_path(rev, cx) {
-            Ok(()) => self.show_toast("已保存", cx),
-            Err(err) => self.show_toast(format!("保存失败：{err}"), cx),
+            Ok(()) => self.show_toast(lang.toast_saved(), cx),
+            Err(err) => self.show_toast(lang.toast_save_failed(&err.to_string()), cx),
         }
     }
 
@@ -1798,7 +1818,8 @@ impl CanvasView {
             self.store.finish_edit();
         }
         if self.store.board().steps.is_empty() {
-            self.show_toast("当前画布还没有卡片，无法导出播放页", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_export_empty(), cx);
             return;
         }
         self.active_menu = None;
@@ -1816,6 +1837,7 @@ impl CanvasView {
         self.sync_play_cursor_visibility(window, cx);
         cx.notify();
 
+        let lang = current_lang(cx);
         let include_signature = self.has_configured_signature(cx) && self.export_include_signature;
         let open_in_browser = self.export_open_in_browser;
         let start_dir = if !self.doc_session.is_draft {
@@ -1827,8 +1849,8 @@ impl CanvasView {
         } else {
             default_documents_dir()
         };
-        let display_title = self.doc_session.display_title();
-        let suggested = suggested_html_filename(&display_title);
+        let display_title = self.doc_session.display_title_for(lang);
+        let suggested = suggested_html_filename_for(&display_title, lang);
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         let window_handle = window.window_handle();
 
@@ -1839,6 +1861,7 @@ impl CanvasView {
             let target_path = ensure_html_extension(&chosen);
             let _ = window_handle.update(cx, |_, _window, cx| {
                 let _ = this.update(cx, |view, cx| {
+                    let lang = current_lang(cx);
                     let signature = global_settings(cx)
                         .map(|s| s.read(cx).settings().signature.clone());
                     let rgba: Rgba = view.ui_theme.accent.into();
@@ -1854,6 +1877,7 @@ impl CanvasView {
                         signature,
                         image_dims: view.image_dims.clone(),
                         accent_css,
+                        lang,
                     };
                     match write_board_html(&target_path, view.store.board(), &view.assets, &options)
                     {
@@ -1861,14 +1885,14 @@ impl CanvasView {
                             let file_name = target_path
                                 .file_name()
                                 .and_then(|n| n.to_str())
-                                .unwrap_or("演示.html");
-                            view.show_toast(format!("已导出「{file_name}」"), cx);
+                                .unwrap_or_else(|| lang.export_fallback_filename());
+                            view.show_toast(lang.toast_exported(file_name), cx);
                             if open_in_browser {
                                 platform::open_file_in_browser(&target_path);
                             }
                         }
                         Err(err) => {
-                            view.show_toast(format!("导出失败：{err}"), cx);
+                            view.show_toast(lang.toast_export_failed(&err.to_string()), cx);
                         }
                     }
                 });
@@ -1885,6 +1909,7 @@ impl CanvasView {
     }
 
     fn prompt_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         let start_dir = if !self.doc_session.is_draft {
             self.doc_session
                 .path
@@ -1894,7 +1919,7 @@ impl CanvasView {
         } else {
             default_documents_dir()
         };
-        let suggested = self.doc_session.suggested_save_filename();
+        let suggested = self.doc_session.suggested_save_filename_for(lang);
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         let window_handle = window.window_handle();
         self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
@@ -1904,6 +1929,7 @@ impl CanvasView {
             let target_path = ensure_telluma_extension(&chosen);
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |view, cx| {
+                    let lang = current_lang(cx);
                     let rev = view.store.revision();
                     let thumb = render_board_thumbnail_png(
                         view.store.board(),
@@ -1926,12 +1952,12 @@ impl CanvasView {
                             view.dirty_since = None;
                             view.last_autosave_scheduled_rev = rev;
                             view.record_session_in_settings(cx);
-                            let title = view.doc_session.display_title();
+                            let title = view.doc_session.display_title_for(lang);
                             window.set_window_title(&title);
-                            view.show_toast(format!("已保存「{title}」"), cx);
+                            view.show_toast(lang.toast_saved_named(&title), cx);
                         }
                         Err(err) => {
-                            view.show_toast(format!("保存失败：{err}"), cx);
+                            view.show_toast(lang.toast_save_failed(&err.to_string()), cx);
                         }
                     }
                 });
@@ -2000,7 +2026,8 @@ impl CanvasView {
                 let ext = img.format.extension();
                 let key = self.assets.insert_bytes(img.bytes.clone(), ext);
                 self.attach_or_create_image_node(key, anchor_world, cx);
-                self.show_toast("已粘贴图片", cx);
+                let lang = current_lang(cx);
+                self.show_toast(lang.toast_pasted_image(), cx);
                 return;
             }
         }
@@ -2055,7 +2082,8 @@ impl CanvasView {
             let id = self.store.add_node(node);
             self.editor.set_tool(EditTool::Select);
             self.editor.select_only(Selectable::Node(id));
-            self.show_toast("已粘贴", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_pasted(), cx);
             cx.notify();
         }
     }
@@ -2133,7 +2161,8 @@ impl CanvasView {
             self.store.set_image_asset(nid, Some(key));
             self.sync_decoded_images(cx);
             self.editor.select_only(Selectable::Node(nid));
-            self.show_toast("已替换图片", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_replaced_image(), cx);
             cx.notify();
             return 1;
         }
@@ -2174,14 +2203,8 @@ impl CanvasView {
             for &id in &added_ids {
                 self.editor.selected.push(Selectable::Node(id));
             }
-            self.show_toast(
-                if added_ids.len() == 1 {
-                    "已导入图片".to_string()
-                } else {
-                    format!("已导入 {} 张图片", added_ids.len())
-                },
-                cx,
-            );
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_imported_images(added_ids.len()), cx);
             cx.notify();
         }
         added_ids.len()
@@ -2222,7 +2245,8 @@ impl CanvasView {
         };
         let count = self.import_image_files(&paths.0, world_pt, target_img_node, cx);
         if count == 0 {
-            self.show_toast("请拖入 PNG / JPG / WebP / GIF / SVG 图片文件", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_drop_image_formats(), cx);
         }
     }
 
@@ -2232,11 +2256,12 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lang = current_lang(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择图片".into()),
+            prompt: Some(lang.prompt_pick_image().into()),
         });
         let window_handle = window.window_handle();
         self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
@@ -2254,23 +2279,27 @@ impl CanvasView {
             if !is_supported_image_extension(&ext) {
                 let _ = window_handle.update(cx, |_, _, cx| {
                     let _ = this.update(cx, |view, cx| {
-                        view.show_toast("不支持的图片格式（支持 PNG / JPG / WebP / GIF / SVG）", cx);
+                        let lang = current_lang(cx);
+                        view.show_toast(lang.toast_unsupported_image(), cx);
                     });
                 });
                 return;
             }
             let read_res = std::fs::read(&path);
             let _ = window_handle.update(cx, |_, _, cx| {
-                let _ = this.update(cx, |view, cx| match read_res {
-                    Ok(bytes) => {
-                        let key = view.assets.insert_bytes(bytes, &ext);
-                        view.store.set_image_asset(node_id, Some(key));
-                        view.sync_decoded_images(cx);
-                        view.show_toast("已更新图片", cx);
-                        cx.notify();
-                    }
-                    Err(err) => {
-                        view.show_toast(format!("读取图片失败：{err}"), cx);
+                let _ = this.update(cx, |view, cx| {
+                    let lang = current_lang(cx);
+                    match read_res {
+                        Ok(bytes) => {
+                            let key = view.assets.insert_bytes(bytes, &ext);
+                            view.store.set_image_asset(node_id, Some(key));
+                            view.sync_decoded_images(cx);
+                            view.show_toast(lang.toast_updated_image(), cx);
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            view.show_toast(lang.toast_read_image_failed(&err.to_string()), cx);
+                        }
                     }
                 });
             });
@@ -2291,9 +2320,18 @@ impl CanvasView {
     }
 
     fn ensure_caches(&mut self, window: &mut Window, cx: &App) {
+        let lang = current_lang(cx);
+        let lang_changed = self.last_lang != lang;
+        if lang_changed {
+            self.last_lang = lang;
+            self.card_cache.set_lang(lang);
+            if self.doc_session.is_draft && self.doc_session.draft_label.is_none() {
+                window.set_window_title(&self.doc_session.display_title_for(lang));
+            }
+        }
         let decoded_new = self.sync_decoded_images(cx);
         let rev = self.store.revision();
-        if self.caches_rev != rev || decoded_new {
+        if self.caches_rev != rev || decoded_new || lang_changed {
             self.highlight_cache = build_highlight_cache(self.store.board());
             // Per-node content-hash sync: moving cards re-bakes 0 GPU textures!
             self.node_rects_cache = self.card_cache.sync_board(
@@ -2678,12 +2716,13 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lang = current_lang(cx);
         if window.is_fullscreen() {
-            self.show_toast("全屏状态下无需调整 16:9", cx);
+            self.show_toast(lang.toast_fullscreen_no_16_9(), cx);
             return;
         }
         if let Some((w, h)) = platform::resize_window_to_max_16_9(window) {
-            self.show_toast(format!("窗口已调整为 {w}×{h}（16:9）"), cx);
+            self.show_toast(lang.toast_resized_16_9(w, h), cx);
         }
     }
 
@@ -2704,7 +2743,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
-            self.show_toast("已撤销", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_undone(), cx);
         }
     }
 
@@ -2716,7 +2756,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
-            self.show_toast("已重做", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_redone(), cx);
         }
     }
 
@@ -2837,33 +2878,35 @@ impl CanvasView {
     }
 
     fn connect_selected_nodes(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         self.active_menu = None;
         let nodes = self.editor.selected_nodes();
         if nodes.len() < 2 {
-            self.show_toast("先按住 ⇧ 选中两个节点，再按 L", cx);
+            self.show_toast(lang.toast_connect_need_two(), cx);
             return;
         }
         let created = self.store.connect_chain(&nodes);
         if created.is_empty() {
-            self.show_toast("选中节点之间已有连线", cx);
+            self.show_toast(lang.toast_edge_already_exists(), cx);
         } else {
-            self.show_toast(format!("已按顺序连好 {} 条线", created.len()), cx);
+            self.show_toast(lang.toast_connected_edges(created.len()), cx);
         }
     }
 
     fn merge_selected_into_step(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         self.active_menu = None;
         let nodes = self.editor.selected_nodes();
         if nodes.len() < 2 {
-            self.show_toast("先按住 ⇧ 选中两个以上节点，再按 G", cx);
+            self.show_toast(lang.toast_group_need_two(), cx);
             return;
         }
         let rev_before = self.store.revision();
         self.store.merge_into_one_step(&nodes);
         if self.store.revision() != rev_before {
-            self.show_toast("已合成一步，播放时同时出现", cx);
+            self.show_toast(lang.toast_grouped_step(), cx);
         } else {
-            self.show_toast("选中节点已在同一步中", cx);
+            self.show_toast(lang.toast_already_same_step(), cx);
         }
     }
 
@@ -3032,10 +3075,11 @@ impl CanvasView {
                 };
                 let style = self.template.card_style(&node.style);
                 let is_dark = style.bg.l < 0.35;
+                let lang = current_lang(cx);
                 let placeholder = match &node.content {
-                    NodeContent::Image { .. } => "# 图片说明（支持 Markdown）",
-                    NodeContent::Sticky { .. } => "写点什么…（支持 Markdown）",
-                    _ => "# 输入标题，支持 > 标签、- / 1. 列表、**加粗**",
+                    NodeContent::Image { .. } => lang.placeholder_image_caption(),
+                    NodeContent::Sticky { .. } => lang.placeholder_sticky(),
+                    _ => lang.placeholder_text_card(),
                 };
 
                 let md_field = cx.new(|cx| {
@@ -3073,13 +3117,14 @@ impl CanvasView {
             NodeContent::Code {
                 title, file, code, ..
             } => {
+                let lang = current_lang(cx);
                 let ct = &self.template.code_theme;
 
                 let title_f = cx.new(|cx| {
                     TextField::new(
                         title.clone(),
                         make_inline_field_config(
-                            "标题",
+                            lang.placeholder_code_title(),
                             false,
                             EnterMode::EmitEvent,
                             None,
@@ -3100,7 +3145,7 @@ impl CanvasView {
                     TextField::new(
                         file.clone(),
                         make_inline_field_config(
-                            "文件名",
+                            lang.placeholder_code_file(),
                             false,
                             EnterMode::EmitEvent,
                             None,
@@ -3121,7 +3166,7 @@ impl CanvasView {
                     TextField::new(
                         code.clone(),
                         make_inline_field_config(
-                            "输入代码…",
+                            lang.placeholder_code_body(),
                             true,
                             EnterMode::Newline,
                             Some(4),
@@ -3193,13 +3238,14 @@ impl CanvasView {
         let sans = self.template.fonts.sans;
         self.store.begin_edit();
 
+        let lang = current_lang(cx);
         let (fields, field) = match &free.content {
             FreeContent::Label { text } => {
                 let f = cx.new(|cx| {
                     TextField::new(
                         text.clone(),
                         make_inline_field_config(
-                            "纯文字",
+                            lang.placeholder_free_label(),
                             false,
                             EnterMode::EmitEvent,
                             None,
@@ -3229,7 +3275,7 @@ impl CanvasView {
                     TextField::new(
                         title.clone(),
                         make_inline_field_config(
-                            "分组名称",
+                            lang.placeholder_frame_title(),
                             false,
                             EnterMode::EmitEvent,
                             None,
@@ -3288,11 +3334,12 @@ impl CanvasView {
         let sans = self.template.fonts.sans;
         self.store.begin_edit();
 
+        let lang = current_lang(cx);
         let field = cx.new(|cx| {
             TextField::new(
                 edge.label.clone(),
                 make_inline_field_config(
-                    "输入标签…",
+                    lang.placeholder_edge_label(),
                     false,
                     EnterMode::EmitEvent,
                     None,
@@ -3672,7 +3719,8 @@ impl CanvasView {
             && let Some(url) = self.hit_test_card_link(event.position, false)
         {
             platform::open_url(&url);
-            self.show_toast("已在浏览器中打开链接", cx);
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_opened_link(), cx);
             return;
         }
 
@@ -4237,6 +4285,7 @@ impl CanvasView {
         };
 
         let rev_before = self.store.revision();
+        let lang = current_lang(cx);
         match (drag.kind, target) {
             (OrderDragKind::Node { node_id, from_step }, OrderDropTarget::NewStepAt(insert_idx)) => {
                 let was_multi = self
@@ -4249,9 +4298,9 @@ impl CanvasView {
                 if self.store.revision() != rev_before {
                     self.show_toast(
                         if was_multi {
-                            "已单独成为一步"
+                            lang.toast_split_step()
                         } else {
-                            "已调整顺序"
+                            lang.toast_reordered_steps()
                         },
                         cx,
                     );
@@ -4265,9 +4314,9 @@ impl CanvasView {
                 if self.store.revision() != rev_before {
                     self.show_toast(
                         if from_step == step {
-                            "已调整组内先后"
+                            lang.toast_reordered_in_step()
                         } else {
-                            "已合进这一组，播放时同时出现"
+                            lang.toast_merged_into_step()
                         },
                         cx,
                     );
@@ -4276,7 +4325,7 @@ impl CanvasView {
             (OrderDragKind::Step { from_step }, OrderDropTarget::MoveStepBefore(insert_before)) => {
                 self.store.move_step(from_step, insert_before);
                 if self.store.revision() != rev_before {
-                    self.show_toast("已调整顺序", cx);
+                    self.show_toast(lang.toast_reordered_steps(), cx);
                 }
             }
             _ => {}
@@ -4343,7 +4392,8 @@ impl CanvasView {
                         .add_edge(from_node, target_id, String::new(), from_side, Side::Auto)
                         .is_none()
                     {
-                        self.show_toast("这两个节点之间已有连线", cx);
+                        let lang = current_lang(cx);
+                        self.show_toast(lang.toast_two_nodes_already_connected(), cx);
                     }
                 } else {
                     let screen_pos = Point2::new(
@@ -4393,6 +4443,7 @@ impl CanvasView {
             }
         };
 
+        let lang = current_lang(cx);
         match menu {
             ActiveMenu::NewAndConnect {
                 from_node,
@@ -4401,10 +4452,10 @@ impl CanvasView {
                 world_pos,
             } => {
                 let entries = vec![
-                    MenuEntry::Header("新建并连上"),
+                    MenuEntry::Header(lang.ctx_new_and_connect()),
                     make_action(
                         "menu-nc-text",
-                        "文本卡",
+                        lang.card_text_short(),
                         Some("T"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4420,7 +4471,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-nc-image",
-                        "图片",
+                        lang.card_image_short(),
                         Some("I"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4436,7 +4487,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-nc-code",
-                        "代码",
+                        lang.card_code_short(),
                         Some("C"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4452,7 +4503,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-nc-sticky",
-                        "便签",
+                        lang.card_sticky_short(),
                         Some("S"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4474,10 +4525,10 @@ impl CanvasView {
                 world_pos,
             } => {
                 let entries = vec![
-                    MenuEntry::Header("新建"),
+                    MenuEntry::Header(lang.ctx_new_header()),
                     make_action(
                         "menu-new-text",
-                        "文本卡",
+                        lang.card_text_short(),
                         Some("T"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4486,7 +4537,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-new-image",
-                        "图片",
+                        lang.card_image_short(),
                         Some("I"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4495,7 +4546,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-new-code",
-                        "代码",
+                        lang.card_code_short(),
                         Some("C"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4504,7 +4555,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-new-sticky",
-                        "便签",
+                        lang.card_sticky_short(),
                         Some("S"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4514,7 +4565,7 @@ impl CanvasView {
                     MenuEntry::Separator,
                     make_action(
                         "menu-new-label",
-                        "纯文字",
+                        lang.free_label_short(),
                         None,
                         false,
                         Box::new(move |v, window, cx| {
@@ -4523,7 +4574,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-new-frame",
-                        "分组框",
+                        lang.free_frame_short(),
                         None,
                         false,
                         Box::new(move |v, window, cx| {
@@ -4532,7 +4583,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-new-shape",
-                        "形状",
+                        lang.free_shape_short(),
                         None,
                         false,
                         Box::new(move |v, window, cx| {
@@ -4542,7 +4593,7 @@ impl CanvasView {
                     MenuEntry::Separator,
                     make_action(
                         "menu-paste",
-                        "粘贴",
+                        lang.menu_paste(),
                         Some("⌘V"),
                         false,
                         Box::new(move |v, _, cx| {
@@ -4552,7 +4603,7 @@ impl CanvasView {
                     ),
                     make_action(
                         "menu-fit-window",
-                        "适合窗口",
+                        lang.menu_fit_to_window(),
                         Some("⇧1"),
                         false,
                         Box::new(|v, window, cx| {
@@ -4573,7 +4624,11 @@ impl CanvasView {
                         .is_some_and(|e| !e.label.is_empty());
                     entries.push(make_action(
                         "menu-edge-edit-label",
-                        if has_label { "修改标签" } else { "添加标签" },
+                        if has_label {
+                            lang.ctx_edit_label()
+                        } else {
+                            lang.ctx_add_label()
+                        },
                         Some("⏎"),
                         false,
                         Box::new(move |v, window, cx| {
@@ -4582,13 +4637,14 @@ impl CanvasView {
                     ));
                     entries.push(make_action(
                         "menu-edge-reverse",
-                        "反转方向",
+                        lang.ctx_reverse_edge(),
                         None,
                         false,
                         Box::new(move |v, _, cx| {
                             v.active_menu = None;
                             if !v.store.reverse_edge(edge_id) {
-                                v.show_toast("反方向连线已存在", cx);
+                                let lang = current_lang(cx);
+                                v.show_toast(lang.toast_reverse_edge_exists(), cx);
                             } else {
                                 cx.notify();
                             }
@@ -4597,7 +4653,7 @@ impl CanvasView {
                     entries.push(MenuEntry::Separator);
                     entries.push(make_action(
                         "menu-edge-delete",
-                        "删除连线",
+                        lang.ctx_delete_edge(),
                         Some("⌫"),
                         true,
                         Box::new(|v, _, cx| v.delete_selected(cx)),
@@ -4609,7 +4665,7 @@ impl CanvasView {
                         let nid = selected_nodes[0];
                         entries.push(make_action(
                             "menu-edit-node-text",
-                            "编辑文字",
+                            lang.ctx_edit_text(),
                             Some("⏎"),
                             false,
                             Box::new(move |v, window, cx| {
@@ -4628,7 +4684,7 @@ impl CanvasView {
                         let fid = selected_frees[0];
                         entries.push(make_action(
                             "menu-edit-free-text",
-                            "编辑文字",
+                            lang.ctx_edit_text(),
                             Some("⏎"),
                             false,
                             Box::new(move |v, window, cx| {
@@ -4640,7 +4696,7 @@ impl CanvasView {
                     if !selected_nodes.is_empty() {
                         entries.push(make_action(
                             "menu-play-here",
-                            "从这里开始播放",
+                            lang.ctx_play_from_here(),
                             Some("⌥⌘⏎"),
                             false,
                             Box::new(|v, window, cx| {
@@ -4658,13 +4714,14 @@ impl CanvasView {
                         if can_split {
                             entries.push(make_action(
                                 "menu-split-step",
-                                "单独成为一步",
+                                lang.ctx_split_step(),
                                 None,
                                 false,
                                 Box::new(move |v, _, cx| {
                                     v.active_menu = None;
                                     v.store.split_node_to_own_step(nid);
-                                    v.show_toast("已单独成为一步", cx);
+                                    let lang = current_lang(cx);
+                                    v.show_toast(lang.toast_split_step(), cx);
                                 }),
                             ));
                         }
@@ -4672,14 +4729,14 @@ impl CanvasView {
                         entries.push(MenuEntry::Separator);
                         entries.push(make_action(
                             "menu-connect-chain",
-                            "按选择顺序连线",
+                            lang.ctx_connect_in_order(),
                             Some("L"),
                             false,
                             Box::new(|v, _, cx| v.connect_selected_nodes(cx)),
                         ));
                         entries.push(make_action(
                             "menu-merge-step",
-                            "合成一步",
+                            lang.ctx_combine_step(),
                             Some("G"),
                             false,
                             Box::new(|v, _, cx| v.merge_selected_into_step(cx)),
@@ -4691,7 +4748,7 @@ impl CanvasView {
                     }
                     entries.push(make_action(
                         "menu-delete-sel",
-                        "删除",
+                        lang.menu_delete(),
                         Some("⌫"),
                         true,
                         Box::new(|v, _, cx| v.delete_selected(cx)),
@@ -4743,25 +4800,27 @@ impl CanvasView {
         if self.editor.selected.len() < 2 {
             return;
         }
+        let lang = current_lang(cx);
         let selected = self.editor.selected.clone();
         if selection_shared_group(self.store.board(), &selected).is_some() {
             if self.store.ungroup_items(&selected) {
                 self.sync_autosave(cx);
-                self.show_toast("已解除锁定", cx);
+                self.show_toast(lang.toast_unlocked(), cx);
                 cx.notify();
             }
         } else if self.store.group_items(&selected).is_some() {
             self.sync_autosave(cx);
-            self.show_toast("已锁定，拖动时将联动移动", cx);
+            self.show_toast(lang.toast_locked(), cx);
             cx.notify();
         }
     }
 
     fn unlock_selected(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         let selected = self.editor.selected.clone();
         if self.store.ungroup_items(&selected) {
             self.sync_autosave(cx);
-            self.show_toast("已解除锁定", cx);
+            self.show_toast(lang.toast_unlocked(), cx);
             cx.notify();
         }
     }
@@ -4904,6 +4963,7 @@ impl CanvasView {
         let e_merge = entity.clone();
         let e_play = entity;
 
+        let ui_lang = current_lang(cx);
         Some(render_floating_toolbar(
             target_screen,
             port_clearance,
@@ -4911,6 +4971,7 @@ impl CanvasView {
             kind,
             &self.template,
             &self.ui_theme,
+            ui_lang,
             ToolbarCallbacks {
                 on_set_style: Box::new(move |nid, style, _window, cx| {
                     let _ = e_style.update(cx, |view, cx| {
@@ -4955,7 +5016,8 @@ impl CanvasView {
                 on_reverse_edge: Box::new(move |eid, _window, cx| {
                     let _ = e_rev.update(cx, |view, cx| {
                         if !view.store.reverse_edge(eid) {
-                            view.show_toast("反方向连线已存在", cx);
+                            let lang = current_lang(cx);
+                            view.show_toast(lang.toast_reverse_edge_exists(), cx);
                         } else {
                             cx.notify();
                         }
@@ -5554,6 +5616,7 @@ impl Render for CanvasView {
                     .map_or(self.template.image_metrics.image_height, |(r, _)| r.h);
                 Some((decoded.image.clone(), decoded.pixel_w, decoded.pixel_h, slot_h))
             });
+            let lang = current_lang(cx);
             if let Some(editor_el) = render_inline_editor(
                 session,
                 board,
@@ -5563,6 +5626,7 @@ impl Render for CanvasView {
                 cam,
                 &self.template,
                 &self.ui_theme,
+                lang,
                 window,
                 cx,
             ) {
@@ -5570,12 +5634,13 @@ impl Render for CanvasView {
             }
         }
         if !is_playing && board.nodes.is_empty() && board.frees.is_empty() {
+            let lang = current_lang(cx);
             let hint_left = if self.order_panel_open {
                 ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH
             } else {
                 0.0
             };
-            root = root.child(render_empty_canvas_hint(hint_left, &self.ui_theme));
+            root = root.child(render_empty_canvas_hint(hint_left, &self.ui_theme, lang));
         }
 
         // 6. Mode-specific fixed screen-space chrome overlay.
@@ -5679,7 +5744,7 @@ impl Render for CanvasView {
                             this.start_title_rename(window, cx);
                         }),
                     )
-                    .child(self.doc_session.display_title())
+                    .child(self.doc_session.display_title_for(current_lang(cx)))
                     .into_any_element()
             };
 
@@ -5934,12 +5999,14 @@ impl Render for CanvasView {
                 let e_press_step = entity.clone();
                 let e_press_node = entity;
 
+                let lang = current_lang(cx);
                 root = root.child(render_order_panel(
                     board,
                     &self.editor,
                     self.order_drag.as_ref(),
                     self.order_layout.clone(),
                     &self.ui_theme,
+                    lang,
                     OrderPanelCallbacks {
                         on_close: Box::new(move |_window, cx| {
                             let _ = e_close.update(cx, |view, cx| {
@@ -5983,10 +6050,12 @@ impl Render for CanvasView {
                     },
                 ));
             } else {
+                let lang = current_lang(cx);
                 let weak_open = cx.entity().downgrade();
                 root = root.child(render_order_toggle_pill(
                     board.steps.len(),
                     &self.ui_theme,
+                    lang,
                     move |_window, cx| {
                         let _ = weak_open.update(cx, |view, cx| {
                             view.toggle_order_panel(cx);

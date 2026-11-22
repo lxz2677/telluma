@@ -15,14 +15,15 @@ use gpui::{
 };
 use uuid::Uuid;
 
-use crate::engine::import_signature_icon;
+use crate::engine::import_signature_icon_for;
+use crate::i18n::{Lang, LanguagePreference};
 use crate::mcp;
 use crate::model::{
     AppSettings, Corner, SignatureItem, SignatureLayout, SignaturePlatform, TextSize,
 };
 use crate::theme::UiTheme;
 
-use super::app_state::{current_ui_theme, global_settings, global_ui_theme};
+use super::app_state::{current_lang, current_ui_theme, global_settings, global_ui_theme};
 use super::icons::{
     decode_icon_file, icon_chevron_down, icon_platform, icon_tab_agent, icon_tab_general,
     icon_tab_play, icon_tab_signature, icon_trash, icon_upload, render_icon_image,
@@ -39,12 +40,12 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const fn title(self) -> &'static str {
+    pub const fn title(self, lang: Lang) -> &'static str {
         match self {
-            Self::General => "通用",
-            Self::Signature => "署名",
-            Self::Playback => "播放",
-            Self::Agent => "Agent 接入",
+            Self::General => lang.settings_tab_general(),
+            Self::Signature => lang.settings_tab_signature(),
+            Self::Playback => lang.settings_tab_playback(),
+            Self::Agent => lang.settings_tab_agent(),
         }
     }
 }
@@ -60,6 +61,7 @@ struct SignatureRowFields {
 pub struct SettingsView {
     focus_handle: FocusHandle,
     ui_theme: UiTheme,
+    last_lang: Lang,
     tab: SettingsTab,
     sig_rows: Vec<SignatureRowFields>,
     /// Row currently showing the platform picker dropdown menu.
@@ -86,9 +88,11 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(tab: SettingsTab, cx: &mut Context<Self>) -> Self {
+        let lang = current_lang(cx);
         let mut view = Self {
             focus_handle: cx.focus_handle(),
             ui_theme: current_ui_theme(cx),
+            last_lang: lang,
             tab,
             sig_rows: Vec::new(),
             open_platform_dropdown: None,
@@ -127,7 +131,9 @@ impl SettingsView {
     pub fn set_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         self.open_platform_dropdown = None;
-        window.set_window_title(tab.title());
+        let lang = current_lang(cx);
+        self.last_lang = lang;
+        window.set_window_title(tab.title(lang));
         cx.notify();
     }
 
@@ -162,13 +168,14 @@ impl SettingsView {
 
     /// Open the native file picker to upload a custom signature logo for item `id`.
     fn pick_custom_icon(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         self.open_platform_dropdown = None;
         self.sig_error = None;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择署名图标（PNG / JPG / WebP / SVG）".into()),
+            prompt: Some(lang.prompt_pick_signature_icon().into()),
         });
         self._icon_picker_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -177,7 +184,7 @@ impl SettingsView {
             let Some(source) = paths.into_iter().next() else {
                 return;
             };
-            let result = import_signature_icon(&source);
+            let result = import_signature_icon_for(&source, lang);
             let _ = this.update(cx, |view, cx| match result {
                 Ok(managed_path) => {
                     view.sig_error = None;
@@ -201,10 +208,17 @@ impl SettingsView {
 
     /// Keep `TextField` entities aligned 1-to-1 with `AppSettings::signature.items`.
     fn sync_signature_rows(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         let items = self.current_settings(cx).signature.items;
         let existing_ids: Vec<Uuid> = self.sig_rows.iter().map(|r| r.id).collect();
         let target_ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
         if existing_ids == target_ids {
+            for row in &self.sig_rows {
+                row.name_field
+                    .update(cx, |f, cx| f.set_placeholder(lang.sig_name_placeholder(), cx));
+                row.handle_field
+                    .update(cx, |f, cx| f.set_placeholder(lang.sig_handle_placeholder(), cx));
+            }
             return;
         }
 
@@ -214,6 +228,10 @@ impl SettingsView {
 
         for item in items {
             if let Some(row) = old.remove(&item.id) {
+                row.name_field
+                    .update(cx, |f, cx| f.set_placeholder(lang.sig_name_placeholder(), cx));
+                row.handle_field
+                    .update(cx, |f, cx| f.set_placeholder(lang.sig_handle_placeholder(), cx));
                 self.sig_rows.push(row);
             } else {
                 let id = item.id;
@@ -235,9 +253,12 @@ impl SettingsView {
                     wrap_width_px: None,
                     markdown_theme: None,
                 };
-                let name_field = cx.new(|cx| TextField::new(item.name, make_cfg("频道名或昵称"), cx));
-                let handle_field =
-                    cx.new(|cx| TextField::new(item.handle, make_cfg("@账号（可选）"), cx));
+                let name_field = cx.new(|cx| {
+                    TextField::new(item.name, make_cfg(lang.sig_name_placeholder()), cx)
+                });
+                let handle_field = cx.new(|cx| {
+                    TextField::new(item.handle, make_cfg(lang.sig_handle_placeholder()), cx)
+                });
 
                 let sub_name = cx.subscribe(&name_field, move |this, _field, ev, cx| {
                     if let TextFieldEvent::Changed(val) = ev {
@@ -270,7 +291,12 @@ impl SettingsView {
         }
     }
 
-    fn render_signature_tab(&self, settings: &AppSettings, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_signature_tab(
+        &self,
+        settings: &AppSettings,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
@@ -284,7 +310,7 @@ impl SettingsView {
                     .py(px(14.0))
                     .text_size(px(12.5))
                     .text_color(ui.text_3)
-                    .child("还没有署名条目。点击下方「＋ 添加一条」，播放时即可自动显示在画布角落。"),
+                    .child(lang.sig_empty_hint()),
             );
         } else {
             let total = sig.items.len();
@@ -419,7 +445,7 @@ impl SettingsView {
                 let dropdown_open = self.open_platform_dropdown == Some(id);
                 let dropdown_trigger = div()
                     .id(("sig-platform", idx))
-                    .w(px(104.0))
+                    .w(px(108.0))
                     .h(px(28.0))
                     .px(px(9.0))
                     .rounded(px(7.0))
@@ -451,7 +477,7 @@ impl SettingsView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child(item.platform.label()),
+                            .child(item.platform.label_for(lang)),
                     )
                     .child(icon_chevron_down(12.0, ui.text_3));
 
@@ -469,7 +495,7 @@ impl SettingsView {
                         .absolute()
                         .top(px(32.0))
                         .left_0()
-                        .w(px(138.0))
+                        .w(px(148.0))
                         .py(px(4.0))
                         .rounded(px(9.0))
                         .bg(gpui::white())
@@ -544,7 +570,7 @@ impl SettingsView {
                                                     },
                                                 ),
                                         )
-                                        .child(platform.label()),
+                                        .child(platform.label_for(lang)),
                                 )
                                 .when(is_selected, |el| el.child("✓")),
                         );
@@ -577,9 +603,9 @@ impl SettingsView {
                                     }),
                                 )
                                 .child(if is_custom && item.custom_icon.is_some() {
-                                    "更换图标…"
+                                    lang.sig_replace_icon()
                                 } else {
-                                    "上传图标…"
+                                    lang.sig_upload_icon()
                                 })
                                 .when(is_custom, |el| el.child("✓")),
                         );
@@ -673,14 +699,14 @@ impl SettingsView {
                     this.sync_signature_rows(cx);
                 }),
             )
-            .child("＋ 添加一条");
+            .child(lang.sig_add_item());
 
         // 2. Default position & size controls
         let corners = [
-            ("左下", Corner::BottomLeft),
-            ("右下", Corner::BottomRight),
-            ("左上", Corner::TopLeft),
-            ("右上", Corner::TopRight),
+            (lang.corner_bottom_left(), Corner::BottomLeft),
+            (lang.corner_bottom_right(), Corner::BottomRight),
+            (lang.corner_top_left(), Corner::TopLeft),
+            (lang.corner_top_right(), Corner::TopRight),
         ];
         let mut corner_seg = div()
             .flex()
@@ -695,7 +721,7 @@ impl SettingsView {
                 div()
                     .id(("sig-corner", idx))
                     .h(px(26.0))
-                    .px(px(12.0))
+                    .px(px(10.0))
                     .rounded(px(6.0))
                     .flex()
                     .items_center()
@@ -703,7 +729,7 @@ impl SettingsView {
                     .cursor(CursorStyle::PointingHand)
                     .when(active, |el| el.bg(gpui::white()).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -721,7 +747,11 @@ impl SettingsView {
             );
         }
 
-        let sizes = [("小", TextSize::S), ("中", TextSize::M), ("大", TextSize::L)];
+        let sizes = [
+            (lang.size_small(), TextSize::S),
+            (lang.size_medium(), TextSize::M),
+            (lang.size_large(), TextSize::L),
+        ];
         let mut size_seg = div()
             .flex()
             .flex_row()
@@ -762,8 +792,8 @@ impl SettingsView {
         }
 
         let layouts = [
-            ("纵向", SignatureLayout::Column),
-            ("横向", SignatureLayout::Row),
+            (lang.sig_layout_column(), SignatureLayout::Column),
+            (lang.sig_layout_row(), SignatureLayout::Row),
         ];
         let mut layout_seg = div()
             .flex()
@@ -812,7 +842,7 @@ impl SettingsView {
                 div()
                     .text_size(px(12.5))
                     .text_color(ui.text_2)
-                    .child("播放时固定显示在画面角落。这里设置所有画布通用的内容；单张画布也可单独开关或调整位置。"),
+                    .child(lang.sig_intro()),
             )
             .child(
                 settings_card(ui)
@@ -840,7 +870,7 @@ impl SettingsView {
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ui.text)
-                                    .child("新画布的默认位置"),
+                                    .child(lang.sig_default_corner()),
                             )
                             .child(corner_seg),
                     )
@@ -856,7 +886,7 @@ impl SettingsView {
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ui.text)
-                                    .child("大小"),
+                                    .child(lang.sig_size()),
                             )
                             .child(size_seg),
                     )
@@ -872,26 +902,31 @@ impl SettingsView {
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ui.text)
-                                    .child("排列"),
+                                    .child(lang.sig_layout()),
                             )
                             .child(layout_seg),
                     ),
             )
     }
 
-    fn render_playback_tab(&self, settings: &AppSettings, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_playback_tab(
+        &self,
+        settings: &AppSettings,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let ui = self.ui_theme;
         let accent = ui.accent;
         let pb = settings.playback;
 
         let shortcuts = [
-            ("下一个", "→ / 空格"),
-            ("上一个", "←"),
-            ("全景 / 长按看全部", "F"),
-            ("回看某个节点", "点击节点"),
-            ("从第一步播放", "⌘⏎"),
-            ("从选中处播放", "⌥⌘⏎"),
-            ("回到编辑", "Esc"),
+            (lang.play_sc_next_label(), lang.play_sc_next_keys()),
+            (lang.play_sc_prev_label(), "←"),
+            (lang.play_sc_overview_label(), "F"),
+            (lang.play_sc_peek_label(), lang.play_sc_peek_keys()),
+            (lang.play_sc_from_start_label(), "⌘⏎"),
+            (lang.play_sc_from_sel_label(), "⌥⌘⏎"),
+            (lang.play_sc_exit_label(), "Esc"),
         ];
         let mut sc_list = div().flex().flex_col().gap(px(8.0));
         for (label, key) in shortcuts {
@@ -925,8 +960,8 @@ impl SettingsView {
                 settings_card(ui)
                     .child(render_setting_toggle_row(
                         "play-hide-cursor",
-                        "播放时始终隐藏鼠标",
-                        "默认关闭：鼠标是讲解时的指示工具，只在翻页时临时隐藏。如果你的录屏软件会自己处理鼠标效果，可以打开。",
+                        lang.play_always_hide_cursor_title(),
+                        lang.play_always_hide_cursor_desc(),
                         pb.always_hide_cursor,
                         ui,
                         accent,
@@ -939,8 +974,8 @@ impl SettingsView {
                     .child(div().w_full().h(px(1.0)).bg(ui.separator))
                     .child(render_setting_toggle_row(
                         "play-auto-16-9",
-                        "进入播放时，自动把窗口调成最大 16:9",
-                        "默认关闭。也可以随时用「显示 › 调整为最大 16:9」（⌥⌘R）手动调整。",
+                        lang.play_auto_16_9_title(),
+                        lang.play_auto_16_9_desc(),
                         pb.auto_resize_16_9,
                         ui,
                         accent,
@@ -958,15 +993,64 @@ impl SettingsView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui.text_3)
-                            .child("播放快捷键"),
+                            .child(lang.play_shortcuts_heading()),
                     )
                     .child(sc_list),
             )
     }
 
-    fn render_general_tab(&self, settings: &AppSettings, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_general_tab(
+        &self,
+        settings: &AppSettings,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let ui = self.ui_theme;
         let accent = ui.accent;
+
+        let lang_options = [
+            (lang.lang_pref_system(), LanguagePreference::System),
+            ("简体中文", LanguagePreference::Zh),
+            ("English", LanguagePreference::En),
+        ];
+        let mut lang_seg = div()
+            .flex()
+            .flex_row()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ui.window_bg)
+            .gap(px(2.0));
+        for (idx, (lbl, pref)) in lang_options.into_iter().enumerate() {
+            let active = settings.language == pref;
+            lang_seg = lang_seg.child(
+                div()
+                    .id(("general-lang", idx))
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.mutate_settings(cx, |cfg| {
+                                cfg.language = pref;
+                            });
+                        }),
+                    )
+                    .child(lbl),
+            );
+        }
 
         let appearance_seg = div()
             .flex()
@@ -986,7 +1070,7 @@ impl SettingsView {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(accent)
-                    .child("浅色"),
+                    .child(lang.settings_appearance_light()),
             )
             .child(
                 div()
@@ -996,7 +1080,7 @@ impl SettingsView {
                     .items_center()
                     .text_size(px(12.5))
                     .text_color(ui.text_3.opacity(0.5))
-                    .child("深色"),
+                    .child(lang.settings_appearance_dark()),
             )
             .child(
                 div()
@@ -1006,7 +1090,7 @@ impl SettingsView {
                     .items_center()
                     .text_size(px(12.5))
                     .text_color(ui.text_3.opacity(0.5))
-                    .child("跟随系统"),
+                    .child(lang.settings_appearance_system()),
             );
 
         div()
@@ -1031,7 +1115,35 @@ impl SettingsView {
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ui.text)
-                                            .child("外观"),
+                                            .child(lang.settings_language_label()),
+                                    )
+                                    .child(lang_seg),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(ui.text_3)
+                                    .child(lang.settings_language_desc()),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ui.text)
+                                            .child(lang.settings_appearance_label()),
                                     )
                                     .child(appearance_seg),
                             )
@@ -1039,14 +1151,14 @@ impl SettingsView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(ui.text_3)
-                                    .child("第一版只有浅色，深色界面以后再做。"),
+                                    .child(lang.settings_appearance_note()),
                             ),
                     )
                     .child(div().w_full().h(px(1.0)).bg(ui.separator))
                     .child(render_setting_toggle_row(
                         "general-reopen-last",
-                        "启动时重新打开上次的画布",
-                        "关掉后，每次打开 Telluma 都先显示欢迎窗口。",
+                        lang.settings_reopen_title(),
+                        lang.settings_reopen_desc(),
                         settings.reopen_last_board,
                         ui,
                         accent,
@@ -1073,7 +1185,7 @@ impl SettingsView {
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ui.text)
-                                            .child("新画布的模板"),
+                                            .child(lang.settings_template_title()),
                                     )
                                     .child(
                                         div()
@@ -1083,14 +1195,14 @@ impl SettingsView {
                                             .bg(ui.window_bg)
                                             .text_size(px(12.5))
                                             .text_color(ui.text_2)
-                                            .child("米黄"),
+                                            .child(lang.template_beige()),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(ui.text_3)
-                                    .child("画布建好后模板就固定了，之后不能切换。"),
+                                    .child(lang.settings_template_desc()),
                             ),
                     ),
             )
@@ -1099,17 +1211,18 @@ impl SettingsView {
                     .px(px(4.0))
                     .text_size(px(12.0))
                     .text_color(ui.text_3)
-                    .child("界面强调色跟随 macOS「系统设置 › 外观 › 强调色」。"),
+                    .child(lang.settings_accent_note()),
             )
     }
 
     /// Open native macOS directory picker for project-scoped Agent MCP / Skill installation.
     fn pick_agent_project_dir(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择要接入 Telluma 的项目文件夹".into()),
+            prompt: Some(lang.prompt_pick_agent_project().into()),
         });
         self._project_picker_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -1126,7 +1239,7 @@ impl SettingsView {
         }));
     }
 
-    fn render_agent_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_agent_tab(&self, lang: Lang, cx: &mut Context<Self>) -> gpui::Div {
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
@@ -1196,7 +1309,7 @@ impl SettingsView {
         let clients = [
             ("Antigravity", mcp::AgentClient::Antigravity),
             ("Codex", mcp::AgentClient::Codex),
-            ("通用 / 其他", mcp::AgentClient::Generic),
+            (lang.agent_client_generic(), mcp::AgentClient::Generic),
         ];
         let mut client_seg = div()
             .flex()
@@ -1247,8 +1360,8 @@ impl SettingsView {
 
         // 2. Scope segmented control (Global vs Project)
         let scopes = [
-            ("全局", mcp::AgentScope::Global),
-            ("指定项目", mcp::AgentScope::Project),
+            (lang.agent_scope_global(), mcp::AgentScope::Global),
+            (lang.agent_scope_project(), mcp::AgentScope::Project),
         ];
         let mut scope_seg = div()
             .flex()
@@ -1303,7 +1416,7 @@ impl SettingsView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child("目标客户端"),
+                            .child(lang.agent_client_label()),
                     )
                     .child(client_seg),
             )
@@ -1319,7 +1432,7 @@ impl SettingsView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child("生效范围"),
+                            .child(lang.agent_scope_label()),
                     )
                     .child(scope_seg),
             );
@@ -1329,7 +1442,7 @@ impl SettingsView {
             let folder_text = project_dir
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "尚未选择项目文件夹".to_string());
+                .unwrap_or_else(|| lang.agent_no_project_chosen().to_string());
             let has_folder = project_dir.is_some();
 
             setup_card = setup_card
@@ -1359,7 +1472,11 @@ impl SettingsView {
                         )
                         .child(make_action_btn(
                             "agent-pick-project",
-                            if has_folder { "更换目录…" } else { "选择项目文件夹…" },
+                            if has_folder {
+                                lang.agent_change_folder()
+                            } else {
+                                lang.agent_choose_folder()
+                            },
                             !has_folder,
                             false,
                             Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -1404,32 +1521,38 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("Telluma MCP 服务"),
+                                                    .child(lang.agent_ag_mcp_title()),
                                             )
-                                            .child(status_badge(mcp_installed, "已配置", "未配置")),
+                                            .child(status_badge(
+                                                mcp_installed,
+                                                lang.agent_status_configured(),
+                                                lang.agent_status_not_configured(),
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("安全合并写入 ~/.gemini/config/mcp_config.json，保留其余 MCP 服务。"),
+                                            .child(lang.agent_ag_mcp_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-agy-global-mcp",
-                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                if mcp_installed {
+                                    lang.agent_btn_update_config()
+                                } else {
+                                    lang.agent_btn_one_click_config()
+                                },
                                 !mcp_installed,
                                 false,
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
+                                    let lang = current_lang(cx);
                                     match mcp::install_antigravity_mcp_config(&exe_clone) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!(
-                                                    "已写入 {}，刷新或重启 Antigravity MCP 即可生效。",
-                                                    path.display()
-                                                ),
+                                                lang.agent_ag_mcp_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1464,29 +1587,38 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("Telluma 创作 Skill"),
+                                                    .child(lang.agent_skill_title()),
                                             )
-                                            .child(status_badge(skill_installed, "已安装", "未安装")),
+                                            .child(status_badge(
+                                                skill_installed,
+                                                lang.agent_status_installed(),
+                                                lang.agent_status_not_installed(),
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("写入 ~/.gemini/config/skills/telluma/SKILL.md，教 Agent 叙事结构与布局。"),
+                                            .child(lang.agent_ag_skill_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-agy-global-skill",
-                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                if skill_installed {
+                                    lang.agent_btn_update_skill()
+                                } else {
+                                    lang.agent_btn_one_click_install()
+                                },
                                 !skill_installed,
                                 false,
                                 Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
+                                    let lang = current_lang(cx);
                                     match mcp::install_antigravity_skill() {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已安装 Telluma Skill 到 {}。", path.display()),
+                                                lang.agent_skill_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1528,22 +1660,30 @@ impl SettingsView {
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(ui.text)
-                                                .child("项目级 Plugin（MCP + Skill 打包）"),
+                                                .child(lang.agent_ag_plugin_title()),
                                         )
                                         .when(project_dir.is_some(), |el| {
-                                            el.child(status_badge(installed, "已安装", "未安装"))
+                                            el.child(status_badge(
+                                                installed,
+                                                lang.agent_status_installed(),
+                                                lang.agent_status_not_installed(),
+                                            ))
                                         }),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(ui.text_3)
-                                        .child("安装到 <项目>/.agents/plugins/telluma/，仅在打开该项目时生效，不污染全局环境。"),
+                                        .child(lang.agent_ag_plugin_desc()),
                                 ),
                         )
                         .child(make_action_btn(
                             "agent-agy-project-plugin",
-                            if installed { "更新项目插件" } else { "一键安装到项目" },
+                            if installed {
+                                lang.agent_btn_update_plugin()
+                            } else {
+                                lang.agent_btn_install_plugin()
+                            },
                             !installed,
                             dir_clone.is_none(),
                             Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1551,14 +1691,12 @@ impl SettingsView {
                                 let Some(dir) = dir_clone.as_deref() else {
                                     return;
                                 };
+                                let lang = current_lang(cx);
                                 match mcp::install_antigravity_project_plugin(dir, &exe_clone) {
                                     Ok(path) => {
                                         this.agent_notice = Some((
                                             true,
-                                            format!(
-                                                "已安装项目插件到 {}，在该项目打开 Antigravity 即可自动生效。",
-                                                path.display()
-                                            ),
+                                            lang.agent_ag_plugin_ok(&path.display().to_string()),
                                         ));
                                     }
                                     Err(err) => this.agent_notice = Some((false, err)),
@@ -1599,29 +1737,38 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("Codex MCP 服务"),
+                                                    .child(lang.agent_codex_mcp_title()),
                                             )
-                                            .child(status_badge(mcp_installed, "已配置", "未配置")),
+                                            .child(status_badge(
+                                                mcp_installed,
+                                                lang.agent_status_configured(),
+                                                lang.agent_status_not_configured(),
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("安全合并写入 ~/.codex/config.toml（保留原有注释与其他配置）。"),
+                                            .child(lang.agent_codex_mcp_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-codex-global-mcp",
-                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                if mcp_installed {
+                                    lang.agent_btn_update_config()
+                                } else {
+                                    lang.agent_btn_one_click_config()
+                                },
                                 !mcp_installed,
                                 false,
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
+                                    let lang = current_lang(cx);
                                     match mcp::install_codex_global_mcp_config(&exe_clone) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已写入 {}，重启 Codex 会话即可生效。", path.display()),
+                                                lang.agent_codex_mcp_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1656,29 +1803,38 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("Telluma 创作 Skill"),
+                                                    .child(lang.agent_skill_title()),
                                             )
-                                            .child(status_badge(skill_installed, "已安装", "未安装")),
+                                            .child(status_badge(
+                                                skill_installed,
+                                                lang.agent_status_installed(),
+                                                lang.agent_status_not_installed(),
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("写入 ~/.agents/skills/telluma/SKILL.md（开放标准全局目录）。"),
+                                            .child(lang.agent_codex_skill_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-codex-global-skill",
-                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                if skill_installed {
+                                    lang.agent_btn_update_skill()
+                                } else {
+                                    lang.agent_btn_one_click_install()
+                                },
                                 !skill_installed,
                                 false,
                                 Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
+                                    let lang = current_lang(cx);
                                     match mcp::install_codex_global_skill() {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已安装 Telluma Skill 到 {}。", path.display()),
+                                                lang.agent_skill_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1725,22 +1881,30 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("项目级 Codex MCP"),
+                                                    .child(lang.agent_codex_proj_mcp_title()),
                                             )
                                             .when(project_dir.is_some(), |el| {
-                                                el.child(status_badge(mcp_installed, "已配置", "未配置"))
+                                                el.child(status_badge(
+                                                    mcp_installed,
+                                                    lang.agent_status_configured(),
+                                                    lang.agent_status_not_configured(),
+                                                ))
                                             }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("合并写入 <项目>/.codex/config.toml（仅在受信任的该项目生效）。"),
+                                            .child(lang.agent_codex_proj_mcp_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-codex-project-mcp",
-                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                if mcp_installed {
+                                    lang.agent_btn_update_config()
+                                } else {
+                                    lang.agent_btn_one_click_config()
+                                },
                                 !mcp_installed,
                                 dir_mcp.is_none(),
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1748,11 +1912,12 @@ impl SettingsView {
                                     let Some(dir) = dir_mcp.as_deref() else {
                                         return;
                                     };
+                                    let lang = current_lang(cx);
                                     match mcp::install_codex_project_mcp_config(dir, &exe_clone) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已写入项目 Codex 配置 {}。", path.display()),
+                                                lang.agent_codex_proj_mcp_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1787,22 +1952,30 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("项目级 Skill"),
+                                                    .child(lang.agent_proj_skill_title()),
                                             )
                                             .when(project_dir.is_some(), |el| {
-                                                el.child(status_badge(skill_installed, "已安装", "未安装"))
+                                                el.child(status_badge(
+                                                    skill_installed,
+                                                    lang.agent_status_installed(),
+                                                    lang.agent_status_not_installed(),
+                                                ))
                                             }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("写入 <项目>/.agents/skills/telluma/SKILL.md（开放标准，多客户端通用）。"),
+                                            .child(lang.agent_proj_skill_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-codex-project-skill",
-                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                if skill_installed {
+                                    lang.agent_btn_update_skill()
+                                } else {
+                                    lang.agent_btn_one_click_install()
+                                },
                                 !skill_installed,
                                 dir_skill.is_none(),
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1810,11 +1983,12 @@ impl SettingsView {
                                     let Some(dir) = dir_skill.as_deref() else {
                                         return;
                                     };
+                                    let lang = current_lang(cx);
                                     match mcp::install_project_skill(dir) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已安装项目 Skill 到 {}。", path.display()),
+                                                lang.agent_proj_skill_ok(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1845,28 +2019,28 @@ impl SettingsView {
                                         .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(ui.text)
-                                        .child("适配 DeepSeek Harness / Claude Code / Cursor / 任意新框架"),
+                                        .child(lang.agent_generic_global_title()),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(ui.text_3)
-                                        .child("不同客户端全局路径各异：直接点右侧复制配置指令发给你的 Agent，由它按自身规范完成配置；或切到「指定项目」写入标准文件。"),
+                                        .child(lang.agent_generic_global_desc()),
                                 ),
                         )
                         .child(make_action_btn(
                             "agent-generic-bootstrap",
-                            "复制给 Agent 自动配置",
+                            lang.agent_btn_copy_auto_setup(),
                             true,
                             false,
                             Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                let prompt = mcp::build_agent_bootstrap_prompt(&exe_clone, None);
+                                let lang = current_lang(cx);
+                                let prompt =
+                                    mcp::build_agent_bootstrap_prompt_for(&exe_clone, None, lang);
                                 cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-                                this.agent_notice = Some((
-                                    true,
-                                    "已复制通用配置指令，直接粘贴发给你的 Agent 即可自动完成接入。".into(),
-                                ));
+                                this.agent_notice =
+                                    Some((true, lang.agent_copied_auto_setup().into()));
                                 cx.notify();
                             })),
                         )),
@@ -1909,22 +2083,30 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("标准项目 MCP（.mcp.json）"),
+                                                    .child(lang.agent_generic_proj_mcp_title()),
                                             )
                                             .when(project_dir.is_some(), |el| {
-                                                el.child(status_badge(mcp_installed, "已配置", "未配置"))
+                                                el.child(status_badge(
+                                                    mcp_installed,
+                                                    lang.agent_status_configured(),
+                                                    lang.agent_status_not_configured(),
+                                                ))
                                             }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("合并写入 <项目>/.mcp.json（Claude Code 及多数开源 Harness 原生支持）。"),
+                                            .child(lang.agent_generic_proj_mcp_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-generic-project-mcp",
-                                if mcp_installed { "更新配置" } else { "一键写入" },
+                                if mcp_installed {
+                                    lang.agent_btn_update_config()
+                                } else {
+                                    lang.agent_btn_write()
+                                },
                                 !mcp_installed,
                                 dir_mcp.is_none(),
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1932,11 +2114,12 @@ impl SettingsView {
                                     let Some(dir) = dir_mcp.as_deref() else {
                                         return;
                                     };
+                                    let lang = current_lang(cx);
                                     match mcp::install_generic_project_mcp_config(dir, &exe_clone) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已写入 {}。", path.display()),
+                                                lang.agent_wrote_path(&path.display().to_string()),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -1971,22 +2154,30 @@ impl SettingsView {
                                                     .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(ui.text)
-                                                    .child("通用项目 Skill（.agents/skills）"),
+                                                    .child(lang.agent_generic_proj_skill_title()),
                                             )
                                             .when(project_dir.is_some(), |el| {
-                                                el.child(status_badge(skill_installed, "已安装", "未安装"))
+                                                el.child(status_badge(
+                                                    skill_installed,
+                                                    lang.agent_status_installed(),
+                                                    lang.agent_status_not_installed(),
+                                                ))
                                             }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui.text_3)
-                                            .child("写入 <项目>/.agents/skills/telluma/SKILL.md（Agent Skills 开放标准）。"),
+                                            .child(lang.agent_generic_proj_skill_desc()),
                                     ),
                             )
                             .child(make_action_btn(
                                 "agent-generic-project-skill",
-                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                if skill_installed {
+                                    lang.agent_btn_update_skill()
+                                } else {
+                                    lang.agent_btn_one_click_install()
+                                },
                                 !skill_installed,
                                 dir_skill.is_none(),
                                 Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1994,11 +2185,14 @@ impl SettingsView {
                                     let Some(dir) = dir_skill.as_deref() else {
                                         return;
                                     };
+                                    let lang = current_lang(cx);
                                     match mcp::install_project_skill(dir) {
                                         Ok(path) => {
                                             this.agent_notice = Some((
                                                 true,
-                                                format!("已安装通用项目 Skill 到 {}。", path.display()),
+                                                lang.agent_generic_proj_skill_ok(
+                                                    &path.display().to_string(),
+                                                ),
                                             ));
                                         }
                                         Err(err) => this.agent_notice = Some((false, err)),
@@ -2027,7 +2221,7 @@ impl SettingsView {
         let fmt_options = [
             ("JSON", mcp::SnippetFormat::Json),
             ("TOML", mcp::SnippetFormat::Toml),
-            ("启动命令", mcp::SnippetFormat::Command),
+            (lang.agent_snippet_command(), mcp::SnippetFormat::Command),
         ];
         let mut fmt_seg = div()
             .flex()
@@ -2074,9 +2268,9 @@ impl SettingsView {
             mcp::SnippetFormat::Command => mcp::build_mcp_command_snippet(&exe_path),
         };
         let snippet_copy_label = match self.agent_snippet_fmt {
-            mcp::SnippetFormat::Json => "已复制 JSON 配置到剪贴板。",
-            mcp::SnippetFormat::Toml => "已复制 TOML 配置到剪贴板。",
-            mcp::SnippetFormat::Command => "已复制 MCP 启动命令到剪贴板。",
+            mcp::SnippetFormat::Json => lang.agent_copied_json(),
+            mcp::SnippetFormat::Toml => lang.agent_copied_toml(),
+            mcp::SnippetFormat::Command => lang.agent_copied_cmd(),
         };
         let snippet_for_copy = active_snippet.clone();
         let exe_for_prompt = exe_path.clone();
@@ -2111,7 +2305,7 @@ impl SettingsView {
                     cx.notify();
                 }),
             )
-            .child("复制配置");
+            .child(lang.agent_btn_copy_config());
 
         let copy_skill_btn = div()
             .id("agent-copy-skill")
@@ -2133,14 +2327,15 @@ impl SettingsView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    let lang = current_lang(cx);
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         mcp::TELLUMA_SKILL_MD.to_string(),
                     ));
-                    this.agent_notice = Some((true, "已复制 Telluma Skill 全文到剪贴板。".into()));
+                    this.agent_notice = Some((true, lang.agent_copied_skill().into()));
                     cx.notify();
                 }),
             )
-            .child("复制 Skill");
+            .child(lang.agent_btn_copy_skill());
 
         let copy_prompt_btn = div()
             .id("agent-copy-prompt")
@@ -2162,28 +2357,29 @@ impl SettingsView {
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let prompt =
-                        mcp::build_agent_bootstrap_prompt(&exe_for_prompt, proj_for_prompt.as_deref());
+                    let lang = current_lang(cx);
+                    let prompt = mcp::build_agent_bootstrap_prompt_for(
+                        &exe_for_prompt,
+                        proj_for_prompt.as_deref(),
+                        lang,
+                    );
                     cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-                    this.agent_notice = Some((
-                        true,
-                        "已复制通用配置指令，粘贴给任意 Agent（DeepSeek Harness 等）即可自动接入。".into(),
-                    ));
+                    this.agent_notice = Some((true, lang.agent_copied_auto_setup_alt().into()));
                     cx.notify();
                 }),
             )
-            .child("复制给 Agent 自动配置");
+            .child(lang.agent_btn_copy_auto_setup());
 
         // 5. Card 3: Tool overview
         let tools = [
-            ("list_templates", "动态查询当前模板、卡片类型、配色槽位与布局模式"),
-            ("list_recent_boards", "列出最近打开与草稿中的 .telluma 画布，免全盘搜索"),
-            ("create_board", "声明式生成标准 .telluma 画布并自动防重叠排版"),
-            ("inspect_board", "读取已有 .telluma 的精简结构摘要"),
-            ("edit_board", "对已有画布批量增删改卡片、连线、分组与步骤"),
-            ("relayout_board", "切换横向流 / 纵向流 / 360° 中心扩散布局"),
-            ("export_html", "直接导出离线可播放的单文件 HTML 演示"),
-            ("open_in_telluma", "在桌面 Telluma 中打开画布继续微调与播放"),
+            ("list_templates", lang.agent_tool_desc_list_templates()),
+            ("list_recent_boards", lang.agent_tool_desc_list_recent()),
+            ("create_board", lang.agent_tool_desc_create_board()),
+            ("inspect_board", lang.agent_tool_desc_inspect_board()),
+            ("edit_board", lang.agent_tool_desc_edit_board()),
+            ("relayout_board", lang.agent_tool_desc_relayout_board()),
+            ("export_html", lang.agent_tool_desc_export_html()),
+            ("open_in_telluma", lang.agent_tool_desc_open_in_telluma()),
         ];
         let mut tool_list = div().flex().flex_col().gap(px(7.0));
         for (name, desc) in tools {
@@ -2226,7 +2422,7 @@ impl SettingsView {
                 div()
                     .text_size(px(12.5))
                     .text_color(ui.text_2)
-                    .child("底层基于标准 stdio MCP 协议与开放 Skill 规范，支持全局或按项目接入 Antigravity、Codex 及任意外部 Agent Harness。"),
+                    .child(lang.agent_intro()),
             )
             .child(setup_card)
             .child(
@@ -2272,7 +2468,7 @@ impl SettingsView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui.text_3)
-                            .child("开放的 MCP 工具"),
+                            .child(lang.agent_tools_heading()),
                     )
                     .child(tool_list)
                     .child(div().w_full().h(px(1.0)).bg(ui.separator))
@@ -2280,7 +2476,7 @@ impl SettingsView {
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child("自动布局支持：flow_horizontal（左→右）· flow_vertical（上→下）· radial（中心 360° 扩散）· manual"),
+                            .child(lang.agent_tools_footer()),
                     ),
             )
     }
@@ -2293,17 +2489,24 @@ impl Focusable for SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = current_lang(cx);
+        if self.last_lang != lang {
+            self.last_lang = lang;
+            self.agent_notice = None;
+            window.set_window_title(self.tab.title(lang));
+        }
+
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
         let settings = self.current_settings(cx);
 
         let tabs = [
-            (SettingsTab::General, "通用"),
-            (SettingsTab::Signature, "署名"),
-            (SettingsTab::Playback, "播放"),
-            (SettingsTab::Agent, "Agent 接入"),
+            (SettingsTab::General, lang.settings_tab_general()),
+            (SettingsTab::Signature, lang.settings_tab_signature()),
+            (SettingsTab::Playback, lang.settings_tab_playback()),
+            (SettingsTab::Agent, lang.settings_tab_agent()),
         ];
 
         let mut tab_bar = div()
@@ -2324,7 +2527,7 @@ impl Render for SettingsView {
             tab_bar = tab_bar.child(
                 div()
                     .id(("settings-tab", idx))
-                    .w(px(76.0))
+                    .w(px(82.0))
                     .py(px(6.0))
                     .rounded(px(9.0))
                     .flex()
@@ -2357,10 +2560,10 @@ impl Render for SettingsView {
         }
 
         let body = match self.tab {
-            SettingsTab::General => self.render_general_tab(&settings, cx),
-            SettingsTab::Signature => self.render_signature_tab(&settings, cx),
-            SettingsTab::Playback => self.render_playback_tab(&settings, cx),
-            SettingsTab::Agent => self.render_agent_tab(cx),
+            SettingsTab::General => self.render_general_tab(&settings, lang, cx),
+            SettingsTab::Signature => self.render_signature_tab(&settings, lang, cx),
+            SettingsTab::Playback => self.render_playback_tab(&settings, lang, cx),
+            SettingsTab::Agent => self.render_agent_tab(lang, cx),
         };
 
         div()
@@ -2408,7 +2611,7 @@ impl Render for SettingsView {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ui.text)
-                            .child(self.tab.title()),
+                            .child(self.tab.title(lang)),
                     )
                     .child(tab_bar),
             )

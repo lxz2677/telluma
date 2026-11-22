@@ -115,13 +115,25 @@ pub fn build_mcp_command_snippet(exe_path: &Path) -> String {
 /// 生成一段通用自然语言配置指令，粘贴给任意 Agent（DeepSeek Harness / Codex / Claude Code / Cursor 等）
 /// 即可让它按当前框架规范自动完成 Telluma MCP 与 Skill 的配置。
 pub fn build_agent_bootstrap_prompt(exe_path: &Path, project_dir: Option<&Path>) -> String {
-    let scope_desc = match project_dir {
-        Some(dir) => format!("当前项目目录（`{}`）", dir.display()),
-        None => "当前 Agent 环境（优先写入当前项目；若不支持项目级 MCP 则写入全局配置）".to_string(),
-    };
+    build_agent_bootstrap_prompt_for(exe_path, project_dir, crate::i18n::Lang::Zh)
+}
+
+/// 按当前界面语言生成通用 Agent 自动配置指令。
+pub fn build_agent_bootstrap_prompt_for(
+    exe_path: &Path,
+    project_dir: Option<&Path>,
+    lang: crate::i18n::Lang,
+) -> String {
     let exe_str = exe_path.to_string_lossy();
-    format!(
-        "请按照你当前 Agent 客户端的官方配置规范，为我在{scope_desc}中接入 Telluma MCP 服务并安装 Telluma 创作 Skill：\n\
+    match lang {
+        crate::i18n::Lang::Zh => {
+            let scope_desc = match project_dir {
+                Some(dir) => format!("当前项目目录（`{}`）", dir.display()),
+                None => "当前 Agent 环境（优先写入当前项目；若不支持项目级 MCP 则写入全局配置）"
+                    .to_string(),
+            };
+            format!(
+                "请按照你当前 Agent 客户端的官方配置规范，为我在{scope_desc}中接入 Telluma MCP 服务并安装 Telluma 创作 Skill：\n\
 \n\
 1. **配置 Telluma stdio MCP 服务**（服务名 `telluma`）：\n\
    - `command`: `{exe_str}`\n\
@@ -136,7 +148,32 @@ pub fn build_agent_bootstrap_prompt(exe_path: &Path, project_dir: Option<&Path>)
 ```\n\
 \n\
 配置完成后，请告诉我写入的文件路径，并提示我是否需要刷新或重启 MCP 生效。"
-    )
+            )
+        }
+        crate::i18n::Lang::En => {
+            let scope_desc = match project_dir {
+                Some(dir) => format!("this project directory (`{}`)", dir.display()),
+                None => "my current agent environment (preferring project-level config, or global config if project-level MCP is unsupported)".to_string(),
+            };
+            format!(
+                "Following your agent client's official configuration conventions, please set up the Telluma MCP server and install the Telluma authoring Skill for {scope_desc}:\n\
+\n\
+1. **Configure the Telluma stdio MCP server** (server name: `telluma`):\n\
+   - `command`: `{exe_str}`\n\
+   - `args`: `[\"--mcp\"]`\n\
+   - Merge into existing MCP config while preserving all other servers.\n\
+\n\
+2. **Install the Telluma Skill**:\n\
+   - Write the full Skill below to the skill directory recognized by your client (e.g. `.agents/skills/telluma/SKILL.md` or your client's global skills directory):\n\
+\n\
+```markdown\n\
+{TELLUMA_SKILL_MD}\n\
+```\n\
+\n\
+Once done, let me know the written file paths and whether I need to reload or restart MCP."
+            )
+        }
+    }
 }
 
 /// 检查指定 JSON 配置文件是否已包含 `mcpServers.telluma`。
@@ -1701,10 +1738,11 @@ fn tool_export_html(args: Value) -> Result<Value, String> {
         .unwrap_or(false);
 
     let settings = AppSettings::load_from_path(&settings_file_path());
+    let lang = crate::i18n::Lang::resolve(settings.language, platform::system_language());
     let title = src_path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("Telluma 演示")
+        .unwrap_or_else(|| lang.html_default_title())
         .to_string();
 
     let options = HtmlExportOptions {
@@ -1713,6 +1751,7 @@ fn tool_export_html(args: Value) -> Result<Value, String> {
         signature: Some(settings.signature),
         image_dims: HashMap::new(),
         accent_css: "#007AFF".to_string(),
+        lang,
     };
     write_board_html(&out_path, &archive.board, &archive.assets, &options)
         .map_err(|e| format!("导出 HTML 失败: {e}"))?;

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::i18n::Lang;
 use crate::model::{
     Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind, Side,
     SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TemplateId, TextSize,
@@ -36,24 +37,36 @@ pub struct HtmlExportOptions {
     pub image_dims: HashMap<String, (u32, u32)>,
     /// 底部 HUD 进度高亮强调色（CSS hex，默认 `#007AFF`）。
     pub accent_css: String,
+    /// 导出页面内置极简提示与 `<html lang>` 的界面语言（默认随应用当前语言）。
+    pub lang: Lang,
 }
 
 impl Default for HtmlExportOptions {
     fn default() -> Self {
         Self {
-            title: "Telluma 演示".to_string(),
+            title: Lang::Zh.html_default_title().to_string(),
             include_signature: true,
             signature: None,
             image_dims: HashMap::new(),
             accent_css: "#007AFF".to_string(),
+            lang: Lang::Zh,
         }
     }
 }
 
 /// 生成默认建议导出文件名（`<画布名>.html`）。
 pub fn suggested_html_filename(display_title: &str) -> String {
+    suggested_html_filename_for(display_title, Lang::Zh)
+}
+
+/// 生成按当前语言本地化的默认建议导出文件名（`<画布名>.html`）。
+pub fn suggested_html_filename_for(display_title: &str, lang: Lang) -> String {
     let clean = display_title.trim();
-    let stem = if clean.is_empty() { "未命名" } else { clean };
+    let stem = if clean.is_empty() {
+        lang.untitled_board_name()
+    } else {
+        clean
+    };
     format!("{stem}.html")
 }
 
@@ -105,8 +118,9 @@ pub fn export_board_to_html(
     let _template_id = board.template; // 当前版本为 TemplateId::Beige
     debug_assert_eq!(_template_id, TemplateId::Beige);
 
+    let lang = options.lang;
     let title = if options.title.trim().is_empty() {
-        "Telluma 演示"
+        lang.html_default_title()
     } else {
         options.title.trim()
     };
@@ -119,7 +133,11 @@ pub fn export_board_to_html(
     let signature_html = build_signature_html(board, options);
 
     let mut out = String::with_capacity(json_safe.len() + 36_000);
-    out.push_str("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\">\n");
+    let _ = write!(
+        out,
+        "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"UTF-8\">\n",
+        lang.html_lang()
+    );
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover\">\n");
     out.push_str("<meta name=\"generator\" content=\"Telluma\">\n");
     let _ = writeln!(out, "<title>{}</title>", escape_html(title));
@@ -142,7 +160,7 @@ pub fn export_board_to_html(
         out.push_str(&signature_html);
         out.push('\n');
     }
-    out.push_str(HUD_HTML);
+    out.push_str(&build_hud_html(lang));
     out.push_str("</div>\n<script>\nwindow.__TELLUMA_DATA__ = ");
     out.push_str(&json_safe);
     out.push_str(";\n");
@@ -208,7 +226,7 @@ fn build_export_payload(
     let nodes = board
         .nodes
         .iter()
-        .map(|node| build_export_node(node, assets, &options.image_dims))
+        .map(|node| build_export_node(node, assets, &options.image_dims, options.lang))
         .collect();
 
     let edges = board
@@ -266,6 +284,7 @@ fn build_export_node(
     node: &Node,
     assets: &AssetStore,
     image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
 ) -> ExportNode {
     let style_slot = resolve_style_slot(&node.style);
     let (kind, radius, html) = match &node.content {
@@ -288,6 +307,7 @@ fn build_export_node(
                 style_slot,
                 assets,
                 image_dims,
+                lang,
             );
             ("image", radius, html)
         }
@@ -378,6 +398,7 @@ fn render_image_card_html(
     style_slot: &str,
     assets: &AssetStore,
     image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
 ) -> String {
     let inner_w = (node_w - 28.0).max(20.0);
     let bytes = asset.and_then(|key| assets.get(key));
@@ -408,7 +429,11 @@ fn render_image_card_html(
             "<img src=\"data:{mime};base64,{b64}\" alt=\"\" draggable=\"false\">"
         );
     } else {
-        out.push_str("<span class=\"img-placeholder\">图片</span>");
+        let _ = write!(
+            out,
+            "<span class=\"img-placeholder\">{}</span>",
+            escape_html(lang.inline_image_placeholder())
+        );
     }
     out.push_str("</div>");
 
@@ -951,29 +976,38 @@ fn sniff_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 // 内联 HTML HUD 片段、CSS 样式表与纯原生 JS 播放引擎
 // =============================================================================
 
-const HUD_HTML: &str = r##"  <div id="hud-wrap">
+fn build_hud_html(lang: Lang) -> String {
+    format!(
+        r##"  <div id="hud-wrap">
     <div id="hud-bar">
-      <button id="hud-prev" class="hud-btn" type="button" title="上一步 (← / PageUp)">
+      <button id="hud-prev" class="hud-btn" type="button" title="{prev}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6L8.5 12L14.5 18"/></svg>
       </button>
       <div id="hud-dots"></div>
       <div id="hud-counter"><span id="hud-cur">01</span><span id="hud-total"> / 01</span></div>
-      <button id="hud-next" class="hud-btn" type="button" title="下一步 (→ / 空格 / PageDown)">
+      <button id="hud-next" class="hud-btn" type="button" title="{next}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6L15.5 12L9.5 18"/></svg>
       </button>
       <div class="hud-sep"></div>
-      <button id="hud-overview" class="hud-btn" type="button" title="全景预览 (短按 F 看已揭示 · 长按 F 看全部)">
+      <button id="hud-overview" class="hud-btn" type="button" title="{overview}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V4.5H9M15 4.5H19.5V9M19.5 15V19.5H15M9 19.5H4.5V15"/></svg>
       </button>
-      <button id="hud-fullscreen" class="hud-btn" type="button" title="进入 / 退出全屏">
+      <button id="hud-fullscreen" class="hud-btn" type="button" title="{fullscreen}">
         <svg id="fs-enter-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4.5H19.5V9M9 19.5H4.5V15M19.5 4.5L14 10M4.5 19.5L10 14"/></svg>
         <svg id="fs-exit-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10H18.5V5.5M10 14H5.5V18.5M14 10L19.5 4.5M10 14L4.5 19.5"/></svg>
       </button>
     </div>
     <div id="hud-zoom">100%</div>
   </div>
-  <div id="empty-hint" style="display:none">当前画布暂无可播放卡片</div>
-"##;
+  <div id="empty-hint" style="display:none">{empty}</div>
+"##,
+        prev = escape_html(lang.html_hud_prev_title()),
+        next = escape_html(lang.html_hud_next_title()),
+        overview = escape_html(lang.html_hud_overview_title()),
+        fullscreen = escape_html(lang.html_hud_fullscreen_title()),
+        empty = escape_html(lang.html_empty_hint()),
+    )
+}
 
 const PLAYER_CSS: &str = r##"
 *, *::before, *::after { box-sizing: border-box; }
@@ -3469,6 +3503,7 @@ mod tests {
             signature: None,
             image_dims: HashMap::new(),
             accent_css: "#007AFF".into(),
+            lang: Lang::Zh,
         };
 
         let html = export_board_to_html(&board, &assets, &opts);
@@ -3622,6 +3657,7 @@ mod tests {
     fn filename_and_extension_helpers_behave_cleanly() {
         assert_eq!(suggested_html_filename("AI 架构讲义"), "AI 架构讲义.html");
         assert_eq!(suggested_html_filename("   "), "未命名.html");
+        assert_eq!(suggested_html_filename_for("   ", Lang::En), "Untitled.html");
         assert_eq!(
             ensure_html_extension(Path::new("/tmp/demo")),
             PathBuf::from("/tmp/demo.html")
@@ -3634,5 +3670,42 @@ mod tests {
             ensure_html_extension(Path::new("/tmp/demo.HTM")),
             PathBuf::from("/tmp/demo.HTM")
         );
+    }
+
+    #[test]
+    fn exports_localized_english_html_shell() {
+        let mut board = Board::empty(TemplateId::Beige);
+        let id = crate::model::NodeId::new();
+        board.nodes.push(Node {
+            id,
+            x: 0.0,
+            y: 0.0,
+            w: 320.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Image {
+                asset: None,
+                markdown: String::new(),
+                crop: None,
+            },
+        });
+        board.steps.push(vec![id]);
+
+        let html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                title: String::new(),
+                lang: Lang::En,
+                ..Default::default()
+            },
+        );
+        assert!(html.contains("<html lang=\"en\">"));
+        assert!(html.contains("<title>Telluma Presentation</title>"));
+        assert!(html.contains("No playable cards on this board"));
+        assert!(html.contains("Next step (→ / Space / PageDown)"));
+        assert!(html.contains(r#"img-placeholder\">Image<"#));
     }
 }

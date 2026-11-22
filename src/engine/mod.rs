@@ -29,7 +29,7 @@ pub use editor::{
 };
 pub use export_html::{
     HtmlExportOptions, ensure_html_extension, export_board_to_html, suggested_html_filename,
-    write_board_html,
+    suggested_html_filename_for, write_board_html,
 };
 pub use geometry::{
     EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,
@@ -50,6 +50,7 @@ pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DocumentSession,
     FILE_EXTENSION, StorageError, TellumaArchive, app_support_dir, default_documents_dir,
     display_name_from_path, drafts_dir, ensure_telluma_extension, import_signature_icon,
-    load_archive, parse_open_url_to_path, peek_archive_meta, rename_board_file, save_archive,
-    settings_file_path, signature_icons_dir,
+    import_signature_icon_for, load_archive, parse_open_url_to_path, peek_archive_meta,
+    rename_board_file, rename_board_file_for, save_archive, settings_file_path,
+    signature_icons_dir,
 };

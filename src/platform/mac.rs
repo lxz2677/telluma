@@ -40,7 +40,9 @@ use objc2_app_kit::{
     NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
-use objc2_foundation::{NSData, NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+use objc2_foundation::{
+    NSData, NSLocale, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::engine::Rect;
@@ -774,6 +776,15 @@ fn empty_render_image(w: u32, h: u32) -> Arc<RenderImage> {
 
 /// Tracks balanced `NSCursor::hide()` / `NSCursor::unhide()` state for "播放时始终隐藏鼠标".
 static CURSOR_ALWAYS_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Read macOS's preferred UI language (`NSLocale.preferredLanguages`).
+pub fn system_language() -> crate::i18n::Lang {
+    let langs = NSLocale::preferredLanguages();
+    if let Some(first) = langs.firstObject() {
+        return crate::i18n::Lang::parse_locale_tag(&first.to_string());
+    }
+    crate::i18n::Lang::En
+}
 
 /// Read macOS's live system accent color (`NSColor.controlAccentColor`) converted into sRGB.
 pub fn system_accent_color() -> Option<Hsla> {

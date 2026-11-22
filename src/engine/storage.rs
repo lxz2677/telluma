@@ -25,6 +25,7 @@ use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::i18n::Lang;
 use crate::model::{BOARD_VERSION, Board, LoadError, NodeContent, TemplateId};
 
 /// File extension (without leading dot) for Telluma canvas archives.
@@ -255,21 +256,31 @@ impl DocumentSession {
 
     /// Human-readable title displayed in the window titlebar.
     pub fn display_title(&self) -> String {
+        self.display_title_for(Lang::Zh)
+    }
+
+    /// Localized display title for the window titlebar (`"未命名"` / `"Untitled"` for untitled drafts).
+    pub fn display_title_for(&self, lang: Lang) -> String {
         if self.is_draft {
             return self
                 .draft_label
                 .clone()
-                .unwrap_or_else(|| UNTITLED_TITLE.to_string());
+                .unwrap_or_else(|| lang.untitled_board_name().to_string());
         }
         display_name_from_path(&self.path)
     }
 
     /// Suggested filename (with `.telluma`) pre-filled in the native Save dialog.
     pub fn suggested_save_filename(&self) -> String {
+        self.suggested_save_filename_for(Lang::Zh)
+    }
+
+    /// Localized suggested filename (with `.telluma`) for the native Save dialog.
+    pub fn suggested_save_filename_for(&self, lang: Lang) -> String {
         let base = if self.is_draft {
             self.draft_label
                 .as_deref()
-                .unwrap_or(UNTITLED_TITLE)
+                .unwrap_or_else(|| lang.untitled_board_name())
                 .to_string()
         } else {
             display_name_from_path(&self.path)
@@ -334,6 +345,11 @@ pub fn signature_icons_dir() -> PathBuf {
 /// Copy an image file into [`signature_icons_dir`] under a content-addressed filename and return
 /// the managed path. Supports PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, and SVG.
 pub fn import_signature_icon(source: &Path) -> Result<PathBuf, String> {
+    import_signature_icon_for(source, Lang::Zh)
+}
+
+/// Localized variant of [`import_signature_icon`].
+pub fn import_signature_icon_for(source: &Path, lang: Lang) -> Result<PathBuf, String> {
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
@@ -343,14 +359,14 @@ pub fn import_signature_icon(source: &Path) -> Result<PathBuf, String> {
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico" | "svg"
     ) {
-        return Err("请选择常见图片格式（PNG / JPG / WebP / SVG 等）".to_string());
+        return Err(lang.err_icon_unsupported_format().to_string());
     }
-    let bytes = fs::read(source).map_err(|e| format!("读取图标文件失败：{e}"))?;
+    let bytes = fs::read(source).map_err(|e| lang.err_icon_read_failed(&e.to_string()))?;
     if bytes.is_empty() {
-        return Err("图标文件为空".to_string());
+        return Err(lang.err_icon_empty().to_string());
     }
     let dir = signature_icons_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("创建图标目录失败：{e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| lang.err_icon_save_failed(&e.to_string()))?;
 
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
@@ -358,10 +374,10 @@ pub fn import_signature_icon(source: &Path) -> Result<PathBuf, String> {
     let dest = dir.join(format!("{}.{ext}", &digest[..16]));
     if !dest.exists() {
         let tmp = temp_sibling_path(&dest);
-        fs::write(&tmp, &bytes).map_err(|e| format!("写入图标文件失败：{e}"))?;
+        fs::write(&tmp, &bytes).map_err(|e| lang.err_icon_save_failed(&e.to_string()))?;
         if let Err(err) = replace_file_atomically(&tmp, &dest) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("保存图标文件失败：{err}"));
+            return Err(lang.err_icon_save_failed(&err.to_string()));
         }
     }
     Ok(dest)
@@ -397,12 +413,17 @@ pub fn ensure_telluma_extension(path: &Path) -> PathBuf {
 
 /// Safely rename an existing `.telluma` file within its current directory and return the new path.
 pub fn rename_board_file(old_path: &Path, new_name: &str) -> Result<PathBuf, String> {
+    rename_board_file_for(old_path, new_name, Lang::Zh)
+}
+
+/// Localized variant of [`rename_board_file`].
+pub fn rename_board_file_for(old_path: &Path, new_name: &str, lang: Lang) -> Result<PathBuf, String> {
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
-        return Err("名称不能为空".to_string());
+        return Err(lang.err_name_empty().to_string());
     }
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':') || trimmed.contains("..") {
-        return Err("文件名不能包含 / \\ : 等特殊字符".to_string());
+        return Err(lang.err_name_invalid_chars().to_string());
     }
     let parent = old_path.parent().unwrap_or_else(|| Path::new("."));
     let candidate = ensure_telluma_extension(&parent.join(trimmed));
@@ -415,9 +436,9 @@ pub fn rename_board_file(old_path: &Path, new_name: &str) -> Result<PathBuf, Str
         .zip(old_path.file_name().and_then(|s| s.to_str()))
         .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
     if candidate.exists() && !same_ci {
-        return Err("当前目录已存在同名画布".to_string());
+        return Err(lang.err_name_exists().to_string());
     }
-    fs::rename(old_path, &candidate).map_err(|e| format!("重命名失败：{e}"))?;
+    fs::rename(old_path, &candidate).map_err(|e| lang.err_rename_failed(&e.to_string()))?;
     Ok(candidate)
 }
 

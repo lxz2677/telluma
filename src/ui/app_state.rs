@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::engine::{AssetStore, DocumentSession, load_archive, settings_file_path};
+use crate::i18n::Lang;
 use crate::model::{AppSettings, Board, TemplateId};
 use crate::platform;
 use crate::theme::UiTheme;
@@ -95,11 +96,12 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
         let _ = open_new_empty_canvas(cx);
     });
     cx.on_action(|_: &OpenBoard, cx| {
+        let lang = current_lang(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开 Telluma 画布".into()),
+            prompt: Some(lang.prompt_open_board().into()),
         });
         cx.spawn(async move |cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -167,6 +169,7 @@ fn open_recent_by_index(index: usize, cx: &mut App) {
 
 /// Install / refresh the native macOS top menu bar (`docs/app-shell.md`).
 pub fn sync_app_menus(cx: &mut App) {
+    let lang = current_lang(cx);
     let recents = global_settings(cx)
         .map(|s| s.read(cx).settings().recent_files.clone())
         .unwrap_or_default();
@@ -190,58 +193,58 @@ pub fn sync_app_menus(cx: &mut App) {
     if !recent_items.is_empty() {
         recent_items.push(MenuItem::separator());
     }
-    recent_items.push(MenuItem::action("清除最近列表", ClearRecentFiles).disabled(recents.is_empty()));
+    recent_items.push(MenuItem::action(lang.menu_clear_recents(), ClearRecentFiles).disabled(recents.is_empty()));
 
     cx.set_menus(vec![
         Menu::new("Telluma").items([
-            MenuItem::action("Welcome", OpenWelcome),
+            MenuItem::action(lang.menu_welcome(), OpenWelcome),
             MenuItem::separator(),
-            MenuItem::action("设置…", OpenSettings),
+            MenuItem::action(lang.menu_settings(), OpenSettings),
             MenuItem::separator(),
-            MenuItem::os_submenu("服务", SystemMenuType::Services),
+            MenuItem::os_submenu(lang.menu_services(), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("退出 Telluma", QuitApp),
+            MenuItem::action(lang.menu_quit(), QuitApp),
         ]),
-        Menu::new("文件").items([
-            MenuItem::action("新建画布", NewBoard),
-            MenuItem::action("打开…", OpenBoard),
-            MenuItem::submenu(Menu::new("打开最近").items(recent_items)),
+        Menu::new(lang.menu_file()).items([
+            MenuItem::action(lang.menu_new_board(), NewBoard),
+            MenuItem::action(lang.menu_open(), OpenBoard),
+            MenuItem::submenu(Menu::new(lang.menu_open_recent()).items(recent_items)),
             MenuItem::separator(),
-            MenuItem::action("关闭", CloseActiveWindow),
-            MenuItem::action("存储", SaveBoard),
-            MenuItem::action("另存为…", SaveBoardAs),
-            MenuItem::action("重命名…", RenameBoard),
+            MenuItem::action(lang.menu_close(), CloseActiveWindow),
+            MenuItem::action(lang.menu_save(), SaveBoard),
+            MenuItem::action(lang.menu_save_as(), SaveBoardAs),
+            MenuItem::action(lang.menu_rename(), RenameBoard),
             MenuItem::separator(),
-            MenuItem::submenu(Menu::new("导出为").items([
-                MenuItem::action("HTML 演示…", ExportHtml),
+            MenuItem::submenu(Menu::new(lang.menu_export_as()).items([
+                MenuItem::action(lang.menu_export_html(), ExportHtml),
             ])),
         ]),
-        Menu::new("编辑").items([
-            MenuItem::os_action("撤销", EditUndo, OsAction::Undo),
-            MenuItem::os_action("重做", EditRedo, OsAction::Redo),
+        Menu::new(lang.menu_edit()).items([
+            MenuItem::os_action(lang.menu_undo(), EditUndo, OsAction::Undo),
+            MenuItem::os_action(lang.menu_redo(), EditRedo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("粘贴", EditPaste, OsAction::Paste),
-            MenuItem::action("删除", EditDelete),
-            MenuItem::os_action("全选", SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(lang.menu_paste(), EditPaste, OsAction::Paste),
+            MenuItem::action(lang.menu_delete(), EditDelete),
+            MenuItem::os_action(lang.menu_select_all(), SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new("显示").items([
-            MenuItem::action("放大", ZoomIn),
-            MenuItem::action("缩小", ZoomOut),
-            MenuItem::action("适合窗口", FitToWindow),
+        Menu::new(lang.menu_view()).items([
+            MenuItem::action(lang.menu_zoom_in(), ZoomIn),
+            MenuItem::action(lang.menu_zoom_out(), ZoomOut),
+            MenuItem::action(lang.menu_fit_to_window(), FitToWindow),
             MenuItem::separator(),
-            MenuItem::action("显示 / 隐藏播放顺序", ToggleOrderPanel),
+            MenuItem::action(lang.menu_toggle_order_panel(), ToggleOrderPanel),
             MenuItem::separator(),
-            MenuItem::action("调整为最大 16:9", ResizeMax16By9),
-            MenuItem::action("进入 / 退出全屏", ToggleFullscreen),
+            MenuItem::action(lang.menu_resize_16_9(), ResizeMax16By9),
+            MenuItem::action(lang.menu_toggle_fullscreen(), ToggleFullscreen),
         ]),
-        Menu::new("播放").items([
-            MenuItem::action("从第一步播放", PlayFromStart),
-            MenuItem::action("从选中处播放", PlayFromSelected),
+        Menu::new(lang.menu_play()).items([
+            MenuItem::action(lang.menu_play_from_start(), PlayFromStart),
+            MenuItem::action(lang.menu_play_from_selected(), PlayFromSelected),
         ]),
-        Menu::new("窗口").items([MenuItem::action("欢迎窗口", OpenWelcome)]),
-        Menu::new("帮助").items([
-            MenuItem::action("使用指南", OpenGuide),
-            MenuItem::action("快捷键", ToggleShortcuts),
+        Menu::new(lang.menu_window()).items([MenuItem::action(lang.menu_welcome(), OpenWelcome)]),
+        Menu::new(lang.menu_help()).items([
+            MenuItem::action(lang.menu_guide(), OpenGuide),
+            MenuItem::action(lang.menu_shortcuts(), ToggleShortcuts),
         ]),
     ]);
 }
@@ -250,27 +253,39 @@ pub fn sync_app_menus(cx: &mut App) {
 pub struct SettingsStore {
     settings: AppSettings,
     path: PathBuf,
+    system_lang: Lang,
 }
 
 impl SettingsStore {
     pub fn load() -> Self {
         let path = settings_file_path();
         let settings = AppSettings::load_from_path(&path);
-        Self { settings, path }
+        let system_lang = platform::system_language();
+        Self {
+            settings,
+            path,
+            system_lang,
+        }
     }
 
     pub fn settings(&self) -> &AppSettings {
         &self.settings
     }
 
+    /// Resolved active UI language (`System` resolves against the detected OS language).
+    pub fn lang(&self) -> Lang {
+        Lang::resolve(self.settings.language, self.system_lang)
+    }
+
     pub fn update_and_save(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppSettings)) {
         let prev = self.settings.clone();
         f(&mut self.settings);
         if self.settings != prev {
-            let recents_changed = self.settings.recent_files != prev.recent_files;
+            let menus_changed = self.settings.recent_files != prev.recent_files
+                || self.settings.language != prev.language;
             let _ = self.settings.save_to_path(&self.path);
             cx.notify();
-            if recents_changed {
+            if menus_changed {
                 cx.defer(|cx| sync_app_menus(cx));
             }
         }
@@ -365,6 +380,13 @@ pub fn global_settings(cx: &App) -> Option<Entity<SettingsStore>> {
     cx.try_global::<AppSettingsGlobal>().map(|g| g.0.clone())
 }
 
+/// Read the active resolved UI [`Lang`] from the global [`SettingsStore`].
+pub fn current_lang(cx: &App) -> Lang {
+    global_settings(cx)
+        .map(|s| s.read(cx).lang())
+        .unwrap_or_else(platform::system_language)
+}
+
 /// Open a new Telluma canvas window for `(board, assets, session)`.
 pub fn open_canvas_window(
     board: Board,
@@ -372,19 +394,20 @@ pub fn open_canvas_window(
     session: DocumentSession,
     cx: &mut App,
 ) -> Option<WindowHandle<CanvasView>> {
+    let lang = current_lang(cx);
+    let initial_title = session.display_title_for(lang);
     let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some(session.display_title().into()),
+                title: Some(initial_title.clone().into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.0), px(18.0))),
             }),
             ..Default::default()
         },
         move |window, cx| {
-            let initial_title = session.display_title();
             window.set_window_title(&initial_title);
             let view =
                 cx.new(|cx| CanvasView::new_with_session(board, assets, session, cx));
@@ -410,10 +433,11 @@ pub fn open_new_empty_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
     open_canvas_window(board, AssetStore::new(), session, cx)
 }
 
-/// Open the built-in interactive onboarding guide canvas ("Telluma 使用指南") as a draft.
+/// Open the built-in interactive onboarding guide canvas ("Telluma 使用指南" / "Telluma User Guide") as a draft.
 pub fn open_sample_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
-    let board = crate::model::sample::guide_board();
-    let session = DocumentSession::new_draft(0, Some("Telluma 使用指南".into()));
+    let lang = current_lang(cx);
+    let board = crate::model::sample::guide_board_for(lang);
+    let session = DocumentSession::new_draft(0, Some(lang.guide_board_title().into()));
     open_canvas_window(board, AssetStore::new(), session, cx)
 }
 
@@ -452,8 +476,9 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
         });
     }
 
+    let lang = current_lang(cx);
     open_canvas_window(archive.board, archive.assets, session, cx)
-        .ok_or_else(|| "无法打开画布窗口".to_string())
+        .ok_or_else(|| lang.err_open_canvas_window().to_string())
 }
 
 /// Close the Welcome window if it is currently open (e.g. after opening a file from Finder).
@@ -510,19 +535,21 @@ pub fn open_settings_window(tab: SettingsTab, cx: &mut App) {
         }
     }
 
+    let lang = current_lang(cx);
+    let title = tab.title(lang);
     let bounds = Bounds::centered(None, size(px(720.0), px(640.0)), cx);
     let _ = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some(tab.title().into()),
+                title: Some(title.into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.0), px(16.0))),
             }),
             ..Default::default()
         },
         move |window, cx| {
-            window.set_window_title(tab.title());
+            window.set_window_title(title);
             let view = cx.new(|cx| SettingsView::new(tab, cx));
             window.focus(&view.focus_handle(cx), cx);
             view

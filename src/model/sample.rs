@@ -3,6 +3,8 @@
 //! Gated behind `#[cfg(any(test, debug_assertions))]` so it is never compiled into release builds.
 //! Content matches `docs/sample-canvas.md`.
 
+use crate::i18n::Lang;
+
 use super::{
     BOARD_VERSION, Board, CanvasSignature, CodeLang, Edge, EdgeId, FreeContent, FreeElement,
     FreeId, Node, NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextSize,
@@ -48,20 +50,173 @@ const tools = [
   },
 ];";
 
-const GUIDE_SHORTCUTS_SH: &str = "\
+const GUIDE_SHORTCUTS_SH_ZH: &str = "\
 $ ⌘⏎        # 从第一步开始播放
 $ ⌥⌘R       # 窗口调为最大 16:9（录屏推荐）
-$ ⇧⌘E       # 导出为离线 HTML 演示（浏览器讲课）
+$ ⇧⌘E       # 导出为离线 HTML（浏览器讲课）
 $ ⌘\\        # 展开 / 收起左侧播放顺序面板
 $ ⌘,        # 打开设置（配置频道署名与播放偏好）
 ✓ ⌘/        # 随时呼出完整快捷键一览";
 
-/// Construct the user-facing interactive onboarding guide board ("Telluma 使用指南").
+const GUIDE_SHORTCUTS_SH_EN: &str = "\
+$ ⌘⏎        # Play from the first step
+$ ⌥⌘R       # Fit window to max 16:9 (recording)
+$ ⇧⌘E       # Export standalone offline HTML
+$ ⌘\\        # Toggle the Play Order panel
+$ ⌘,        # Open Settings (signature & playback)
+✓ ⌘/        # View all keyboard shortcuts anytime";
+
+/// Construct the user-facing interactive onboarding guide board in Simplified Chinese.
+pub fn guide_board() -> Board {
+    guide_board_for(Lang::Zh)
+}
+
+/// Construct the localized interactive onboarding guide board (`Telluma 使用指南` / `Telluma User Guide`).
 ///
 /// Designed to be both readable at a glance in edit mode and playable step-by-step (`⌘⏎`) so
 /// first-time users learn Telluma's workflow by experiencing it directly.
-pub fn guide_board() -> Board {
+pub fn guide_board_for(lang: Lang) -> Board {
     let n = sample_node_id;
+
+    let (
+        md_welcome,
+        md_sticky,
+        md_step1,
+        md_step2,
+        md_step3,
+        md_play,
+        code_title,
+        code_file,
+        code_body,
+        md_creator,
+        md_cta,
+        frame_title,
+        label_text,
+        label_w,
+        e0,
+        e5,
+        e7,
+        e8,
+    ) = match lang {
+        Lang::Zh => (
+            "\
+> 欢迎使用 Telluma
+# 用一张无限画布
+# 把一件事讲清楚
+先搭好结构，再按 `⌘⏎` 丝滑讲给观众看。",
+            "\
+> 试试按 ⌘⏎
+# 这张画布本身就是一份可播放的说明书
+按 `→` 或 `空格` 跟着镜头一步步看完；随时按 `Esc` 回到编辑模式。",
+            "\
+> 第一步 · 建卡片
+# 双击空白或按快捷键
+1. 左侧工具条或按 `T / I / C / S` 建卡
+2. 按 `⌘V` 智能粘贴图片、代码或文本
+3. 拖入本地图片直接生成图片卡",
+            "\
+> 第二步 · 理结构
+# 拖拉连线与多卡分组
+1. 选中卡片后从**四周蓝点**拖出箭头
+2. 多选卡片按 `L` 一键按顺序连线
+3. 按 `G` 把多张卡片合为**同一步**揭示",
+            "\
+> 第三步 · 排节奏
+# 用「播放顺序」掌控讲述
+1. 按 `⌘\\` 展开左侧**播放顺序面板**
+2. 拖拽调整步骤先后、合并或拆分
+3. 双击任意卡片原地 **Markdown** 编辑",
+            "\
+> 播放与录屏核心技巧
+# 丝滑飞镜 · 随心掌控
+1. 按 `→` / `空格` 下一步，`←` 回退一步
+2. 短按 `F` 看已讲全景，长按 `F` 锁存全图直达
+3. 按 `⌥⌘R` 一键调成最大 **16:9** 录屏窗口",
+            "高频快捷键",
+            "按 ⌘/ 查看全部",
+            GUIDE_SHORTCUTS_SH_ZH,
+            "\
+> 创作者与分享细节
+# 署名、自动保存与 HTML 导出
+1. 按 `⌘,` 配置 **YouTube / 𝕏 / 自定义 Logo** 署名
+2. 点击顶部标题原地重命名，修改**自动保存**
+3. 按 `⇧⌘E` 或 **文件 › 导出为 › HTML…** 生成单文件离线讲义（支持翻页笔与触屏）",
+            "\
+> 现在就开始
+# 按 ⌘N 新建
+# 你的第一张画布
+随时按 `⌘/` 打开快捷键面板。",
+            "三步上手",
+            "讲解与录屏",
+            140.0,
+            "先体验播放",
+            "开始讲",
+            "快捷键",
+            "创作与导出",
+        ),
+        Lang::En => (
+            "\
+> Welcome to Telluma
+# One infinite canvas
+# to make ideas click
+Structure your story, then press `⌘⏎` to present it smoothly.",
+            "\
+> Try pressing ⌘⏎
+# This board is a playable guide
+Use `→` or `Space` to step through; press `Esc` anytime to edit.",
+            "\
+> Step 1 · Create
+# Add cards in seconds
+1. Use the toolbar or press `T / I / C / S`
+2. Press `⌘V` to paste images, code, or text
+3. Drop local images right onto the canvas",
+            "\
+> Step 2 · Structure
+# Connect & group cards
+1. Drag arrows from a card's **blue ports**
+2. Shift-select cards and press `L` to link
+3. Press `G` to reveal cards in **one step**",
+            "\
+> Step 3 · Pace
+# Control your Play Order
+1. Press `⌘\\` to open the **Play Order** panel
+2. Drag to reorder, merge, or split steps
+3. Double-click any card for live **Markdown**",
+            "\
+> Presenting & Recording
+# Smooth camera, total control
+1. `→` / `Space` for next step, `←` to go back
+2. Tap `F` for overview; hold `F` to jump anywhere
+3. Press `⌥⌘R` to fit your window to exact **16:9**",
+            "Key Shortcuts",
+            "Press ⌘/ for all",
+            GUIDE_SHORTCUTS_SH_EN,
+            "\
+> Built for Creators
+# Signature, Autosave & HTML
+1. Press `⌘,` for **YouTube / 𝕏 / logo** watermark
+2. Click the title bar to rename — **autosaves**
+3. Press `⇧⌘E` (**File › Export As › HTML…**) for an offline file with clicker & touch support",
+            "\
+> Ready to Start
+# Press ⌘N to create
+# your first board
+Hit `⌘/` anytime for the full shortcut cheat sheet.",
+            "Quick Start",
+            "Present & Record",
+            170.0,
+            "Try Play Mode",
+            "Present",
+            "Shortcuts",
+            "Share & Export",
+        ),
+    };
+
+    let (step_card_w, step_y1, step_y2, step_y3, frame_y, frame_w, frame_h) = match lang {
+        Lang::Zh => (420.0, -110.0, 180.0, 470.0, -165.0, 480.0, 910.0),
+        Lang::En => (440.0, -140.0, 165.0, 470.0, -195.0, 500.0, 950.0),
+    };
+    let right_dx = if lang == Lang::En { 20.0 } else { 0.0 };
 
     let nodes = vec![
         // 0: Welcome title card
@@ -76,12 +231,7 @@ pub fn guide_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
-                markdown: "\
-> 欢迎使用 Telluma
-# 用一张无限画布
-# 把一件事讲清楚
-先搭好结构，再按 `⌘⏎` 丝滑讲给观众看。"
-                    .into(),
+                markdown: md_welcome.into(),
             },
         },
         // 1: Play-me-first sticky note
@@ -89,86 +239,64 @@ pub fn guide_board() -> Board {
             id: n(1),
             x: -150.0,
             y: 280.0,
-            w: 370.0,
+            w: 380.0,
             min_h: 195.0,
             rotation: -2.0,
             style: StyleId::sticky(),
             group_id: None,
             content: NodeContent::Sticky {
-                markdown: "\
-> 试试按 ⌘⏎
-# 这张画布本身就是一份可播放的说明书
-按 `→` 或 `空格` 跟着镜头一步步看完；随时按 `Esc` 回到编辑模式。"
-                    .into(),
+                markdown: md_sticky.into(),
             },
         },
         // 2: Step 1 — Create cards
         Node {
             id: n(2),
             x: 500.0,
-            y: -110.0,
-            w: 420.0,
+            y: step_y1,
+            w: step_card_w,
             min_h: 230.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
-                markdown: "\
-> 第一步 · 建卡片
-# 双击空白或按快捷键
-1. 左侧工具条或按 `T / I / C / S` 建卡
-2. 按 `⌘V` 智能粘贴图片、代码或文本
-3. 拖入本地图片直接生成图片卡"
-                    .into(),
+                markdown: md_step1.into(),
             },
         },
         // 3: Step 2 — Connect & group
         Node {
             id: n(3),
             x: 500.0,
-            y: 180.0,
-            w: 420.0,
+            y: step_y2,
+            w: step_card_w,
             min_h: 230.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
-                markdown: "\
-> 第二步 · 理结构
-# 拖拉连线与多卡分组
-1. 选中卡片后从**四周蓝点**拖出箭头
-2. 多选卡片按 `L` 一键按顺序连线
-3. 按 `G` 把多张卡片合为**同一步**揭示"
-                    .into(),
+                markdown: md_step2.into(),
             },
         },
         // 4: Step 3 — Order & Markdown edit
         Node {
             id: n(4),
             x: 500.0,
-            y: 470.0,
-            w: 420.0,
+            y: step_y3,
+            w: step_card_w,
             min_h: 230.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
-                markdown: "\
-> 第三步 · 排节奏
-# 用「播放顺序」掌控讲述
-1. 按 `⌘\\` 展开左侧**播放顺序面板**
-2. 拖拽调整步骤先后、合并或拆分
-3. 双击任意卡片原地 **Markdown** 编辑"
-                    .into(),
+                markdown: md_step3.into(),
             },
         },
         // 5: Dark core card — Playback & recording tips
         Node {
             id: n(5),
-            x: 1140.0,
+            x: 1140.0 + right_dx,
             y: 145.0,
             w: 460.0,
             min_h: 260.0,
@@ -177,19 +305,13 @@ pub fn guide_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
-                markdown: "\
-> 播放与录屏核心技巧
-# 丝滑飞镜 · 随心掌控
-1. 按 `→` / `空格` 下一步，`←` 回退一步
-2. 短按 `F` 看已讲全景，长按 `F` 锁存全图直达
-3. 按 `⌥⌘R` 一键调成最大 **16:9** 录屏窗口"
-                    .into(),
+                markdown: md_play.into(),
             },
         },
         // 6: Code card — Quick shortcut cheatsheet
         Node {
             id: n(6),
-            x: 1780.0,
+            x: 1780.0 + right_dx,
             y: -80.0,
             w: 480.0,
             min_h: 230.0,
@@ -197,17 +319,17 @@ pub fn guide_board() -> Board {
             style: StyleId::dark(),
             group_id: None,
             content: NodeContent::Code {
-                title: "高频快捷键".into(),
-                file: "按 ⌘/ 查看全部".into(),
+                title: code_title.into(),
+                file: code_file.into(),
                 lang: CodeLang::Shell,
-                code: GUIDE_SHORTCUTS_SH.into(),
+                code: code_body.into(),
                 line_numbers: false,
             },
         },
         // 7: Creator details — Signature, autosave & HTML export
         Node {
             id: n(7),
-            x: 1780.0,
+            x: 1780.0 + right_dx,
             y: 345.0,
             w: 480.0,
             min_h: 245.0,
@@ -216,19 +338,13 @@ pub fn guide_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
-                markdown: "\
-> 创作者与分享细节
-# 署名、自动保存与 HTML 导出
-1. 按 `⌘,` 配置 **YouTube / 𝕏 / 自定义 Logo** 署名
-2. 点击顶部标题原地重命名，修改**自动保存**
-3. 按 `⇧⌘E` 或 **文件 › 导出为 › HTML 演示…** 生成单文件离线讲义（支持翻页笔与触屏）"
-                    .into(),
+                markdown: md_creator.into(),
             },
         },
         // 8: Accent closing CTA card
         Node {
             id: n(8),
-            x: 2450.0,
+            x: 2450.0 + right_dx,
             y: 135.0,
             w: 480.0,
             min_h: 230.0,
@@ -237,12 +353,7 @@ pub fn guide_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
-                markdown: "\
-> 现在就开始
-# 按 ⌘N 新建
-# 你的第一张画布
-随时按 `⌘/` 打开快捷键面板。"
-                    .into(),
+                markdown: md_cta.into(),
             },
         },
     ];
@@ -252,24 +363,24 @@ pub fn guide_board() -> Board {
         FreeElement {
             id: sample_free_id(100),
             x: 470.0,
-            y: -165.0,
-            w: 480.0,
-            h: 910.0,
+            y: frame_y,
+            w: frame_w,
+            h: frame_h,
             group_id: None,
             content: FreeContent::Frame {
-                title: "三步上手".into(),
+                title: frame_title.into(),
             },
         },
         // Subtle floating label above the dark playback card
         FreeElement {
             id: sample_free_id(101),
-            x: 1140.0,
+            x: 1140.0 + right_dx,
             y: 96.0,
-            w: 140.0,
+            w: label_w,
             h: 24.0,
             group_id: None,
             content: FreeContent::Label {
-                text: "讲解与录屏".into(),
+                text: label_text.into(),
             },
         },
     ];
@@ -284,15 +395,15 @@ pub fn guide_board() -> Board {
     };
 
     let edges = vec![
-        edge(0, 0, 1, "先体验播放", Side::Bottom, Side::Top),
+        edge(0, 0, 1, e0, Side::Bottom, Side::Top),
         edge(1, 1, 2, "", Side::Right, Side::Left),
         edge(2, 1, 3, "", Side::Right, Side::Left),
         edge(3, 1, 4, "", Side::Right, Side::Left),
         edge(4, 2, 5, "", Side::Right, Side::Left),
-        edge(5, 3, 5, "开始讲", Side::Right, Side::Left),
+        edge(5, 3, 5, e5, Side::Right, Side::Left),
         edge(6, 4, 5, "", Side::Right, Side::Left),
-        edge(7, 5, 6, "快捷键", Side::Right, Side::Left),
-        edge(8, 5, 7, "创作与导出", Side::Right, Side::Left),
+        edge(7, 5, 6, e7, Side::Right, Side::Left),
+        edge(8, 5, 7, e8, Side::Right, Side::Left),
         edge(9, 6, 8, "", Side::Right, Side::Left),
         edge(10, 7, 8, "", Side::Right, Side::Left),
     ];
@@ -665,12 +776,14 @@ mod tests {
 
     #[test]
     fn guide_board_is_valid_and_roundtrips() {
-        let board = guide_board();
-        board.validate().expect("guide board must satisfy all invariants");
-        assert_eq!(board.nodes.len(), 9);
-        assert_eq!(board.steps.len(), 6);
-        let json = board.to_json_pretty().unwrap();
-        let parsed = Board::from_json_str(&json).unwrap();
-        assert_eq!(board, parsed);
+        for lang in [Lang::Zh, Lang::En] {
+            let board = guide_board_for(lang);
+            board.validate().expect("guide board must satisfy all invariants");
+            assert_eq!(board.nodes.len(), 9);
+            assert_eq!(board.steps.len(), 6);
+            let json = board.to_json_pretty().unwrap();
+            let parsed = Board::from_json_str(&json).unwrap();
+            assert_eq!(board, parsed);
+        }
     }
 }

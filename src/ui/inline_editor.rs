@@ -284,6 +284,7 @@ pub fn render_inline_editor(
     cam: Camera,
     template: &Template,
     ui: &UiTheme,
+    lang: crate::i18n::Lang,
     window: &mut Window,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -424,7 +425,7 @@ pub fn render_inline_editor(
                             .justify_center()
                             .text_size(px((13.0 * s).max(1.0)))
                             .text_color(style.tag)
-                            .child("图片")
+                            .child(lang.inline_image_placeholder())
                     };
                     Some(
                         div()
@@ -542,7 +543,13 @@ pub fn render_inline_editor(
             let font_px = (template.free_label_size * s).max(1.0);
             let live_str = text.read(cx).text();
             let max_line_w = if live_str.is_empty() {
-                measure_line_width_px("自由标签", template.fonts.sans, font_px, FontWeight::MEDIUM, window)
+                measure_line_width_px(
+                    lang.inline_label_fallback(),
+                    template.fonts.sans,
+                    font_px,
+                    FontWeight::MEDIUM,
+                    window,
+                )
             } else {
                 live_str
                     .split('\n')
@@ -591,7 +598,7 @@ pub fn render_inline_editor(
             let pad_y = 4.0 * s;
             let live_title = title.read(cx).text();
             let sample = if live_title.is_empty() {
-                "分组标题"
+                lang.inline_frame_fallback()
             } else {
                 live_title
             };
@@ -632,7 +639,7 @@ pub fn render_inline_editor(
             let pad_y = 4.0 * s;
             let live_label = label.read(cx).text();
             let sample = if live_label.is_empty() {
-                "连线说明"
+                lang.inline_edge_fallback()
             } else {
                 live_label
             };

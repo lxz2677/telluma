@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
+use crate::i18n::Lang;
 use crate::model::{CodeLang, EdgeId, NodeId, Side, StyleId, TextSize};
 use crate::theme::{Template, UiTheme};
 
@@ -257,7 +258,7 @@ pub fn render_popup_menu(
 }
 
 /// Centered empty-canvas onboarding hint (`docs/edit-mode.md`).
-pub fn render_empty_canvas_hint(left_inset: f32, ui: &UiTheme) -> AnyElement {
+pub fn render_empty_canvas_hint(left_inset: f32, ui: &UiTheme, lang: Lang) -> AnyElement {
     let keycap = |k: &'static str, label: &'static str| {
         div()
             .flex()
@@ -296,7 +297,7 @@ pub fn render_empty_canvas_hint(left_inset: f32, ui: &UiTheme) -> AnyElement {
                 .text_size(px(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui.text_2)
-                .child("双击任意位置，新建一张卡片"),
+                .child(lang.empty_canvas_hint()),
         )
         .child(
             div()
@@ -304,10 +305,10 @@ pub fn render_empty_canvas_hint(left_inset: f32, ui: &UiTheme) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap(px(14.0))
-                .child(keycap("T", "文本卡"))
-                .child(keycap("I", "图片"))
-                .child(keycap("C", "代码"))
-                .child(keycap("S", "便签")),
+                .child(keycap("T", lang.card_text_short()))
+                .child(keycap("I", lang.card_image_short()))
+                .child(keycap("C", lang.card_code_short()))
+                .child(keycap("S", lang.card_sticky_short())),
         )
         .into_any_element()
 }
@@ -367,6 +368,7 @@ pub struct ToolbarCallbacks {
 ///
 /// Positioned above `target_screen_rect`, flipping below when closer than 60 screen px to the top
 /// of the viewport, and clamped horizontally to `[240, w-240]`.
+#[allow(clippy::too_many_arguments)]
 pub fn render_floating_toolbar(
     target_screen_rect: Rect,
     port_clearance_px: f32,
@@ -374,6 +376,7 @@ pub fn render_floating_toolbar(
     kind: FloatingToolbarKind,
     template: &Template,
     ui: &UiTheme,
+    ui_lang: Lang,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
     let toolbar_h = 30.0_f32;
@@ -547,9 +550,9 @@ pub fn render_floating_toolbar(
             let on_size = Rc::new(cb.on_set_text_size);
             bar = bar.child(build_swatches(node_id, &style)).child(sep());
             for (id, label, preset) in [
-                ("ftb-size-s", "小", TextSize::S),
-                ("ftb-size-m", "中", TextSize::M),
-                ("ftb-size-l", "大", TextSize::L),
+                ("ftb-size-s", ui_lang.size_small(), TextSize::S),
+                ("ftb-size-m", ui_lang.size_medium(), TextSize::M),
+                ("ftb-size-l", ui_lang.size_large(), TextSize::L),
             ] {
                 let cb_sz = on_size.clone();
                 bar = bar.child(pill_btn(
@@ -619,7 +622,7 @@ pub fn render_floating_toolbar(
                 .child(sep())
                 .child(pill_btn(
                     "ftb-line-nums",
-                    "行号",
+                    ui_lang.tb_line_numbers(),
                     line_numbers,
                     Rc::new(move |window, cx| on_ln(node_id, !line_numbers, window, cx)),
                 ))
@@ -711,8 +714,8 @@ pub fn render_floating_toolbar(
             if node_count >= 2 {
                 bar = bar
                     .child(sep())
-                    .child(pill_btn("ftb-connect", "连线 L", false, on_connect))
-                    .child(pill_btn("ftb-merge", "合步 G", false, on_merge));
+                    .child(pill_btn("ftb-connect", ui_lang.tb_connect_l(), false, on_connect))
+                    .child(pill_btn("ftb-merge", ui_lang.tb_group_g(), false, on_merge));
             }
             if node_count >= 1 {
                 bar = bar.child(sep()).child(play_btn());
@@ -729,11 +732,11 @@ pub fn render_floating_toolbar(
             let on_rev = Rc::new(cb.on_reverse_edge);
 
             let sides = [
-                ("自动", Side::Auto),
-                ("上", Side::Top),
-                ("右", Side::Right),
-                ("下", Side::Bottom),
-                ("左", Side::Left),
+                (ui_lang.side_auto(), Side::Auto),
+                (ui_lang.side_top(), Side::Top),
+                (ui_lang.side_right(), Side::Right),
+                (ui_lang.side_bottom(), Side::Bottom),
+                (ui_lang.side_left(), Side::Left),
             ];
 
             bar = bar.child(
@@ -742,7 +745,7 @@ pub fn render_floating_toolbar(
                     .pr(px(3.0))
                     .text_size(px(11.5))
                     .text_color(text_muted)
-                    .child("起"),
+                    .child(ui_lang.tb_edge_from()),
             );
             for (idx, (label, side)) in sides.iter().copied().enumerate() {
                 let cb_s = on_sides.clone();
@@ -780,7 +783,7 @@ pub fn render_floating_toolbar(
                     .pr(px(3.0))
                     .text_size(px(11.5))
                     .text_color(text_muted)
-                    .child("终"),
+                    .child(ui_lang.tb_edge_to()),
             );
             for (idx, (label, side)) in sides.iter().copied().enumerate() {
                 let cb_s = on_sides.clone();
@@ -816,7 +819,11 @@ pub fn render_floating_toolbar(
                 .child(sep())
                 .child(pill_btn(
                     "ftb-edge-label",
-                    if has_label { "改标签" } else { "加标签" },
+                    if has_label {
+                        ui_lang.tb_edit_label()
+                    } else {
+                        ui_lang.tb_add_label()
+                    },
                     false,
                     Rc::new(move |window, cx| on_edit_lbl(edge_id, window, cx)),
                 ))
@@ -841,7 +848,7 @@ pub fn render_floating_toolbar(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(text_primary)
-                                .child("反转"),
+                                .child(ui_lang.tb_reverse()),
                         ),
                 );
         }

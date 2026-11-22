@@ -11,6 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::i18n::{Lang, LanguagePreference};
+
 use super::types::{Corner, TextSize};
 
 /// Current global settings schema version.
@@ -47,16 +49,20 @@ impl SignaturePlatform {
     ];
 
     pub const fn label(self) -> &'static str {
+        self.label_for(Lang::Zh)
+    }
+
+    pub const fn label_for(self, lang: Lang) -> &'static str {
         match self {
-            Self::YouTube => "YouTube",
-            Self::X => "𝕏",
-            Self::Bilibili => "B 站",
-            Self::Douyin => "抖音",
-            Self::Xiaohongshu => "小红书",
-            Self::Website => "网站",
-            Self::Email => "邮箱",
-            Self::TextOnly => "仅文字",
-            Self::Custom => "自定义",
+            Self::YouTube => lang.platform_youtube(),
+            Self::X => lang.platform_x(),
+            Self::Bilibili => lang.platform_bilibili(),
+            Self::Douyin => lang.platform_douyin(),
+            Self::Xiaohongshu => lang.platform_xiaohongshu(),
+            Self::Website => lang.platform_website(),
+            Self::Email => lang.platform_email(),
+            Self::TextOnly => lang.platform_text_only(),
+            Self::Custom => lang.platform_custom(),
         }
     }
 
@@ -169,6 +175,8 @@ pub struct RecentFileEntry {
 pub struct AppSettings {
     #[serde(default = "default_settings_version")]
     pub version: u32,
+    #[serde(default)]
+    pub language: LanguagePreference,
     #[serde(default = "default_true")]
     pub reopen_last_board: bool,
     #[serde(default)]
@@ -185,6 +193,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            language: LanguagePreference::default(),
             reopen_last_board: true,
             last_opened_path: None,
             recent_files: Vec::new(),
@@ -316,18 +325,12 @@ pub fn unix_now_secs() -> u64 {
 
 /// Format a relative Chinese timestamp for the Welcome window recent list (cross-platform, zero deps).
 pub fn format_relative_time(epoch_secs: u64, now_secs: u64) -> String {
-    let diff = now_secs.saturating_sub(epoch_secs);
-    if diff < 60 {
-        "刚刚".to_string()
-    } else if diff < 3600 {
-        format!("{} 分钟前", diff / 60)
-    } else if diff < 86_400 {
-        format!("{} 小时前", diff / 3600)
-    } else if diff < 172_800 {
-        "昨天".to_string()
-    } else {
-        format!("{} 天前", diff / 86_400)
-    }
+    format_relative_time_for(epoch_secs, now_secs, Lang::Zh)
+}
+
+/// Format a localized relative timestamp for the Welcome window recent list.
+pub fn format_relative_time_for(epoch_secs: u64, now_secs: u64, lang: Lang) -> String {
+    lang.relative_time(epoch_secs, now_secs)
 }
 
 const fn default_true() -> bool {
@@ -406,5 +409,27 @@ mod tests {
         assert_eq!(s2.recent_files[0].name, "重命名后的画布");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_language_defaults_to_system_and_roundtrips() {
+        // Legacy settings.json without `language` field must deserialize cleanly to `System`.
+        let legacy: AppSettings = serde_json::from_str(r#"{"version":1,"reopen_last_board":true}"#)
+            .expect("parse legacy settings");
+        assert_eq!(legacy.language, LanguagePreference::System);
+
+        let mut cfg = AppSettings {
+            language: LanguagePreference::En,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains("\"language\":\"en\""));
+        let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.language, LanguagePreference::En);
+
+        cfg.language = LanguagePreference::Zh;
+        let decoded_zh: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded_zh.language, LanguagePreference::Zh);
     }
 }

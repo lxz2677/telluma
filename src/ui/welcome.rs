@@ -14,11 +14,11 @@ use gpui::{
 };
 
 use crate::engine::peek_archive_meta;
-use crate::model::{RecentFileEntry, format_relative_time, unix_now_secs};
+use crate::model::{RecentFileEntry, format_relative_time_for, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
-    current_ui_theme, global_settings, global_ui_theme, open_canvas_from_path,
+    current_lang, current_ui_theme, global_settings, global_ui_theme, open_canvas_from_path,
     open_new_empty_canvas, open_sample_canvas, open_settings_window,
 };
 use super::icons::{icon_settings, icon_telluma_logo};
@@ -115,11 +115,12 @@ impl WelcomeView {
     }
 
     fn on_open(&mut self, _: &WelcomeOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开 Telluma 画布".into()),
+            prompt: Some(lang.prompt_open_board().into()),
         });
         let win_handle = window.window_handle();
         self._open_dialog_task = Some(cx.spawn(async move |this, cx| {
@@ -164,6 +165,7 @@ impl Focusable for WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = current_lang(cx);
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
@@ -232,7 +234,7 @@ impl Render for WelcomeView {
                     .mb(px(28.0))
                     .text_size(px(13.0))
                     .text_color(ui.text_2)
-                    .child("把一件事讲清楚"),
+                    .child(lang.welcome_tagline()),
             )
             // Primary: 新建画布 ⌘N (220x36)
             .child(
@@ -259,7 +261,7 @@ impl Render for WelcomeView {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(gpui::white())
-                            .child("新建画布"),
+                            .child(lang.welcome_new_board()),
                     )
                     .child(
                         div()
@@ -294,7 +296,7 @@ impl Render for WelcomeView {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text)
-                            .child("打开…"),
+                            .child(lang.welcome_open()),
                     )
                     .child(
                         div()
@@ -303,7 +305,7 @@ impl Render for WelcomeView {
                             .child("⌘O"),
                     ),
             )
-            // Tertiary: 打开示例画布
+            // Tertiary: 打开使用指南
             .child(
                 div()
                     .id("welcome-sample-btn")
@@ -323,7 +325,7 @@ impl Render for WelcomeView {
                             }
                         }),
                     )
-                    .child("打开使用指南"),
+                    .child(lang.welcome_open_guide()),
             )
             // Bottom-left Settings entry
             .child(
@@ -349,7 +351,7 @@ impl Render for WelcomeView {
                         div()
                             .text_size(px(12.0))
                             .text_color(ui.text_3)
-                            .child("设置…"),
+                            .child(lang.welcome_settings()),
                     ),
             );
 
@@ -377,21 +379,21 @@ impl Render for WelcomeView {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ui.text_2)
-                            .child("还没有最近打开的画布"),
+                            .child(lang.welcome_recent_empty_title()),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(ui.text_3)
-                            .child("点击左侧「新建画布」或「打开示例画布」开始"),
+                            .child(lang.welcome_recent_empty_hint()),
                     ),
             );
         } else {
             for (idx, entry) in self.recents.iter().enumerate() {
                 let path = entry.path.clone();
                 let thumb = self.thumbs.get(&entry.path).cloned();
-                let rel_time = format_relative_time(entry.last_opened_epoch_secs, now);
-                let subtitle = format!("{rel_time} · {} 步", entry.step_count);
+                let rel_time = format_relative_time_for(entry.last_opened_epoch_secs, now, lang);
+                let subtitle = lang.welcome_recent_meta(&rel_time, entry.step_count);
 
                 let thumb_box = if let Some(img) = thumb {
                     div()
@@ -503,7 +505,7 @@ impl Render for WelcomeView {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui.text_3)
-                    .child("最近打开"),
+                    .child(lang.welcome_recent_heading()),
             )
             .when_some(self.error_message.clone(), |el, msg| {
                 el.child(

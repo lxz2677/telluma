@@ -204,6 +204,26 @@ pub fn compute_max_16_9_rect(
     (x, y, w, h)
 }
 
+/// Detect the operating system's preferred UI language (`NSLocale.preferredLanguages` on macOS,
+/// POSIX locale env vars on other platforms).
+pub fn system_language() -> crate::i18n::Lang {
+    #[cfg(target_os = "macos")]
+    {
+        mac::system_language()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var)
+                && !val.trim().is_empty()
+            {
+                return crate::i18n::Lang::parse_locale_tag(&val);
+            }
+        }
+        crate::i18n::Lang::En
+    }
+}
+
 /// Read the operating system's current accent color (`NSColor.controlAccentColor` on macOS).
 /// Returns `None` when unavailable so callers fall back cleanly to `#007AFF`.
 pub fn system_accent_color() -> Option<Hsla> {

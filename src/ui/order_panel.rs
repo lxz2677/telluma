@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::engine::EditorState;
+use crate::i18n::Lang;
 use crate::model::{Board, Node, NodeContent, NodeId};
 use crate::theme::UiTheme;
 
@@ -187,6 +188,7 @@ pub struct OrderPanelCallbacks {
 pub fn render_order_toggle_pill(
     step_count: usize,
     ui: &UiTheme,
+    lang: Lang,
     on_open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover_bg = ui.hover;
@@ -229,7 +231,7 @@ pub fn render_order_toggle_pill(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui.text)
-                .child("播放顺序"),
+                .child(lang.order_panel_title()),
         )
         .when(step_count > 0, |el| {
             el.child(
@@ -254,6 +256,7 @@ pub fn render_order_panel(
     active_drag: Option<&OrderDragState>,
     layout: Rc<RefCell<OrderPanelLayout>>,
     ui: &UiTheme,
+    lang: Lang,
     cb: OrderPanelCallbacks,
 ) -> AnyElement {
     let accent = ui.accent;
@@ -340,14 +343,14 @@ pub fn render_order_panel(
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ui.text)
-                        .child("播放顺序"),
+                        .child(lang.order_panel_title()),
                 )
                 .when(!board.steps.is_empty(), |el| {
                     el.child(
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child(format!("{} 步", board.steps.len())),
+                            .child(lang.order_steps_badge(board.steps.len())),
                     )
                 }),
         )
@@ -382,7 +385,7 @@ pub fn render_order_panel(
                     .text_size(px(12.5))
                     .line_height(px(19.0))
                     .text_color(ui.text_3)
-                    .child("放下第一个节点后，这里会按播放顺序列出来"),
+                    .child(lang.order_panel_empty()),
             )
             .into_any_element()
     } else {
@@ -422,7 +425,7 @@ pub fn render_order_panel(
                 gpui::transparent_black()
             };
 
-            let step_label = build_step_drag_label(board, step_idx, group);
+            let step_label = build_step_drag_label(board, step_idx, group, lang);
             let cb_click_step = on_click_step.clone();
             let cb_press_step = on_press_step.clone();
             let step_layout = layout.clone();
@@ -454,7 +457,7 @@ pub fn render_order_panel(
                 };
                 let is_sel = editor.is_node_selected(nid);
                 let is_chip_dragged = dragging_node == Some(nid);
-                let label = node_chip_label(node);
+                let label = node_chip_label(node, lang);
 
                 let cb_press_n = on_press_node.clone();
                 let chip_layout = layout.clone();
@@ -672,24 +675,24 @@ pub fn render_order_drag_ghost(drag: &OrderDragState, ui: &UiTheme) -> AnyElemen
         .into_any_element()
 }
 
-fn node_chip_label(node: &Node) -> String {
+fn node_chip_label(node: &Node, lang: Lang) -> String {
     let name = node.display_name();
     if !name.is_empty() {
         return name;
     }
     match node.content {
-        NodeContent::Text { .. } => "文本卡片".to_string(),
-        NodeContent::Image { .. } => "图片".to_string(),
-        NodeContent::Code { .. } => "代码块".to_string(),
-        NodeContent::Sticky { .. } => "便签".to_string(),
+        NodeContent::Text { .. } => lang.order_node_fallback_text().to_string(),
+        NodeContent::Image { .. } => lang.order_node_fallback_image().to_string(),
+        NodeContent::Code { .. } => lang.order_node_fallback_code().to_string(),
+        NodeContent::Sticky { .. } => lang.order_node_fallback_sticky().to_string(),
     }
 }
 
-fn build_step_drag_label(board: &Board, step_idx: usize, group: &[NodeId]) -> String {
+fn build_step_drag_label(board: &Board, step_idx: usize, group: &[NodeId], lang: Lang) -> String {
     if group.len() == 1
         && let Some(node) = board.node(group[0])
     {
-        return format!("{} · {}", step_idx + 1, node_chip_label(node));
+        return format!("{} · {}", step_idx + 1, node_chip_label(node, lang));
     }
-    format!("第 {} 步（{} 张卡片）", step_idx + 1, group.len())
+    lang.order_drag_step_label(step_idx + 1, group.len())
 }

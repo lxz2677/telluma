@@ -15,6 +15,7 @@ use std::hash::{Hash, Hasher};
 use gpui::{FontWeight, Hsla, Rgba, Window};
 
 use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
+use crate::i18n::Lang;
 use crate::model::{Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, parse_card_markdown};
 use crate::platform::{
     BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, measure_text_block,
@@ -82,6 +83,7 @@ struct CardPlan {
 /// Session-wide cache of unified card plans, GPU card surfaces, and standalone label textures.
 #[derive(Default)]
 pub struct CardTextureCache {
+    lang: Lang,
     plan_hashes: HashMap<NodeId, u64>,
     plans: HashMap<NodeId, CardPlan>,
     cards: HashMap<(NodeId, RasterTier), BakedCard>,
@@ -91,6 +93,11 @@ pub struct CardTextureCache {
 impl CardTextureCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Update active UI language used for localized placeholders (e.g. empty image cards).
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
     }
 
     /// Natural minimum height required by `id`'s content (ignoring `node.min_h`).
@@ -154,8 +161,9 @@ impl CardTextureCache {
 
         // 2. Recompute plans only for new or content-modified nodes.
         let mut rects = HashMap::with_capacity(board.nodes.len());
+        let lang = self.lang;
         for node in &board.nodes {
-            let content_hash = hash_node_visual_content(node, template, image_dims);
+            let content_hash = hash_node_visual_content(node, template, image_dims, lang);
             let needs_rebuild = self.plan_hashes.get(&node.id) != Some(&content_hash);
             if needs_rebuild {
                 self.plans.remove(&node.id);
@@ -181,8 +189,9 @@ impl CardTextureCache {
         image_dims: &HashMap<String, (u32, u32)>,
     ) -> HashMap<NodeId, Rect> {
         let mut rects = HashMap::with_capacity(board.nodes.len());
+        let lang = self.lang;
         for node in &board.nodes {
-            let content_hash = hash_node_visual_content(node, template, image_dims);
+            let content_hash = hash_node_visual_content(node, template, image_dims, lang);
             self.plan_hashes.insert(node.id, content_hash);
             let plan = self.ensure_plan(node, template, highlight_cache, image_dims);
             rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
@@ -267,9 +276,10 @@ impl CardTextureCache {
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
         image_dims: &HashMap<String, (u32, u32)>,
     ) -> &CardPlan {
+        let lang = self.lang;
         self.plans.entry(node.id).or_insert_with(|| {
             let code_lines = highlight_cache.get(&node.id).map(Vec::as_slice);
-            build_card_plan(node, template, code_lines, image_dims)
+            build_card_plan(node, template, code_lines, image_dims, lang)
         })
     }
 }
@@ -285,6 +295,7 @@ fn build_card_plan(
     template: &Template,
     code_lines: Option<&[Vec<CodeSpan>]>,
     image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
 ) -> CardPlan {
     match &node.content {
         NodeContent::Text { size, markdown, .. } => plan_text_card(node, *size, markdown, template),
@@ -295,7 +306,7 @@ fn build_card_plan(
             let dims = asset
                 .as_deref()
                 .and_then(|key| image_dims.get(key).copied());
-            plan_image_card(node, markdown, dims, template)
+            plan_image_card(node, markdown, dims, template, lang)
         }
         NodeContent::Code {
             lang,
@@ -897,6 +908,7 @@ fn plan_image_card(
     markdown: &str,
     image_dims: Option<(u32, u32)>,
     template: &Template,
+    lang: Lang,
 ) -> CardPlan {
     let style = template.card_style(&node.style);
     let m = &template.image_metrics;
@@ -967,10 +979,11 @@ fn plan_image_card(
     });
 
     if image_dims.is_none() {
+        let placeholder = lang.inline_image_placeholder();
         let label_color = hsla_to_rgba(style.tag);
         let label_lh = 13.0 * 1.35;
         let (lw, lh) = measure_text_block(&TextRasterSpec {
-            text: "图片",
+            text: placeholder,
             mono: false,
             font_size: 13.0,
             font_weight: FontWeight::NORMAL.0,
@@ -986,7 +999,7 @@ fn plan_image_card(
             max_width: None,
             clip_width: None,
             align_right_to: None,
-            text: "图片".into(),
+            text: placeholder.into(),
             mono: false,
             font_size: 13.0,
             font_weight: FontWeight::NORMAL.0,
@@ -1452,6 +1465,7 @@ fn hash_node_visual_content(
     node: &Node,
     template: &Template,
     image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     template.id.hash(&mut h);
@@ -1474,10 +1488,13 @@ fn hash_node_visual_content(
         } => {
             2u8.hash(&mut h);
             asset.hash(&mut h);
-            asset
+            let dims = asset
                 .as_deref()
-                .and_then(|k| image_dims.get(k).copied())
-                .hash(&mut h);
+                .and_then(|k| image_dims.get(k).copied());
+            dims.hash(&mut h);
+            if dims.is_none() {
+                lang.hash(&mut h);
+            }
             markdown.hash(&mut h);
         }
         NodeContent::Code {
@@ -1497,4 +1514,63 @@ fn hash_node_visual_content(
         }
     }
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::sample::{guide_board_for, sample_free_id, sample_node_id};
+
+    #[test]
+    fn localized_guide_boards_have_no_overlapping_cards_and_fit_inside_frame() {
+        let template = Template::beige();
+        let highlights = HashMap::new();
+        let image_dims = HashMap::new();
+
+        for lang in [Lang::Zh, Lang::En] {
+            let board = guide_board_for(lang);
+            let mut cache = CardTextureCache::new();
+            cache.set_lang(lang);
+            let rects = cache.node_rects(&board, &template, &highlights, &image_dims);
+
+            // 1. Verify zero card-to-card overlap with >= 24px gap.
+            for (i, a) in board.nodes.iter().enumerate() {
+                let ra = rects[&a.id];
+                for b in &board.nodes[i + 1..] {
+                    let rb = rects[&b.id];
+                    let pad = 24.0;
+                    let overlaps = ra.x < rb.right() + pad
+                        && ra.right() + pad > rb.x
+                        && ra.y < rb.bottom() + pad
+                        && ra.bottom() + pad > rb.y;
+                    assert!(
+                        !overlaps,
+                        "guide_board({lang:?}) cards {:?} ({ra:?}) and {:?} ({rb:?}) overlap or are too close",
+                        a.id, b.id
+                    );
+                }
+            }
+
+            // 2. Verify workflow cards (2, 3, 4) fit comfortably inside the wrapping frame (100).
+            let frame = board
+                .free(sample_free_id(100))
+                .expect("guide board must contain workflow frame");
+            let frame_right = frame.x + frame.w;
+            let frame_bottom = frame.y + frame.h;
+            for idx in [2u128, 3, 4] {
+                let r = rects[&sample_node_id(idx)];
+                assert!(
+                    r.x >= frame.x + 20.0
+                        && r.right() <= frame_right - 20.0
+                        && r.y >= frame.y + 30.0
+                        && r.bottom() <= frame_bottom - 20.0,
+                    "guide_board({lang:?}) card {idx} ({r:?}) overflows frame ({}, {}, {}, {})",
+                    frame.x,
+                    frame.y,
+                    frame_right,
+                    frame_bottom
+                );
+            }
+        }
+    }
 }

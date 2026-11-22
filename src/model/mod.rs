@@ -17,6 +17,6 @@ pub use markdown::{
 pub use settings::{
     AppSettings, MAX_RECENT_FILES, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION,
     SignatureItem, SignatureLayout, SignaturePlatform, SignatureSettings, format_relative_time,
-    unix_now_secs,
+    format_relative_time_for, unix_now_secs,
 };
 pub use types::{CodeLang, Corner, CropRect, ShapeKind, Side, StyleId, TemplateId, TextSize};
