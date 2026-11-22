@@ -60,6 +60,8 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$DIST_DI
 cp "$ROOT_DIR/target/release/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+mkdir -p "$APP_BUNDLE/Contents/Resources/skills/telluma"
+cp "$ROOT_DIR/skills/telluma/SKILL.md" "$APP_BUNDLE/Contents/Resources/skills/telluma/SKILL.md"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 sed \

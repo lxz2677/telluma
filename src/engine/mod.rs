@@ -6,6 +6,7 @@ pub mod export_html;
 pub mod geometry;
 pub mod highlight;
 pub mod history;
+pub mod layout;
 pub mod ops;
 pub mod player;
 pub mod storage;
@@ -39,6 +40,10 @@ pub use highlight::{
     highlight_code_lines, is_safe_link_url, parse_inline_markup,
 };
 pub use history::{History, MAX_HISTORY_LEN};
+pub use layout::{
+    LayoutAnchors, LayoutMode, apply_layout, default_node_width, estimate_node_height,
+    infer_existing_frame_wraps,
+};
 pub use ops::BoardStore;
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
 pub use storage::{

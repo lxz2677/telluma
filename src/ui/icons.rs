@@ -609,6 +609,34 @@ pub fn icon_tab_play(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Settings tab icon: Agent Integration (`Agent 接入`) — crisp SF-Symbols-style sparkles.
+pub fn icon_tab_agent(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Primary 4-point sparkle centered around (10.5, 12.0)
+        pb.move_to(norm(b, 10.5, 4.4));
+        pb.curve_to(norm(b, 16.8, 12.0), norm(b, 11.4, 11.1));
+        pb.curve_to(norm(b, 10.5, 19.6), norm(b, 11.4, 12.9));
+        pb.curve_to(norm(b, 4.2, 12.0), norm(b, 9.6, 12.9));
+        pb.curve_to(norm(b, 10.5, 4.4), norm(b, 9.6, 11.1));
+        pb.close();
+
+        // Secondary small top-right cross-sparkle at (18.0, 6.5)
+        pb.move_to(norm(b, 18.0, 4.2));
+        pb.line_to(norm(b, 18.0, 8.8));
+        pb.move_to(norm(b, 15.7, 6.5));
+        pb.line_to(norm(b, 20.3, 6.5));
+
+        // Subtle accent dot at bottom-right (18.2, 17.5)
+        pb.move_to(norm(b, 18.1, 17.5));
+        pb.line_to(norm(b, 18.3, 17.5));
+
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Decode a custom signature icon file on disk into a GPU [`RenderImage`].
 pub fn decode_icon_file(path: &Path, svg_renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
     let bytes = std::fs::read(path).ok()?;

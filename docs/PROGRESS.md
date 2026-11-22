@@ -17,11 +17,11 @@
 | **Phase 6** | macOS 原生平台层（系统强调色监听、最大 16:9 窗口 `⌥⌘R`、播放隐藏鼠标）+ 快捷键总览 `⌘/` + 播放丝滑预热与编辑打磨 | ✅ 完成 | `24ab482` |
 | **Phase 6.5** | 交互式「使用指南」示例画布、锁定成组 (`⌘G`) 与多选对齐分布图标栏、片尾全景单按 `Esc` 退出、程序坞实时图标与 `.telluma` `manifest.json` 版本号 | ✅ 完成 | `3512962` |
 | **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | `10a782e` |
-| **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与使用指南更新） | ✅ 完成 | *(本提交)* |
-| **Phase 9** | Telluma MCP 服务 + 配套 Skill（Agent 从零调用 MCP 生成标准 `.telluma`，**动手前需先详细对齐方案**） | 📋 规划中 | — |
+| **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与 9 色色板/扩展 Markdown） | ✅ 完成 | `cdd8079` |
+| **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo build && cargo test --lib` 保持 **0 warnings，70/70 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，74/74 单元测试全绿**。
 
 ---
 
@@ -107,10 +107,11 @@
     - 导出弹窗支持自由勾选 **`包含画布署名`** 与 **`导出后在浏览器中打开`**；
     - 支持**自由缩放平移与一键归位（方案 A）**：外接鼠标滚轮直接以指针为中心缩放、Mac 触控板双指捏合缩放 + 双指滑动平移、左键拖拽平移、`+`/`-`/`0` 缩放与归位、双击空白/点击缩放比/`Esc`/翻页均丝滑飞回演示轨道，且自由漫游期间保持未播内容不剧透；
     - 支持手机 / 平板触屏手势（双指无级捏合缩放+平移、放大态单指自由拖动、常规态左右滑翻页、双击空白归位、长按全景按钮进入全图幽灵跳转、安全区适配）。
-11. **Telluma MCP 服务 + 配套 Skill（Phase 9，暂未动工，实施前需先对齐详细方案）**：
-    - 定位为让其他 Agent 从零生成一份完整 `.telluma` 画布供用户打开微调，但**绝不让 Agent 手写 `.telluma` ZIP/JSON 包格式**；
-    - 由 Telluma 自身提供 MCP 服务（复用 Rust `model/` + `engine/` 校验、自动排版与标准文件打包），并**必须配套专用 Telluma Skill**（教会 Agent 讲课叙事结构、卡片字数克制、配色与步序节奏）协同工作——仅暴露接口不足以让 Agent 产出高质量画布；
-    - **开始实现 Phase 9 前，先与用户专门对齐 MCP 接口设计与 Skill 规范后再写代码**。
+11. **Telluma 内置 MCP 服务 + 配套 Skill（Phase 9）**：
+    - 通过单一可执行文件 `Telluma --mcp` 直接启动标准 stdio JSON-RPC 2.0 MCP 服务（不启动任何 GUI 窗口），复用 Telluma 自身的 `model/`、`engine/`（自动布局、校验、ZIP 归档、HTML 导出）、CoreText 精确测高与缩略图生成，**绝不让 Agent 手拼 `.telluma` ZIP/JSON**；
+    - 模板能力采用**动态查询**（`list_templates` + `tools/list` 动态枚举），未来新增模板/卡片类型/配色后 Agent 自动感知，无需手改 Skill；
+    - 自动布局引擎支持 4 种模式：`flow_horizontal`（默认左→右）、`flow_vertical`（上→下）、**`radial`（首步居中、其余步骤 360° 放射扩散并自动避碰）** 与 `manual`；
+    - 配套单一真源 `skills/telluma/SKILL.md` 内嵌进二进制（`include_str!`）并随 `.app` Resources 打包，设置窗口新增第 4 个页签 **「Agent 接入」**，支持 Antigravity 一键配置 MCP 与一键安装 Skill，以及通用客户端 JSON/Skill 一键复制。
 
 ---
 
@@ -118,8 +119,9 @@
 
 ```text
 src/
-  main.rs                 应用入口、窗口创建与快捷键注册
+  main.rs                 应用入口、`--mcp` 无头分流、窗口创建与快捷键注册
   lib.rs                  Crate 根模块导出
+  mcp.rs                  内置 stdio MCP 服务端（7 个工具）与 Antigravity 一键接入辅助
   model/                  纯数据结构与序列化（零 GPUI 依赖）
     types.rs              UUID 强类型 ID、枚举、颜色/模板标识
     board.rs              Board / Node / Edge / FreeElement / 校验
@@ -131,6 +133,7 @@ src/
     geometry.rs           贝塞尔连线、自动选边、障碍避让、弧长裁剪
     highlight.rs          Tree-sitter 语法高亮与行内样式解析
     history.rs            撤销/重做快照栈
+    layout.rs             4 模式防重叠自动布局引擎（flow_horizontal / flow_vertical / radial 360° / manual）
     ops.rs                BoardStore（所有文档修改与事务合批入口）
     player.rs             播放模式状态机
     editor.rs             编辑态选择、命中测试、缩放几何、对齐吸附、智能粘贴分类
@@ -145,7 +148,7 @@ src/
   ui/                     GPUI 视图层
     app_state.rs          SettingsStore 全局实体、多窗口协调与 macOS 原生菜单栏
     welcome.rs            880×560 欢迎窗口（新矢量 Logo + 带缩略图最近文件列表）
-    settings_window.rs    720×640 跨平台单实例设置窗口（通用 · 署名 · 播放）
+    settings_window.rs    720×640 跨平台单实例设置窗口（通用 · 署名 · 播放 · Agent 接入）
     thumbnail.rs          480×300 画布 PNG 缩略图生成器
     canvas.rs             CanvasView 主视图（编辑 + 播放 + 标题栏重命名 + 角落署名）
     card_cache.rs         内容哈希 Retina 纹理缓存与 Markdown/Code 排版
@@ -215,8 +218,22 @@ src/
    - [markdown.rs](../src/model/markdown.rs) 与 [highlight.rs](../src/engine/highlight.rs) 扩展支持 **`[文字](url)` 链接与裸网址自动识别**、`*斜体*`、`~~删除线~~`、`==荧光高亮==`、`---` 分割线、`- [ ]` / `- [x]` 任务清单勾选框，并在 [text_field.rs](../src/ui/text_field.rs) 接入**列表回车智能续编**（有序列表自动续号并顺延后续序号、无序列表/清单自动续前缀、空列表项再回车自动退出列表）；
    - [mac.rs](../src/platform/mac.rs)、[card_cache.rs](../src/ui/card_cache.rs) 与 [canvas.rs](../src/ui/canvas.rs) 基于 CoreText 精确计算链接字符热区，支持**客户端播放态直接点击打开外链**、**编辑态 `⌘+点击` 打开外链**，以及**导出 HTML 内原生 `<a target="_blank">` 点击打开**（仅允许 `http://`/`https://`/`mailto:` 安全协议）。
 
+### Phase 9：Telluma 内置 MCP 服务 + 自动布局引擎 + 配套 Skill + 设置「Agent 接入」页签（✅ 已完成）
+1. **纯逻辑自动布局引擎（[src/engine/layout.rs](../src/engine/layout.rs)，零 GPUI 依赖）**：
+   - 支持 4 种布局模式：`flow_horizontal`（左→右叙事流）、`flow_vertical`（上→下阅读流）、**`radial`（第 1 步居中 `(0, 0)`，其余步骤沿 16:9 友好椭圆 360° 顺时针扩散并自动迭代扩径防重叠）** 与 `manual`；
+   - 支持 `Frame` 自动包裹多卡（`wrap_nodes`）、`Label` 自动锚定在目标卡片上方、`Ellipse` 自动圈注目标卡片，以及 `relayout_board` 重排时自动反推已有分组框成员并同步更新位置尺寸。
+2. **单二进制内置 MCP 服务端（[src/mcp.rs](../src/mcp.rs) + [src/main.rs](../src/main.rs)）**：
+   - 启动参数检测 `Telluma --mcp` 后直接进入无头 stdio JSON-RPC 2.0 服务循环，不初始化 GUI；
+   - 暴露 7 个语义化工具：`list_templates`（动态吐出模板、卡片类型、配色槽位、语言与布局模式，随模板演进零漂移）、`create_board`、`inspect_board`、`edit_board`、`relayout_board`、`export_html`、`open_in_telluma`；
+   - 在 macOS 上直接复用 `platform::measure_text_block`（CoreText）与客户端同度规精确测高，并用 `thumbnail::render_board_thumbnail_png` 生成 `480×300` 缩略图，确保 Agent 产出的 `.telluma` 打开即零重叠且在欢迎页直接显示高清预览。
+3. **配套 Telluma Skill 与设置「Agent 接入」页签（[skills/telluma/SKILL.md](../skills/telluma/SKILL.md) + [src/ui/settings_window.rs](../src/ui/settings_window.rs) + [src/ui/icons.rs](../src/ui/icons.rs)）**：
+   - 编写标准 Agent Skill（内嵌于 `TELLUMA_SKILL_MD` 并同步拷贝进 `.app/Contents/Resources/skills/telluma/SKILL.md`），系统教授「先查模板 → 定叙事与布局 → 一卡一件事 → 9 色语义克制 → 校验与交付」工作流；
+   - 设置窗口（`⌘,`）新增第 4 页签 **`Agent 接入`**，支持 **`Antigravity` · `Codex` · `通用 / 其他`** 三目标客户端与 **`全局` · `指定项目`** 范围切换：
+     - Antigravity：全局合并写 `~/.gemini/config/mcp_config.json` + `~/.gemini/config/skills/telluma/SKILL.md`；项目级打包写入 `<项目>/.agents/plugins/telluma/`（`plugin.json` + `mcp_config.json` + `skills/telluma/SKILL.md`）；
+     - Codex：全局/项目级安全合并写入 `config.toml`（保留原有注释与其他配置）与 `.agents/skills/telluma/SKILL.md`；
+     - 通用 / 其他（DeepSeek Harness / Claude Code / Cursor 等）：项目级一键写入 `.mcp.json` + `.agents/skills/telluma/SKILL.md`，支持 `JSON` / `TOML` / `启动命令` 切换复制，并提供「复制给 Agent 自动配置」通用指令。
+
 ### 后续演进方向
-- **Phase 9（动手前先对齐方案）**：Telluma MCP 服务 + 配套 Telluma Skill（让外部 Agent 借助 MCP 接口与 Skill 创作规范从零生成合法且美观的 `.telluma` 画布，后续亦可顺手暴露 `export_html`）；
 - 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；
 - Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
 - 扩展画布模板与更多创作者细节打磨。

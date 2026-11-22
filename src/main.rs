@@ -39,6 +39,11 @@ fn open_requested_boards(paths: Vec<PathBuf>, cx: &mut App) -> bool {
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--mcp") {
+        telluma::mcp::run_stdio_server();
+        return;
+    }
+
     let (open_url_tx, open_url_rx) = async_channel::unbounded::<Vec<PathBuf>>();
 
     let app = gpui_platform::application();

@@ -1,6 +1,6 @@
 //! macOS-style singleton Settings window (`720 × 640`, `⌘,` per `docs/app-shell.md`).
 //!
-//! Three tabs: 通用 (General) · 署名 (Signature) · 播放 (Playback).
+//! Four tabs: 通用 (General) · 署名 (Signature) · 播放 (Playback) · Agent 接入 (Agent).
 //! Reuses `TextField` (`borderless: false`) for signature name/handle inputs and persists every
 //! change immediately to `settings.json` via [`SettingsStore`].
 
@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, BoxShadow, Context, CursorStyle, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, PathPromptOptions, RenderImage, Subscription, Task, Window, WindowControlArea,
-    deferred, div, point, prelude::*, px,
+    App, BoxShadow, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
+    FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, RenderImage, Subscription, Task,
+    Window, WindowControlArea, deferred, div, point, prelude::*, px,
 };
 use uuid::Uuid;
 
 use crate::engine::import_signature_icon;
+use crate::mcp;
 use crate::model::{
     AppSettings, Corner, SignatureItem, SignatureLayout, SignaturePlatform, TextSize,
 };
@@ -23,8 +24,8 @@ use crate::theme::UiTheme;
 
 use super::app_state::{current_ui_theme, global_settings, global_ui_theme};
 use super::icons::{
-    decode_icon_file, icon_chevron_down, icon_platform, icon_tab_general, icon_tab_play,
-    icon_tab_signature, icon_trash, icon_upload, render_icon_image,
+    decode_icon_file, icon_chevron_down, icon_platform, icon_tab_agent, icon_tab_general,
+    icon_tab_play, icon_tab_signature, icon_trash, icon_upload, render_icon_image,
 };
 use super::text_field::{EnterMode, TextField, TextFieldConfig, TextFieldEvent};
 
@@ -34,6 +35,7 @@ pub enum SettingsTab {
     General,
     Signature,
     Playback,
+    Agent,
 }
 
 impl SettingsTab {
@@ -42,6 +44,7 @@ impl SettingsTab {
             Self::General => "通用",
             Self::Signature => "署名",
             Self::Playback => "播放",
+            Self::Agent => "Agent 接入",
         }
     }
 }
@@ -65,7 +68,18 @@ pub struct SettingsView {
     custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// Brief inline error notice (e.g. unsupported icon format).
     sig_error: Option<String>,
+    /// Selected target client on the `Agent 接入` tab.
+    agent_client: mcp::AgentClient,
+    /// Selected install scope (`Global` or `Project`) on the `Agent 接入` tab.
+    agent_scope: mcp::AgentScope,
+    /// Chosen project folder when `agent_scope == AgentScope::Project`.
+    agent_project_dir: Option<PathBuf>,
+    /// Active manual snippet format (`JSON` / `TOML` / `Command`).
+    agent_snippet_fmt: mcp::SnippetFormat,
+    /// Inline feedback banner for Agent MCP / Skill install & copy actions: `(is_ok, message)`.
+    agent_notice: Option<(bool, String)>,
     _icon_picker_task: Option<Task<()>>,
+    _project_picker_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
     _theme_sub: Option<Subscription>,
 }
@@ -80,7 +94,13 @@ impl SettingsView {
             open_platform_dropdown: None,
             custom_icons: HashMap::new(),
             sig_error: None,
+            agent_client: mcp::AgentClient::Antigravity,
+            agent_scope: mcp::AgentScope::Global,
+            agent_project_dir: None,
+            agent_snippet_fmt: mcp::SnippetFormat::Json,
+            agent_notice: None,
             _icon_picker_task: None,
+            _project_picker_task: None,
             _settings_sub: None,
             _theme_sub: None,
         };
@@ -1082,6 +1102,1187 @@ impl SettingsView {
                     .child("界面强调色跟随 macOS「系统设置 › 外观 › 强调色」。"),
             )
     }
+
+    /// Open native macOS directory picker for project-scoped Agent MCP / Skill installation.
+    fn pick_agent_project_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择要接入 Telluma 的项目文件夹".into()),
+        });
+        self._project_picker_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.agent_project_dir = Some(dir);
+                view.agent_notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn render_agent_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let ui = self.ui_theme;
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let ok_fg: gpui::Hsla = gpui::rgb(0x1f7a4c).into();
+        let ok_bg: gpui::Hsla = ok_fg.opacity(0.11);
+        let err_fg: gpui::Hsla = gpui::rgb(0xd93838).into();
+
+        let exe_path = mcp::resolved_mcp_executable_path();
+        let client = self.agent_client;
+        let scope = self.agent_scope;
+        let project_dir = self.agent_project_dir.clone();
+
+        let status_badge = |installed: bool, on_label: &'static str, off_label: &'static str| {
+            div()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded_full()
+                .bg(if installed { ok_bg } else { ui.window_bg })
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if installed { ok_fg } else { ui.text_3 })
+                .child(if installed { on_label } else { off_label })
+        };
+
+        let make_action_btn = |id: &'static str,
+                               label: &'static str,
+                               primary: bool,
+                               disabled: bool,
+                               on_click: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>| {
+            div()
+                .id(id)
+                .h(px(28.0))
+                .px(px(12.0))
+                .rounded(px(7.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .when(disabled, |el| {
+                    el.bg(ui.window_bg)
+                        .border_1()
+                        .border_color(ui.border)
+                        .text_color(ui.text_3.opacity(0.55))
+                })
+                .when(!disabled && primary, |el| {
+                    el.bg(accent)
+                        .text_color(gpui::white())
+                        .hover(move |s| s.bg(accent.opacity(0.88)))
+                })
+                .when(!disabled && !primary, |el| {
+                    el.bg(ui.window_bg)
+                        .border_1()
+                        .border_color(ui.border)
+                        .text_color(ui.text)
+                        .hover(move |s| s.bg(hover_bg))
+                })
+                .when(!disabled, |el| {
+                    el.cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(MouseButton::Left, on_click)
+                })
+                .child(label)
+        };
+
+        // 1. Target client segmented control
+        let clients = [
+            ("Antigravity", mcp::AgentClient::Antigravity),
+            ("Codex", mcp::AgentClient::Codex),
+            ("通用 / 其他", mcp::AgentClient::Generic),
+        ];
+        let mut client_seg = div()
+            .flex()
+            .flex_row()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ui.window_bg)
+            .gap(px(2.0));
+        for (idx, (lbl, c)) in clients.into_iter().enumerate() {
+            let active = client == c;
+            client_seg = client_seg.child(
+                div()
+                    .id(("agent-client-seg", idx))
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.agent_client = c;
+                            this.agent_notice = None;
+                            // Sync manual snippet preview format to match selected client
+                            this.agent_snippet_fmt = match c {
+                                mcp::AgentClient::Codex => mcp::SnippetFormat::Toml,
+                                mcp::AgentClient::Antigravity | mcp::AgentClient::Generic => {
+                                    mcp::SnippetFormat::Json
+                                }
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(lbl),
+            );
+        }
+
+        // 2. Scope segmented control (Global vs Project)
+        let scopes = [
+            ("全局", mcp::AgentScope::Global),
+            ("指定项目", mcp::AgentScope::Project),
+        ];
+        let mut scope_seg = div()
+            .flex()
+            .flex_row()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ui.window_bg)
+            .gap(px(2.0));
+        for (idx, (lbl, sc)) in scopes.into_iter().enumerate() {
+            let active = scope == sc;
+            scope_seg = scope_seg.child(
+                div()
+                    .id(("agent-scope-seg", idx))
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.agent_scope = sc;
+                            this.agent_notice = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(lbl),
+            );
+        }
+
+        // 3. Build Card 1 body dynamically according to (client, scope)
+        let mut setup_card = settings_card(ui)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child("目标客户端"),
+                    )
+                    .child(client_seg),
+            )
+            .child(div().w_full().h(px(1.0)).bg(ui.separator))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child("生效范围"),
+                    )
+                    .child(scope_seg),
+            );
+
+        // Optional project folder selector row when scope == Project
+        if scope == mcp::AgentScope::Project {
+            let folder_text = project_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "尚未选择项目文件夹".to_string());
+            let has_folder = project_dir.is_some();
+
+            setup_card = setup_card
+                .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(ui.window_bg)
+                                .border_1()
+                                .border_color(ui.border)
+                                .overflow_hidden()
+                                .text_size(px(12.0))
+                                .text_color(if has_folder { ui.text } else { ui.text_3 })
+                                .child(folder_text),
+                        )
+                        .child(make_action_btn(
+                            "agent-pick-project",
+                            if has_folder { "更换目录…" } else { "选择项目文件夹…" },
+                            !has_folder,
+                            false,
+                            Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.pick_agent_project_dir(cx);
+                            })),
+                        )),
+                );
+        }
+
+        setup_card = setup_card.child(div().w_full().h(px(1.0)).bg(ui.separator));
+
+        match (client, scope) {
+            (mcp::AgentClient::Antigravity, mcp::AgentScope::Global) => {
+                let mcp_installed = mcp::is_antigravity_mcp_installed();
+                let skill_installed = mcp::is_antigravity_skill_installed();
+                let exe_clone = exe_path.clone();
+
+                setup_card = setup_card
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("Telluma MCP 服务"),
+                                            )
+                                            .child(status_badge(mcp_installed, "已配置", "未配置")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("安全合并写入 ~/.gemini/config/mcp_config.json，保留其余 MCP 服务。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-agy-global-mcp",
+                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                !mcp_installed,
+                                false,
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    match mcp::install_antigravity_mcp_config(&exe_clone) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!(
+                                                    "已写入 {}，刷新或重启 Antigravity MCP 即可生效。",
+                                                    path.display()
+                                                ),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("Telluma 创作 Skill"),
+                                            )
+                                            .child(status_badge(skill_installed, "已安装", "未安装")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("写入 ~/.gemini/config/skills/telluma/SKILL.md，教 Agent 叙事结构与布局。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-agy-global-skill",
+                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                !skill_installed,
+                                false,
+                                Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    match mcp::install_antigravity_skill() {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已安装 Telluma Skill 到 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    );
+            }
+            (mcp::AgentClient::Antigravity, mcp::AgentScope::Project) => {
+                let installed = project_dir
+                    .as_deref()
+                    .is_some_and(mcp::is_antigravity_project_plugin_installed);
+                let dir_clone = project_dir.clone();
+                let exe_clone = exe_path.clone();
+
+                setup_card = setup_card.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(ui.text)
+                                                .child("项目级 Plugin（MCP + Skill 打包）"),
+                                        )
+                                        .when(project_dir.is_some(), |el| {
+                                            el.child(status_badge(installed, "已安装", "未安装"))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(ui.text_3)
+                                        .child("安装到 <项目>/.agents/plugins/telluma/，仅在打开该项目时生效，不污染全局环境。"),
+                                ),
+                        )
+                        .child(make_action_btn(
+                            "agent-agy-project-plugin",
+                            if installed { "更新项目插件" } else { "一键安装到项目" },
+                            !installed,
+                            dir_clone.is_none(),
+                            Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let Some(dir) = dir_clone.as_deref() else {
+                                    return;
+                                };
+                                match mcp::install_antigravity_project_plugin(dir, &exe_clone) {
+                                    Ok(path) => {
+                                        this.agent_notice = Some((
+                                            true,
+                                            format!(
+                                                "已安装项目插件到 {}，在该项目打开 Antigravity 即可自动生效。",
+                                                path.display()
+                                            ),
+                                        ));
+                                    }
+                                    Err(err) => this.agent_notice = Some((false, err)),
+                                }
+                                cx.notify();
+                            })),
+                        )),
+                );
+            }
+            (mcp::AgentClient::Codex, mcp::AgentScope::Global) => {
+                let mcp_installed = mcp::is_codex_global_mcp_installed();
+                let skill_installed = mcp::is_codex_global_skill_installed();
+                let exe_clone = exe_path.clone();
+
+                setup_card = setup_card
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("Codex MCP 服务"),
+                                            )
+                                            .child(status_badge(mcp_installed, "已配置", "未配置")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("安全合并写入 ~/.codex/config.toml（保留原有注释与其他配置）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-codex-global-mcp",
+                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                !mcp_installed,
+                                false,
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    match mcp::install_codex_global_mcp_config(&exe_clone) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已写入 {}，重启 Codex 会话即可生效。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("Telluma 创作 Skill"),
+                                            )
+                                            .child(status_badge(skill_installed, "已安装", "未安装")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("写入 ~/.agents/skills/telluma/SKILL.md（开放标准全局目录）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-codex-global-skill",
+                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                !skill_installed,
+                                false,
+                                Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    match mcp::install_codex_global_skill() {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已安装 Telluma Skill 到 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    );
+            }
+            (mcp::AgentClient::Codex, mcp::AgentScope::Project) => {
+                let mcp_installed = project_dir
+                    .as_deref()
+                    .is_some_and(|d| mcp::is_codex_mcp_installed_at(&mcp::codex_project_mcp_config_path(d)));
+                let skill_installed = project_dir
+                    .as_deref()
+                    .is_some_and(|d| mcp::standard_project_skill_path(d).is_file());
+                let dir_mcp = project_dir.clone();
+                let dir_skill = project_dir.clone();
+                let exe_clone = exe_path.clone();
+
+                setup_card = setup_card
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("项目级 Codex MCP"),
+                                            )
+                                            .when(project_dir.is_some(), |el| {
+                                                el.child(status_badge(mcp_installed, "已配置", "未配置"))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("合并写入 <项目>/.codex/config.toml（仅在受信任的该项目生效）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-codex-project-mcp",
+                                if mcp_installed { "更新配置" } else { "一键配置" },
+                                !mcp_installed,
+                                dir_mcp.is_none(),
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let Some(dir) = dir_mcp.as_deref() else {
+                                        return;
+                                    };
+                                    match mcp::install_codex_project_mcp_config(dir, &exe_clone) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已写入项目 Codex 配置 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("项目级 Skill"),
+                                            )
+                                            .when(project_dir.is_some(), |el| {
+                                                el.child(status_badge(skill_installed, "已安装", "未安装"))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("写入 <项目>/.agents/skills/telluma/SKILL.md（开放标准，多客户端通用）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-codex-project-skill",
+                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                !skill_installed,
+                                dir_skill.is_none(),
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let Some(dir) = dir_skill.as_deref() else {
+                                        return;
+                                    };
+                                    match mcp::install_project_skill(dir) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已安装项目 Skill 到 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    );
+            }
+            (mcp::AgentClient::Generic, mcp::AgentScope::Global) => {
+                let exe_clone = exe_path.clone();
+                setup_card = setup_card.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ui.text)
+                                        .child("适配 DeepSeek Harness / Claude Code / Cursor / 任意新框架"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(ui.text_3)
+                                        .child("不同客户端全局路径各异：直接点右侧复制配置指令发给你的 Agent，由它按自身规范完成配置；或切到「指定项目」写入标准文件。"),
+                                ),
+                        )
+                        .child(make_action_btn(
+                            "agent-generic-bootstrap",
+                            "复制给 Agent 自动配置",
+                            true,
+                            false,
+                            Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let prompt = mcp::build_agent_bootstrap_prompt(&exe_clone, None);
+                                cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                                this.agent_notice = Some((
+                                    true,
+                                    "已复制通用配置指令，直接粘贴发给你的 Agent 即可自动完成接入。".into(),
+                                ));
+                                cx.notify();
+                            })),
+                        )),
+                );
+            }
+            (mcp::AgentClient::Generic, mcp::AgentScope::Project) => {
+                let mcp_installed = project_dir
+                    .as_deref()
+                    .is_some_and(|d| mcp::is_json_mcp_installed_at(&mcp::generic_project_mcp_config_path(d)));
+                let skill_installed = project_dir
+                    .as_deref()
+                    .is_some_and(|d| mcp::standard_project_skill_path(d).is_file());
+                let dir_mcp = project_dir.clone();
+                let dir_skill = project_dir.clone();
+                let exe_clone = exe_path.clone();
+
+                setup_card = setup_card
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("标准项目 MCP（.mcp.json）"),
+                                            )
+                                            .when(project_dir.is_some(), |el| {
+                                                el.child(status_badge(mcp_installed, "已配置", "未配置"))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("合并写入 <项目>/.mcp.json（Claude Code 及多数开源 Harness 原生支持）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-generic-project-mcp",
+                                if mcp_installed { "更新配置" } else { "一键写入" },
+                                !mcp_installed,
+                                dir_mcp.is_none(),
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let Some(dir) = dir_mcp.as_deref() else {
+                                        return;
+                                    };
+                                    match mcp::install_generic_project_mcp_config(dir, &exe_clone) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已写入 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    )
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(ui.text)
+                                                    .child("通用项目 Skill（.agents/skills）"),
+                                            )
+                                            .when(project_dir.is_some(), |el| {
+                                                el.child(status_badge(skill_installed, "已安装", "未安装"))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(ui.text_3)
+                                            .child("写入 <项目>/.agents/skills/telluma/SKILL.md（Agent Skills 开放标准）。"),
+                                    ),
+                            )
+                            .child(make_action_btn(
+                                "agent-generic-project-skill",
+                                if skill_installed { "更新 Skill" } else { "一键安装" },
+                                !skill_installed,
+                                dir_skill.is_none(),
+                                Box::new(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let Some(dir) = dir_skill.as_deref() else {
+                                        return;
+                                    };
+                                    match mcp::install_project_skill(dir) {
+                                        Ok(path) => {
+                                            this.agent_notice = Some((
+                                                true,
+                                                format!("已安装通用项目 Skill 到 {}。", path.display()),
+                                            ));
+                                        }
+                                        Err(err) => this.agent_notice = Some((false, err)),
+                                    }
+                                    cx.notify();
+                                })),
+                            )),
+                    );
+            }
+        }
+
+        if let Some((is_ok, msg)) = self.agent_notice.clone() {
+            setup_card = setup_card.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(if is_ok { ok_bg } else { err_fg.opacity(0.1) })
+                    .text_size(px(11.5))
+                    .text_color(if is_ok { ok_fg } else { err_fg })
+                    .child(msg),
+            );
+        }
+
+        // 4. Card 2: Manual config snippet (JSON / TOML / Command) + copy actions
+        let fmt_options = [
+            ("JSON", mcp::SnippetFormat::Json),
+            ("TOML", mcp::SnippetFormat::Toml),
+            ("启动命令", mcp::SnippetFormat::Command),
+        ];
+        let mut fmt_seg = div()
+            .flex()
+            .flex_row()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ui.window_bg)
+            .gap(px(2.0));
+        for (idx, (lbl, fmt)) in fmt_options.into_iter().enumerate() {
+            let active = self.agent_snippet_fmt == fmt;
+            fmt_seg = fmt_seg.child(
+                div()
+                    .id(("agent-fmt-seg", idx))
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.agent_snippet_fmt = fmt;
+                            cx.notify();
+                        }),
+                    )
+                    .child(lbl),
+            );
+        }
+
+        let active_snippet = match self.agent_snippet_fmt {
+            mcp::SnippetFormat::Json => mcp::build_mcp_config_snippet(&exe_path),
+            mcp::SnippetFormat::Toml => mcp::build_mcp_toml_snippet(&exe_path),
+            mcp::SnippetFormat::Command => mcp::build_mcp_command_snippet(&exe_path),
+        };
+        let snippet_copy_label = match self.agent_snippet_fmt {
+            mcp::SnippetFormat::Json => "已复制 JSON 配置到剪贴板。",
+            mcp::SnippetFormat::Toml => "已复制 TOML 配置到剪贴板。",
+            mcp::SnippetFormat::Command => "已复制 MCP 启动命令到剪贴板。",
+        };
+        let snippet_for_copy = active_snippet.clone();
+        let exe_for_prompt = exe_path.clone();
+        let proj_for_prompt = if scope == mcp::AgentScope::Project {
+            project_dir.clone()
+        } else {
+            None
+        };
+
+        let copy_snippet_btn = div()
+            .id("agent-copy-snippet")
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.5))
+            .bg(ui.window_bg)
+            .border_1()
+            .border_color(ui.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(accent)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(snippet_for_copy.clone()));
+                    this.agent_notice = Some((true, snippet_copy_label.into()));
+                    cx.notify();
+                }),
+            )
+            .child("复制配置");
+
+        let copy_skill_btn = div()
+            .id("agent-copy-skill")
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.5))
+            .bg(ui.window_bg)
+            .border_1()
+            .border_color(ui.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ui.text)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        mcp::TELLUMA_SKILL_MD.to_string(),
+                    ));
+                    this.agent_notice = Some((true, "已复制 Telluma Skill 全文到剪贴板。".into()));
+                    cx.notify();
+                }),
+            )
+            .child("复制 Skill");
+
+        let copy_prompt_btn = div()
+            .id("agent-copy-prompt")
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.5))
+            .bg(ui.window_bg)
+            .border_1()
+            .border_color(ui.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ui.text)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let prompt =
+                        mcp::build_agent_bootstrap_prompt(&exe_for_prompt, proj_for_prompt.as_deref());
+                    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                    this.agent_notice = Some((
+                        true,
+                        "已复制通用配置指令，粘贴给任意 Agent（DeepSeek Harness 等）即可自动接入。".into(),
+                    ));
+                    cx.notify();
+                }),
+            )
+            .child("复制给 Agent 自动配置");
+
+        // 5. Card 3: Tool overview
+        let tools = [
+            ("list_templates", "动态查询当前模板、卡片类型、配色槽位与布局模式"),
+            ("create_board", "声明式生成标准 .telluma 画布并自动防重叠排版"),
+            ("inspect_board", "读取已有 .telluma 的精简结构摘要"),
+            ("edit_board", "对已有画布批量增删改卡片、连线、分组与步骤"),
+            ("relayout_board", "切换横向流 / 纵向流 / 360° 中心扩散布局"),
+            ("export_html", "直接导出离线可播放的单文件 HTML 演示"),
+            ("open_in_telluma", "在桌面 Telluma 中打开画布继续微调与播放"),
+        ];
+        let mut tool_list = div().flex().flex_col().gap(px(7.0));
+        for (name, desc) in tools {
+            tool_list = tool_list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .px(px(6.5))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .bg(ui.window_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .font_family("Menlo")
+                            .text_size(px(11.0))
+                            .text_color(ui.text)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_right()
+                            .text_size(px(12.0))
+                            .text_color(ui.text_2)
+                            .child(desc),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(ui.text_2)
+                    .child("底层基于标准 stdio MCP 协议与开放 Skill 规范，支持全局或按项目接入 Antigravity、Codex 及任意外部 Agent Harness。"),
+            )
+            .child(setup_card)
+            .child(
+                settings_card(ui)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(fmt_seg)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(copy_snippet_btn)
+                                    .child(copy_skill_btn)
+                                    .child(copy_prompt_btn),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(ui.window_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .font_family("Menlo")
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
+                            .text_color(ui.text_2)
+                            .child(active_snippet),
+                    ),
+            )
+            .child(
+                settings_card(ui)
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui.text_3)
+                            .child("开放的 MCP 工具"),
+                    )
+                    .child(tool_list)
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(ui.text_3)
+                            .child("自动布局支持：flow_horizontal（左→右）· flow_vertical（上→下）· radial（中心 360° 扩散）· manual"),
+                    ),
+            )
+    }
 }
 
 impl Focusable for SettingsView {
@@ -1101,6 +2302,7 @@ impl Render for SettingsView {
             (SettingsTab::General, "通用"),
             (SettingsTab::Signature, "署名"),
             (SettingsTab::Playback, "播放"),
+            (SettingsTab::Agent, "Agent 接入"),
         ];
 
         let mut tab_bar = div()
@@ -1116,11 +2318,12 @@ impl Render for SettingsView {
                 SettingsTab::General => icon_tab_general(20.0, fg),
                 SettingsTab::Signature => icon_tab_signature(20.0, fg),
                 SettingsTab::Playback => icon_tab_play(20.0, fg),
+                SettingsTab::Agent => icon_tab_agent(20.0, fg),
             };
             tab_bar = tab_bar.child(
                 div()
                     .id(("settings-tab", idx))
-                    .w(px(72.0))
+                    .w(px(76.0))
                     .py(px(6.0))
                     .rounded(px(9.0))
                     .flex()
@@ -1156,6 +2359,7 @@ impl Render for SettingsView {
             SettingsTab::General => self.render_general_tab(&settings, cx),
             SettingsTab::Signature => self.render_signature_tab(&settings, cx),
             SettingsTab::Playback => self.render_playback_tab(&settings, cx),
+            SettingsTab::Agent => self.render_agent_tab(cx),
         };
 
         div()

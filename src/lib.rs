@@ -2,6 +2,7 @@
 //! and can be compiled and tested independently.
 
 pub mod engine;
+pub mod mcp;
 pub mod model;
 pub mod platform;
 pub mod theme;
