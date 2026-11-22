@@ -1092,7 +1092,7 @@ fn tool_list_templates() -> Result<Value, String> {
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
         "markdown_syntax": {
-            "blocks": ["> 眉标", "# 一级标题", "## 二级标题", "--- 分割线", "- 无序列表", "1. 有序列表", "- [ ] / - [x] 任务清单"],
+            "blocks": ["> 眉标", "# 一级标题", "## 二级标题", "--- 分割线", "| 列一 | 列二 | + | --- | ---: | 轻量表格", "- 无序列表", "1. 有序列表", "- [ ] / - [x] 任务清单"],
             "inline": ["**加粗**", "*斜体*", "~~删除线~~", "==荧光高亮==", "`行内代码`", "[显示文字](https://...) 链接", "裸 https:// 网址自动识别"]
         }
     }))
@@ -2184,6 +2184,35 @@ fn measure_markdown_coretext(
                 y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
             }
             MarkdownBlock::Divider => y += 8.0,
+            MarkdownBlock::Table { headers, rows, .. } => {
+                let col_count = headers.len().max(1);
+                let col_w = ((inner_w - 12.0 * (col_count.saturating_sub(1) as f32))
+                    / col_count as f32)
+                    .max(24.0);
+                let tbl_font = (body_size - 1.5).clamp(13.0, 16.5);
+                let tbl_lh = tbl_font * 1.4;
+                let head_h = headers
+                    .iter()
+                    .map(|c| {
+                        let plain = crate::engine::parse_inline_markup(c).text;
+                        measure(&plain, tbl_font, 500.0, tbl_lh, col_w)
+                    })
+                    .fold(tbl_lh, f32::max)
+                    + 12.0;
+                y += head_h;
+                for row in &rows {
+                    let row_h = row
+                        .iter()
+                        .take(col_count)
+                        .map(|c| {
+                            let plain = crate::engine::parse_inline_markup(c).text;
+                            measure(&plain, tbl_font, 400.0, tbl_lh, col_w)
+                        })
+                        .fold(tbl_lh, f32::max)
+                        + 16.0;
+                    y += row_h;
+                }
+            }
             MarkdownBlock::Paragraph(t) => {
                 let plain = crate::engine::parse_inline_markup(&t).text;
                 y += measure(&plain, body_size, 400.0, body_size * body_lh, inner_w);

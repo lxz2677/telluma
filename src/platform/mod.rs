@@ -60,6 +60,17 @@ pub struct RasterizedText {
     pub image: Arc<RenderImage>,
 }
 
+/// Horizontal alignment mode for [`DrawOp::Text`] within its layout box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DrawTextAlign {
+    /// Align each line flush to `x`.
+    Left,
+    /// Center each line horizontally inside `[x, x + box_width]`.
+    Center(f32),
+    /// Right-align each line horizontally inside `[x, x + box_width]`.
+    Right(f32),
+}
+
 /// Declarative 2D drawing primitive (top-left origin, y-down world coordinates) for baking
 /// unified Retina card surfaces once at world scale `1.0`.
 #[derive(Debug, Clone)]
@@ -90,8 +101,8 @@ pub enum DrawOp {
         max_width: Option<f32>,
         /// Optional horizontal clip box width starting at `x` (prevents long code lines overflowing).
         clip_width: Option<f32>,
-        /// If `Some(right_x)`, right-align single-line text so its right edge lands at `right_x`.
-        align_right_to: Option<f32>,
+        /// Horizontal alignment inside `[x, x + box_width]`.
+        align: DrawTextAlign,
         text: String,
         mono: bool,
         font_size: f32,
@@ -131,18 +142,19 @@ pub fn measure_text_block(spec: &TextRasterSpec<'_>) -> (f32, f32) {
 }
 
 /// Measure world-space `(width, height)` AND local bounding [`Rect`]s for queried UTF-8 byte ranges
-/// (e.g. clickable Markdown links, split cleanly across wrapped lines).
+/// (e.g. clickable Markdown links, split cleanly across wrapped lines and aligned with `align`).
 pub fn measure_text_block_with_span_rects(
     spec: &TextRasterSpec<'_>,
     query_ranges: &[Range<usize>],
+    align: DrawTextAlign,
 ) -> (f32, f32, Vec<(usize, Rect)>) {
     #[cfg(target_os = "macos")]
     {
-        mac::measure_text_block_with_span_rects(spec, query_ranges)
+        mac::measure_text_block_with_span_rects(spec, query_ranges, align)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = query_ranges;
+        let _ = (query_ranges, align);
         let (w, h) = measure_text_block(spec);
         (w, h, Vec::new())
     }

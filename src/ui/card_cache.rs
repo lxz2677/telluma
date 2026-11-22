@@ -16,10 +16,13 @@ use gpui::{FontWeight, Hsla, Rgba, Window};
 
 use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
 use crate::i18n::Lang;
-use crate::model::{Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, parse_card_markdown};
+use crate::model::{
+    Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, TableColAlign, parse_card_markdown,
+};
 use crate::platform::{
-    BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, measure_text_block,
-    measure_text_block_with_span_rects, rasterize_surface, rasterize_text_block,
+    BakedSurface, DrawOp, DrawTextAlign, RasterizedText, TextRasterSpec, TextSpanStyle,
+    measure_text_block, measure_text_block_with_span_rects, rasterize_surface,
+    rasterize_text_block,
 };
 use crate::theme::Template;
 
@@ -412,7 +415,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: tag,
                     mono: false,
                     font_size: m.tag_size,
@@ -441,7 +444,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: title,
                     mono: false,
                     font_size: m.title_size,
@@ -471,7 +474,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: sub,
                     mono: false,
                     font_size: h2_size,
@@ -498,6 +501,167 @@ fn layout_markdown_blocks(
                 });
                 y += 8.0;
             }
+            MarkdownBlock::Table {
+                headers,
+                alignments,
+                rows,
+            } => {
+                let col_count = headers.len().max(1);
+                let col_gap = 12.0_f32;
+                let col_w = ((m.inner_w - col_gap * (col_count.saturating_sub(1) as f32))
+                    / col_count as f32)
+                    .max(24.0);
+                let tbl_font = (m.body_size - 1.5).clamp(13.0, 16.5);
+                let tbl_lh = tbl_font * 1.4;
+
+                let (head_rule, row_rule, head_fg, cell_fg) = match m.code_tone {
+                    InlineCodeTone::Accent => (
+                        [1.0, 1.0, 1.0, 0.36],
+                        [1.0, 1.0, 1.0, 0.18],
+                        [1.0, 1.0, 1.0, 0.90],
+                        [1.0, 1.0, 1.0, 0.96],
+                    ),
+                    InlineCodeTone::Dark => (
+                        [1.0, 1.0, 1.0, 0.18],
+                        [1.0, 1.0, 1.0, 0.08],
+                        m.tag_color,
+                        m.body_color,
+                    ),
+                    InlineCodeTone::Light => (
+                        [0.08, 0.08, 0.075, 0.16],
+                        [0.08, 0.08, 0.075, 0.08],
+                        m.tag_color,
+                        m.body_color,
+                    ),
+                };
+
+                let col_align_for = |c: usize| match alignments
+                    .get(c)
+                    .copied()
+                    .unwrap_or(TableColAlign::Left)
+                {
+                    TableColAlign::Left => DrawTextAlign::Left,
+                    TableColAlign::Center => DrawTextAlign::Center(col_w),
+                    TableColAlign::Right => DrawTextAlign::Right(col_w),
+                };
+
+                // Header row (pure typography + crisp bottom hairline, no heavy box).
+                let mut head_cells = Vec::with_capacity(col_count);
+                let mut head_text_h = tbl_lh;
+                for (c, cell) in headers.iter().enumerate() {
+                    let (plain, spans, _) =
+                        build_inline_spans(cell, head_fg, m.code_tone, template);
+                    let (_, th) = measure_text_block(&TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size: tbl_font,
+                        font_weight: FontWeight::MEDIUM.0,
+                        line_height: tbl_lh,
+                        color: head_fg,
+                        max_width: Some(col_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    });
+                    head_text_h = head_text_h.max(th);
+                    head_cells.push((c, plain, spans, th));
+                }
+                let head_pad_top = 2.0_f32;
+                let head_pad_bottom = 10.0_f32;
+                let head_h = head_pad_top + head_text_h + head_pad_bottom;
+                for (c, plain, spans, th) in head_cells {
+                    let cx = m.x + c as f32 * (col_w + col_gap);
+                    base_ops.push(DrawOp::Text {
+                        x: cx,
+                        y: y + head_pad_top + (head_text_h - th) * 0.5,
+                        max_width: Some(col_w),
+                        clip_width: None,
+                        align: col_align_for(c),
+                        text: plain,
+                        mono: false,
+                        font_size: tbl_font,
+                        font_weight: FontWeight::MEDIUM.0,
+                        line_height: tbl_lh,
+                        color: head_fg,
+                        spans,
+                    });
+                }
+                y += head_h;
+                base_ops.push(DrawOp::HLine {
+                    x1: m.x,
+                    x2: m.x + m.inner_w,
+                    y,
+                    color: head_rule,
+                    width: 1.25,
+                });
+
+                // Data rows separated by subtle horizontal hairlines.
+                let row_pad_y = 8.0_f32;
+                for (r_idx, row) in rows.iter().enumerate() {
+                    let mut row_cells = Vec::with_capacity(col_count);
+                    let mut row_text_h = tbl_lh;
+                    for (c, cell) in row.iter().take(col_count).enumerate() {
+                        let (plain, spans, raw_links) =
+                            build_inline_spans(cell, cell_fg, m.code_tone, template);
+                        let query_ranges: Vec<_> =
+                            raw_links.iter().map(|(r, _)| r.clone()).collect();
+                        let align_mode = col_align_for(c);
+                        let (_, th, hit_rects) = measure_text_block_with_span_rects(
+                            &TextRasterSpec {
+                                text: &plain,
+                                mono: false,
+                                font_size: tbl_font,
+                                font_weight: FontWeight::NORMAL.0,
+                                line_height: tbl_lh,
+                                color: cell_fg,
+                                max_width: Some(col_w),
+                                spans: &spans,
+                                scale: STANDARD_RASTER_SCALE,
+                            },
+                            &query_ranges,
+                            align_mode,
+                        );
+                        row_text_h = row_text_h.max(th);
+                        row_cells.push((c, plain, spans, raw_links, th, hit_rects, align_mode));
+                    }
+                    let row_h = row_text_h + row_pad_y * 2.0;
+                    for (c, plain, spans, raw_links, th, hit_rects, align_mode) in row_cells {
+                        let cx = m.x + c as f32 * (col_w + col_gap);
+                        let ty = y + (row_h - th) * 0.5;
+                        for (q_idx, r) in hit_rects {
+                            if let Some((_, url)) = raw_links.get(q_idx) {
+                                links.push((
+                                    Rect::new(cx + r.x, ty + r.y, r.w, r.h),
+                                    url.clone(),
+                                ));
+                            }
+                        }
+                        base_ops.push(DrawOp::Text {
+                            x: cx,
+                            y: ty,
+                            max_width: Some(col_w),
+                            clip_width: None,
+                            align: align_mode,
+                            text: plain,
+                            mono: false,
+                            font_size: tbl_font,
+                            font_weight: FontWeight::NORMAL.0,
+                            line_height: tbl_lh,
+                            color: cell_fg,
+                            spans,
+                        });
+                    }
+                    y += row_h;
+                    if r_idx + 1 < rows.len() {
+                        base_ops.push(DrawOp::HLine {
+                            x1: m.x,
+                            x2: m.x + m.inner_w,
+                            y,
+                            color: row_rule,
+                            width: 1.0,
+                        });
+                    }
+                }
+            }
             MarkdownBlock::Paragraph(body) => {
                 let lh = m.body_size * m.body_line_height;
                 let (plain, spans, raw_links) =
@@ -516,6 +680,7 @@ fn layout_markdown_blocks(
                         scale: STANDARD_RASTER_SCALE,
                     },
                     &query_ranges,
+                    DrawTextAlign::Left,
                 );
                 for (q_idx, r) in hit_rects {
                     if let Some((_, url)) = raw_links.get(q_idx) {
@@ -527,7 +692,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
@@ -555,6 +720,7 @@ fn layout_markdown_blocks(
                         scale: STANDARD_RASTER_SCALE,
                     },
                     &query_ranges,
+                    DrawTextAlign::Left,
                 );
                 let row_h = th.max(list_lh);
                 for (q_idx, r) in hit_rects {
@@ -570,7 +736,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: None,
                     clip_width: Some(m.list_number_width),
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: "•".into(),
                     mono: false,
                     font_size: m.body_size,
@@ -584,7 +750,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(item_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
@@ -612,6 +778,7 @@ fn layout_markdown_blocks(
                         scale: STANDARD_RASTER_SCALE,
                     },
                     &query_ranges,
+                    DrawTextAlign::Left,
                 );
                 let row_h = th.max(list_lh);
                 for (q_idx, r) in hit_rects {
@@ -627,7 +794,7 @@ fn layout_markdown_blocks(
                     y: y + 0.5,
                     max_width: None,
                     clip_width: Some(m.list_number_width),
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: format!("{number}"),
                     mono: false,
                     font_size: m.list_number_size,
@@ -641,7 +808,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(item_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
@@ -679,6 +846,7 @@ fn layout_markdown_blocks(
                         scale: STANDARD_RASTER_SCALE,
                     },
                     &query_ranges,
+                    DrawTextAlign::Left,
                 );
                 let row_h = th.max(list_lh);
                 for (q_idx, r) in hit_rects {
@@ -712,7 +880,7 @@ fn layout_markdown_blocks(
                         y: box_y + (box_sz - check_size) * 0.5 - 0.5,
                         max_width: None,
                         clip_width: Some(box_sz),
-                        align_right_to: None,
+                        align: DrawTextAlign::Left,
                         text: "✓".into(),
                         mono: false,
                         font_size: check_size,
@@ -744,7 +912,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(item_w),
                     clip_width: None,
-                    align_right_to: None,
+                    align: DrawTextAlign::Left,
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
@@ -998,7 +1166,7 @@ fn plan_image_card(
             y: y + (img_h - lh) * 0.5,
             max_width: None,
             clip_width: None,
-            align_right_to: None,
+            align: DrawTextAlign::Left,
             text: placeholder.into(),
             mono: false,
             font_size: 13.0,
@@ -1130,7 +1298,7 @@ fn plan_code_card(
             y: (ct.header_height - th) * 0.5,
             max_width: None,
             clip_width: None,
-            align_right_to: None,
+            align: DrawTextAlign::Left,
             text: title.to_string(),
             mono: false,
             font_size: ct.title_size,
@@ -1160,7 +1328,7 @@ fn plan_code_card(
             y: (ct.header_height - fh) * 0.5,
             max_width: None,
             clip_width: None,
-            align_right_to: None,
+            align: DrawTextAlign::Left,
             text: file.to_string(),
             mono: true,
             font_size: ct.file_size,
@@ -1190,7 +1358,7 @@ fn plan_code_card(
             y: (ct.header_height - lang_h) * 0.5,
             max_width: None,
             clip_width: None,
-            align_right_to: Some(node.w - ct.header_pad_x),
+            align: DrawTextAlign::Right(node.w - ct.header_pad_x),
             text: lang_name.to_string(),
             mono: false,
             font_size: ct.lang_size,
@@ -1217,7 +1385,7 @@ fn plan_code_card(
                 y: row_y,
                 max_width: None,
                 clip_width: None,
-                align_right_to: Some(row_x + (ct.line_number_width - 10.0).max(4.0)),
+                align: DrawTextAlign::Right((ct.line_number_width - 10.0).max(4.0)),
                 text: format!("{}", line_idx + 1),
                 mono: true,
                 font_size: ct.font_size,
@@ -1252,7 +1420,7 @@ fn plan_code_card(
             y: row_y,
             max_width: None,
             clip_width: Some(code_clip_w),
-            align_right_to: None,
+            align: DrawTextAlign::Left,
             text: (*raw_line).to_string(),
             mono: true,
             font_size: ct.font_size,
@@ -1312,7 +1480,7 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
             y,
             max_width,
             clip_width,
-            align_right_to,
+            align,
             text,
             mono,
             font_size,
@@ -1325,7 +1493,7 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
             y: y + dy,
             max_width: *max_width,
             clip_width: *clip_width,
-            align_right_to: align_right_to.map(|r| r + dx),
+            align: *align,
             text: text.clone(),
             mono: *mono,
             font_size: *font_size,

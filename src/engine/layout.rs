@@ -195,6 +195,28 @@ fn estimate_markdown_height(
                 estimate_wrapped_lines(&t, inner_w, sz) * (sz * title_lh)
             }
             MarkdownBlock::Divider => 8.0,
+            MarkdownBlock::Table { headers, rows, .. } => {
+                let cols = headers.len().max(1);
+                let col_w = ((inner_w - (cols.saturating_sub(1) as f32) * 12.0) / cols as f32)
+                    .max(36.0);
+                let tbl_font = (body_sz - 1.5).clamp(13.0, 16.5);
+                let tbl_lh = tbl_font * 1.4;
+                let head_h = headers
+                    .iter()
+                    .map(|c| estimate_wrapped_lines(c, col_w, tbl_font) * tbl_lh)
+                    .fold(tbl_lh, f32::max)
+                    + 12.0;
+                let mut total = head_h;
+                for row in &rows {
+                    let rh = row
+                        .iter()
+                        .map(|c| estimate_wrapped_lines(c, col_w, tbl_font) * tbl_lh)
+                        .fold(tbl_lh, f32::max)
+                        + 16.0;
+                    total += rh;
+                }
+                total
+            }
             MarkdownBlock::Paragraph(t) => {
                 estimate_wrapped_lines(&t, inner_w, body_sz) * (body_sz * body_lh)
             }

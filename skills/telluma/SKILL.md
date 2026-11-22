@@ -61,7 +61,7 @@ When calling `create_board`:
 - Aim for **6–12 cards across 5–9 playback steps** for a typical explanation (scale proportionally for deeper topics).
 
 ### 2. Use Card Types & Extended Markdown Purposefully
-- `text` cards support: `> eyebrow tag`, `# H1`, `## H2`, `---` divider, `- ` bullet list, `1. ` ordered list, `- [ ]` / `- [x]` checklist, `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
+- `text` cards support: `> eyebrow tag`, `# H1`, `## H2`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, `- ` bullet list, `1. ` ordered list, `- [ ]` / `- [x]` checklist, `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
   - Use `> eyebrow` to signal role or phase (e.g., `> Problem`, `> Step 1`, `> Architecture`).
   - Use `==highlight==` sparingly on the single most important phrase (3–5 words).
   - Use `~~old approach~~` beside the new approach for instant contrast.

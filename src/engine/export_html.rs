@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::i18n::Lang;
 use crate::model::{
     Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind, Side,
-    SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TemplateId, TextSize,
-    ThemeMode, parse_card_markdown,
+    SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TableColAlign, TemplateId,
+    TextSize, ThemeMode, parse_card_markdown,
 };
 
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
@@ -575,6 +575,40 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
             }
             MarkdownBlock::Divider => {
                 let _ = write!(out, "<div class=\"md-hr{gap_cls}\"></div>");
+            }
+            MarkdownBlock::Table {
+                headers,
+                alignments,
+                rows,
+            } => {
+                let align_cls = |c: usize| match alignments
+                    .get(c)
+                    .copied()
+                    .unwrap_or(TableColAlign::Left)
+                {
+                    TableColAlign::Left => "ta-l",
+                    TableColAlign::Center => "ta-c",
+                    TableColAlign::Right => "ta-r",
+                };
+                let _ = write!(out, "<table class=\"md-table{gap_cls}\"><thead><tr>");
+                for (c, h) in headers.iter().enumerate() {
+                    let cls = align_cls(c);
+                    let _ = write!(out, "<th class=\"{cls}\">");
+                    append_inline_markup_html(out, h);
+                    out.push_str("</th>");
+                }
+                out.push_str("</tr></thead><tbody>");
+                for row in rows {
+                    out.push_str("<tr>");
+                    for (c, cell) in row.iter().take(headers.len()).enumerate() {
+                        let cls = align_cls(c);
+                        let _ = write!(out, "<td class=\"{cls}\">");
+                        append_inline_markup_html(out, cell);
+                        out.push_str("</td>");
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</tbody></table>");
             }
             MarkdownBlock::Paragraph(body) => {
                 let _ = write!(out, "<div class=\"md-p{gap_cls}\">");
@@ -1410,13 +1444,44 @@ html, body {
 }
 
 /* 共享 Markdown 块样式 */
-.md-tag, .md-h1, .md-h2, .md-p, .md-li {
+.md-tag, .md-h1, .md-h2, .md-p, .md-li, .md-table {
   margin-top: var(--blk-gap);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .md-first { margin-top: 0 !important; }
 .md-list-cont { margin-top: var(--li-gap) !important; }
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: clamp(13px, calc(var(--b-size) - 1.5px), 16.5px);
+  line-height: 1.4;
+}
+.md-table th {
+  padding: 2px 6px 10px 0;
+  font-weight: 500;
+  color: var(--c-tag);
+  border-bottom: 1.25px solid color-mix(in srgb, var(--c-text) 16%, transparent);
+}
+.md-table th:last-child, .md-table td:last-child { padding-right: 0; }
+.md-table td {
+  padding: 8px 6px 8px 0;
+  color: var(--c-body);
+  border-bottom: 1px solid color-mix(in srgb, var(--c-text) 8%, transparent);
+}
+.md-table tbody tr:last-child td { border-bottom: none; }
+.md-table .ta-l { text-align: left; }
+.md-table .ta-c { text-align: center; }
+.md-table .ta-r { text-align: right; }
+.style-accent .md-table th {
+  color: rgba(255, 255, 255, 0.90);
+  border-bottom-color: rgba(255, 255, 255, 0.36);
+}
+.style-accent .md-table td {
+  color: rgba(255, 255, 255, 0.96);
+  border-bottom-color: rgba(255, 255, 255, 0.18);
+}
 .md-tag {
   font-size: var(--tag-size);
   font-weight: 500;
@@ -3815,7 +3880,11 @@ mod tests {
 ---
 看 *斜体*、~~划掉~~、==重点== 和 [官网](https://telluma.app)
 - [x] 勾选完成
-- [ ] 待办 https://example.com"
+- [ ] 待办 https://example.com
+
+| 列一 | 列二 |
+| --- | ---: |
+| 速度 | **120 FPS** |"
                     .into(),
             },
         };
@@ -3830,6 +3899,7 @@ mod tests {
         assert!(html.contains("md-s"));
         assert!(html.contains("md-mark"));
         assert!(html.contains("md-cb is-checked"));
+        assert!(html.contains("md-table"));
         assert!(html.contains(r#"href=\"https://telluma.app\""#));
         assert!(html.contains(r#"href=\"https://example.com\""#));
     }

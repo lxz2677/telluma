@@ -1191,6 +1191,16 @@ fn markdown_line_typography(
                 None,
             )
         }
+        MarkdownLineKind::TableRow => {
+            let sz = (md.body_size_px * 0.92).max(1.0);
+            (
+                px(sz),
+                px((sz * 1.45).max(1.0)),
+                make_font(FontWeight::NORMAL),
+                md.body_color,
+                None,
+            )
+        }
         MarkdownLineKind::Bullet { prefix_len }
         | MarkdownLineKind::Ordered { prefix_len, .. }
         | MarkdownLineKind::Checklist { prefix_len, .. } => {
@@ -1243,7 +1253,8 @@ fn inter_line_markdown_gap(
         ) | (
             MarkdownLineKind::Heading2 { .. },
             MarkdownLineKind::Heading2 { .. }
-        ) | (MarkdownLineKind::Body, MarkdownLineKind::Body)
+        ) | (MarkdownLineKind::TableRow, MarkdownLineKind::TableRow)
+            | (MarkdownLineKind::Body, MarkdownLineKind::Body)
     );
     if same_block_group {
         0.0

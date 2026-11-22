@@ -1,5 +1,14 @@
 //! Minimal Markdown parser for `Text` cards (`> tag`, `# H1`, `## H2`, `- ` / `1. ` lists,
-//! and plain paragraphs), shared across model queries, Retina card rendering, and live editing.
+//! `| table |`, and plain paragraphs), shared across model queries, Retina card rendering,
+//! HTML export, layout measurement, and live editing.
+
+/// Column horizontal alignment for a Markdown pipe table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableColAlign {
+    Left,
+    Center,
+    Right,
+}
 
 /// One parsed block inside a `Text` card's Markdown content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +21,12 @@ pub enum MarkdownBlock {
     Heading2(String),
     /// `---` / `***` / `___` — subtle horizontal divider.
     Divider,
+    /// `| Col A | Col B |` + `| --- | ---: |` — clean minimalist horizontal-rule table.
+    Table {
+        headers: Vec<String>,
+        alignments: Vec<TableColAlign>,
+        rows: Vec<Vec<String>>,
+    },
     /// Normal body paragraph (consecutive plain lines merge with `\n`).
     Paragraph(String),
     /// `- text` or `* text` — unordered bullet item.
@@ -30,6 +45,7 @@ pub enum MarkdownLineKind {
     Heading1 { prefix_len: usize },
     Heading2 { prefix_len: usize },
     Divider,
+    TableRow,
     Bullet { prefix_len: usize },
     Ordered { prefix_len: usize, number: usize },
     Checklist { prefix_len: usize, checked: bool },
@@ -66,6 +82,9 @@ pub fn classify_markdown_line(line: &str) -> MarkdownLineKind {
     }
     if is_divider_line(trimmed_start) {
         return MarkdownLineKind::Divider;
+    }
+    if is_potential_table_line(trimmed_start) {
+        return MarkdownLineKind::TableRow;
     }
     if let Some((checked, prefix_bytes)) = parse_checklist_prefix(trimmed_start) {
         return MarkdownLineKind::Checklist {
@@ -128,16 +147,101 @@ fn parse_ordered_prefix(s: &str) -> Option<(usize, usize)> {
     Some((number, i + 2))
 }
 
+/// Split a Markdown pipe-table row into trimmed cells (requires at least 2 cells).
+fn parse_table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix('|')
+        .unwrap_or(trimmed);
+    let stripped = stripped
+        .strip_suffix('|')
+        .unwrap_or(stripped);
+    let cells: Vec<String> = stripped.split('|').map(|c| c.trim().to_string()).collect();
+    if cells.len() < 2 {
+        return None;
+    }
+    Some(cells)
+}
+
+/// Parse a GFM pipe-table separator row (`| --- | :---: | ---: |`) into column alignments.
+fn parse_table_separator(line: &str, expected_cols: usize) -> Option<Vec<TableColAlign>> {
+    let cells = parse_table_cells(line)?;
+    if cells.len() != expected_cols {
+        return None;
+    }
+    let mut aligns = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        if cell.is_empty() {
+            return None;
+        }
+        let left = cell.starts_with(':');
+        let right = cell.ends_with(':');
+        let inner = cell
+            .strip_prefix(':')
+            .unwrap_or(cell)
+            .strip_suffix(':')
+            .unwrap_or(cell.strip_prefix(':').unwrap_or(cell));
+        if inner.is_empty() || !inner.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        let align = match (left, right) {
+            (true, true) => TableColAlign::Center,
+            (false, true) => TableColAlign::Right,
+            _ => TableColAlign::Left,
+        };
+        aligns.push(align);
+    }
+    Some(aligns)
+}
+
+fn is_potential_table_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3
+}
+
 /// Parse a card's raw Markdown string into structured renderable [`MarkdownBlock`]s.
 pub fn parse_card_markdown(md: &str) -> Vec<MarkdownBlock> {
+    let raw_lines: Vec<&str> = md.split('\n').map(|l| l.trim_end_matches('\r')).collect();
     let mut blocks: Vec<MarkdownBlock> = Vec::new();
+    let mut i = 0;
 
-    for raw_line in md.split('\n') {
-        let line = raw_line.trim_end_matches('\r');
+    while i < raw_lines.len() {
+        let line = raw_lines[i];
         if line.trim().is_empty() {
-            // Blank line breaks paragraph / heading merging; emit a sentinel only implicitly via
-            // checking a flag.
+            // Blank line breaks paragraph / heading / callout / chip merging.
             blocks.push(MarkdownBlock::Paragraph(String::new()));
+            i += 1;
+            continue;
+        }
+
+        // Look ahead for GFM pipe table (`header` + `| --- | --- |` separator).
+        if let Some(headers) = parse_table_cells(line)
+            && i + 1 < raw_lines.len()
+            && let Some(alignments) = parse_table_separator(raw_lines[i + 1], headers.len())
+        {
+            let col_count = headers.len();
+            let mut rows = Vec::new();
+            i += 2;
+            while i < raw_lines.len() {
+                let row_line = raw_lines[i];
+                if row_line.trim().is_empty() {
+                    break;
+                }
+                let Some(mut cells) = parse_table_cells(row_line) else {
+                    break;
+                };
+                cells.resize(col_count, String::new());
+                rows.push(cells);
+                i += 1;
+            }
+            blocks.push(MarkdownBlock::Table {
+                headers,
+                alignments,
+                rows,
+            });
             continue;
         }
 
@@ -194,7 +298,7 @@ pub fn parse_card_markdown(md: &str) -> Vec<MarkdownBlock> {
                     text: text.to_string(),
                 });
             }
-            MarkdownLineKind::Body => {
+            MarkdownLineKind::TableRow | MarkdownLineKind::Body => {
                 let text = line.trim();
                 if let Some(MarkdownBlock::Paragraph(prev)) = blocks.last_mut()
                     && !prev.is_empty()
@@ -206,6 +310,7 @@ pub fn parse_card_markdown(md: &str) -> Vec<MarkdownBlock> {
                 }
             }
         }
+        i += 1;
     }
 
     // Strip blank-line sentinels.
@@ -261,6 +366,14 @@ pub fn markdown_display_name(md: &str) -> String {
                 }
             }
             MarkdownLineKind::Divider => {}
+            MarkdownLineKind::TableRow => {
+                if first_non_tag.is_none() {
+                    first_non_tag = Some(line);
+                }
+                if first_any.is_none() {
+                    first_any = Some(line);
+                }
+            }
             MarkdownLineKind::Bullet { prefix_len }
             | MarkdownLineKind::Ordered { prefix_len, .. }
             | MarkdownLineKind::Checklist { prefix_len, .. } => {
@@ -520,5 +633,39 @@ mod tests {
 
         // Plain body line returns None (falls back to normal newline).
         assert_eq!(apply_markdown_smart_enter("普通文本", 6..6), None);
+    }
+
+    #[test]
+    fn parses_pipe_tables_with_column_alignment_and_preserves_plain_pipes() {
+        let md = "\
+> 对比
+# 模型推理对比
+| 模式 | 速度 | 准确度 |
+| --- | :---: | ---: |
+| 直出 | 0.4s | 72% |
+| Agent | 3.8s | **96%** |
+
+普通段落里的 A | B 不会被误判为表格";
+        let blocks = parse_card_markdown(md);
+        assert_eq!(
+            blocks,
+            vec![
+                MarkdownBlock::Tag("对比".into()),
+                MarkdownBlock::Heading1("模型推理对比".into()),
+                MarkdownBlock::Table {
+                    headers: vec!["模式".into(), "速度".into(), "准确度".into()],
+                    alignments: vec![
+                        TableColAlign::Left,
+                        TableColAlign::Center,
+                        TableColAlign::Right,
+                    ],
+                    rows: vec![
+                        vec!["直出".into(), "0.4s".into(), "72%".into()],
+                        vec!["Agent".into(), "3.8s".into(), "**96%**".into()],
+                    ],
+                },
+                MarkdownBlock::Paragraph("普通段落里的 A | B 不会被误判为表格".into()),
+            ]
+        );
     }
 }

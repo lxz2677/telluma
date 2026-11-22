@@ -48,7 +48,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use crate::engine::Rect;
 
 use super::{
-    BakedSurface, DrawOp, RasterizedText, TextRasterSpec, TextSpanStyle, compute_max_16_9_rect,
+    BakedSurface, DrawOp, DrawTextAlign, RasterizedText, TextRasterSpec, TextSpanStyle,
+    compute_max_16_9_rect,
 };
 
 /// Maximum pixel dimension allowed for a single baked GPU texture (safely within Metal limits).
@@ -96,6 +97,7 @@ pub fn measure_text_block(spec: &TextRasterSpec<'_>) -> (f32, f32) {
 pub fn measure_text_block_with_span_rects(
     spec: &TextRasterSpec<'_>,
     query_ranges: &[std::ops::Range<usize>],
+    align: DrawTextAlign,
 ) -> (f32, f32, Vec<(usize, Rect)>) {
     let font_size = spec.font_size.max(1.0);
     let line_height = spec.line_height.max(font_size);
@@ -148,13 +150,19 @@ pub fn measure_text_block_with_span_rects(
         let line_start = line_range.location;
         let line_end = line_range.location + line_range.length;
         let top_y = line_idx as f32 * laid.line_height;
+        let lw = line.get_typographic_bounds().width as f32;
+        let line_x_off = match align {
+            DrawTextAlign::Left => 0.0,
+            DrawTextAlign::Center(box_w) => ((box_w - lw) * 0.5).max(0.0),
+            DrawTextAlign::Right(box_w) => box_w - lw,
+        };
 
         for &(q_idx, q_start, q_end) in &u16_queries {
             let s = q_start.max(line_start);
             let e = q_end.min(line_end);
             if s < e {
-                let x0 = line.get_string_offset_for_string_index(s) as f32;
-                let x1 = line.get_string_offset_for_string_index(e) as f32;
+                let x0 = line_x_off + line.get_string_offset_for_string_index(s) as f32;
+                let x1 = line_x_off + line.get_string_offset_for_string_index(e) as f32;
                 if x1 > x0 {
                     rects.push((q_idx, Rect::new(x0, top_y, x1 - x0, laid.line_height)));
                 }
@@ -193,7 +201,7 @@ pub fn rasterize_text_block(spec: &TextRasterSpec<'_>) -> Option<RasterizedText>
     )?;
 
     let (px_w, px_h, bytes) = render_bitmap(laid.world_w, laid.world_h, scale, |ctx| {
-        draw_laid_out_text(ctx, &laid, 0.0, 0.0, laid.world_h, None, None);
+        draw_laid_out_text(ctx, &laid, 0.0, 0.0, laid.world_h, None, DrawTextAlign::Left);
     });
 
     let img = RgbaImage::from_raw(px_w as u32, px_h as u32, bytes)?;
@@ -312,7 +320,7 @@ pub fn rasterize_surface(
                     y,
                     max_width,
                     clip_width,
-                    align_right_to,
+                    align,
                     text,
                     mono,
                     font_size,
@@ -341,7 +349,7 @@ pub fn rasterize_surface(
                             *y,
                             world_h,
                             *clip_width,
-                            *align_right_to,
+                            *align,
                         );
                     }
                 }
@@ -504,7 +512,7 @@ fn draw_laid_out_text(
     y_top: f32,
     surface_h: f32,
     clip_width: Option<f32>,
-    align_right_to: Option<f32>,
+    align: DrawTextAlign,
 ) {
     let clipped = clip_width.is_some();
     if let Some(cw) = clip_width {
@@ -524,12 +532,16 @@ fn draw_laid_out_text(
         let baseline_from_top = y_top + idx as f32 * laid.line_height + half_leading + ascent;
         let baseline_y = (surface_h - baseline_from_top) as f64;
 
-        let line_x = match align_right_to {
-            Some(right_x) => {
+        let line_x = match align {
+            DrawTextAlign::Left => x as f64,
+            DrawTextAlign::Center(box_w) => {
                 let lw = line.get_typographic_bounds().width as f32;
-                (right_x - lw) as f64
+                (x + ((box_w - lw) * 0.5).max(0.0)) as f64
             }
-            None => x as f64,
+            DrawTextAlign::Right(box_w) => {
+                let lw = line.get_typographic_bounds().width as f32;
+                (x + box_w - lw) as f64
+            }
         };
 
         if !laid.bg_ranges.is_empty() {
@@ -1064,7 +1076,8 @@ mod tests {
             scale: 2.0,
         };
         let (mw, mh) = measure_text_block(&spec);
-        let (sw, sh, link_rects) = measure_text_block_with_span_rects(&spec, &[0..8]);
+        let (sw, sh, link_rects) =
+            measure_text_block_with_span_rects(&spec, &[0..8], DrawTextAlign::Left);
         assert_eq!((mw, mh), (sw, sh));
         assert_eq!(link_rects.len(), 1);
         assert!(link_rects[0].1.w > 20.0 && link_rects[0].1.h >= 24.0);
@@ -1093,7 +1106,7 @@ mod tests {
                 y: 24.0,
                 max_width: Some(292.0),
                 clip_width: None,
-                align_right_to: None,
+                align: DrawTextAlign::Left,
                 text: "聊天机器人只会回答，Agent 为什么能把事做完？".into(),
                 mono: false,
                 font_size: 20.0,
