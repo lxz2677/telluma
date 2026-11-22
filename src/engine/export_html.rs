@@ -3047,6 +3047,18 @@ const PLAYER_JS: &str = r##"
   // =========================================================================
   let freeCamera = false;
   let lastViewport = viewportSize();
+  const isEmbedded = (() => {
+    try { return window.self !== window.top; }
+    catch (_) { return true; }
+  })();
+  function isEmbeddedPassive() {
+    return isEmbedded && !isFullscreen();
+  }
+  function setFreeCamera(next) {
+    freeCamera = next;
+    stageEl.style.touchAction = (isEmbeddedPassive() && !freeCamera) ? 'pan-y' : 'none';
+  }
+  setFreeCamera(false);
 
   function zoomCameraAround(cam, ax, ay, factor) {
     const newS = clamp(cam.s * factor, MIN_ZOOM, MAX_ZOOM);
@@ -3058,25 +3070,25 @@ const PLAYER_JS: &str = r##"
   function panCameraBy(dx, dy) {
     const cam = sampleCam(nowSecs());
     snapCamTo({ s: cam.s, tx: cam.tx + dx, ty: cam.ty + dy });
-    freeCamera = true;
+    setFreeCamera(true);
     scheduleFrame();
   }
 
   function zoomCameraAt(ax, ay, factor) {
     const cam = sampleCam(nowSecs());
     snapCamTo(zoomCameraAround(cam, ax, ay, factor));
-    freeCamera = true;
+    setFreeCamera(true);
     scheduleFrame();
   }
 
   function resetFreeCamera() {
-    freeCamera = false;
+    setFreeCamera(false);
     animateCamTo(targetCamera(), nowSecs());
     scheduleFrame();
   }
 
   function syncPlayback(instantElements) {
-    freeCamera = false;
+    setFreeCamera(false);
     const now = nowSecs();
     if (instantElements) snapAnimToState();
     else syncAnim(now);
@@ -3310,6 +3322,10 @@ const PLAYER_JS: &str = r##"
   let wheelStreamLastAt = 0;
 
   stageEl.addEventListener('wheel', (ev) => {
+    // iframe 嵌入态（非全屏）：普通滚轮 / 触控板双指滑直接放行给外层网页原生滚动，仅 ⌘/Ctrl + 滚轮或双指捏合缩放
+    if (isEmbeddedPassive() && !ev.ctrlKey && !ev.metaKey) {
+      return;
+    }
     ev.preventDefault();
     stageEl.classList.remove('cursor-hidden');
     const nowMs = performance.now();
@@ -3408,14 +3424,14 @@ const PLAYER_JS: &str = r##"
   hudFsBtn.addEventListener('click', (ev) => { ev.currentTarget.blur(); toggleFullscreen(); });
   document.addEventListener('fullscreenchange', () => {
     updateFullscreenIcon();
-    freeCamera = false;
+    setFreeCamera(false);
     lastViewport = viewportSize();
     snapCamTo(targetCamera());
     scheduleFrame();
   });
   document.addEventListener('webkitfullscreenchange', () => {
     updateFullscreenIcon();
-    freeCamera = false;
+    setFreeCamera(false);
     lastViewport = viewportSize();
     snapCamTo(targetCamera());
     scheduleFrame();
@@ -3473,7 +3489,7 @@ const PLAYER_JS: &str = r##"
       const cam = sampleCam(nowSecs());
       const panned = { s: cam.s, tx: cam.tx + dx, ty: cam.ty + dy };
       snapCamTo(zoomCameraAround(panned, mid.x, mid.y, ratio));
-      freeCamera = true;
+      setFreeCamera(true);
       suppressClickUntil = performance.now() + 350;
       scheduleFrame();
       return;
@@ -3496,6 +3512,10 @@ const PLAYER_JS: &str = r##"
         touchState.lastY = t.clientY;
       }
     }
+  }, { passive: true });
+
+  stageEl.addEventListener('touchcancel', () => {
+    touchState = null;
   }, { passive: true });
 
   stageEl.addEventListener('touchend', (ev) => {
@@ -3558,7 +3578,7 @@ const PLAYER_JS: &str = r##"
       suppressClickUntil = performance.now() + 350;
       if (dx < 0) doNext();
       else doPrev();
-    } else if (absY >= 55 && absY > absX * 1.3 && dt < 900) {
+    } else if (!isEmbeddedPassive() && absY >= 55 && absY > absX * 1.3 && dt < 900) {
       suppressClickUntil = performance.now() + 350;
       if (dy < 0) {
         if (!player.overview) doToggleOverview();
@@ -3989,5 +4009,19 @@ mod tests {
         );
         assert!(light_html.contains("<html lang=\"en\">"));
         assert!(light_html.contains("\"dark\":false"));
+    }
+
+    #[test]
+    fn releases_plain_wheel_and_vertical_touch_scroll_when_embedded_in_iframe() {
+        let html = export_board_to_html(
+            &sample_board(),
+            &AssetStore::new(),
+            &HtmlExportOptions::default(),
+        );
+        assert!(html.contains("window.self !== window.top"));
+        assert!(html.contains("if (isEmbeddedPassive() && !ev.ctrlKey && !ev.metaKey)"));
+        assert!(html.contains("stageEl.style.touchAction = (isEmbeddedPassive() && !freeCamera) ? 'pan-y' : 'none'"));
+        assert!(html.contains("stageEl.addEventListener('touchcancel'"));
+        assert!(html.contains("} else if (!isEmbeddedPassive() && absY >= 55"));
     }
 }
