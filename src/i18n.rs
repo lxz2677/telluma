@@ -2541,6 +2541,13 @@ impl Lang {
         }
     }
 
+    pub const fn html_hud_theme_title(self) -> &'static str {
+        match self {
+            Self::Zh => "切换浅色 / 深色模式",
+            Self::En => "Toggle Light / Dark Mode",
+        }
+    }
+
     // --- Storage / Rename / Icon Import Errors (`storage.rs`) ---
 
     pub const fn err_name_empty(self) -> &'static str {

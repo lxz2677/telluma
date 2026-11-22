@@ -251,7 +251,7 @@ src/
    - 确立「应用界面与画布模板同步切换、不拆双层混搭」原则：新增 `AppearancePreference`（`System` 默认 / `Light` / `Dark`）与运行期 `ThemeMode`，直接复用 GPUI 原生 `set_window_appearance` / `observe_window_appearance` 同步 macOS 窗口标题栏、系统面板与系统深浅色实时切换；`.telluma` 格式保持零变动，所有历史画布打开即自动跟随当前外观。
 2. **中性深色界面 + 米黄模板暖炭黑同度量深色面（[src/theme/ui.rs](../src/theme/ui.rs)、[src/theme/template.rs](../src/theme/template.rs)、[src/ui/card_cache.rs](../src/ui/card_cache.rs)、[src/ui/canvas.rs](../src/ui/canvas.rs)、[src/ui/settings_window.rs](../src/ui/settings_window.rs)、[src/ui/welcome.rs](../src/ui/welcome.rs)）**：
    - 激活「设置 › 通用 › 外观」3 档热切换分段，并在编辑态画布右上角加入克制的太阳/月亮一键切换按钮（播放态自动隐藏）；
-   - 新增 `Template::resolve(id, mode)` 与暖炭黑深色面 `beige_dark()`（100% 锁定原有排版度量与 9 槽位 ID 零排版漂移，`dark` 对比槽位自动反转为亮米纸卡）；`CanvasView::ensure_caches` 跟踪 `last_theme_mode` 在切换瞬间自动驱逐旧 GPU 纹理并全量重烘；单文件 HTML 导出（[export_html.rs](../src/engine/export_html.rs)）1:1 同步当前浅/深外观。
+   - 新增 `Template::resolve(id, mode)` 与暖炭黑深色面 `beige_dark()`（100% 锁定原有排版度量与 9 槽位 ID 零排版漂移，`dark` 对比槽位自动反转为亮米纸卡）；`CanvasView::ensure_caches` 跟踪 `last_theme_mode` 在切换瞬间自动驱逐旧 GPU 纹理并全量重烘；单文件 HTML 导出（[export_html.rs](../src/engine/export_html.rs)）默认按浏览者系统 `prefers-color-scheme` 与嵌入宿主网页自动适配（同源 iframe 自动侦测 `class`/`data-theme`/`color-scheme` 并实时同步，跨源支持 `?theme=` 与 `postMessage`），底部 HUD 内置太阳/月亮一键实时切换按钮。
 3. **「首页 / Home」命名与关闭画布自动回首页闭环（[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/i18n.rs](../src/i18n.rs)）**：
    - 将「欢迎窗口 / Welcome」更名为更直观的 **`首页` / `Home`**，移出 `Telluma` 应用菜单，归位至 `窗口 › 首页`（`⇧⌘H`）并同步进 `⌘/` 快捷键总览；
    - 关闭最后一个画布窗口（点击红点或 `⌘W`）时自动平滑回到「首页」，多画布并开或直接退出（`⌘Q`）时不打扰。

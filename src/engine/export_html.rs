@@ -39,8 +39,8 @@ pub struct HtmlExportOptions {
     pub accent_css: String,
     /// 导出页面内置极简提示与 `<html lang>` 的界面语言（默认随应用当前语言）。
     pub lang: Lang,
-    /// 导出页面的明暗主题（默认浅色，从客户端导出时自动跟随当前外观）。
-    pub theme_mode: ThemeMode,
+    /// 可选初始固定主题；默认 `None` 表示按浏览者系统深/浅色（或嵌入宿主网页主题）自动适配，且随时可点 HUD 切换。
+    pub theme_mode: Option<ThemeMode>,
 }
 
 impl Default for HtmlExportOptions {
@@ -52,7 +52,7 @@ impl Default for HtmlExportOptions {
             image_dims: HashMap::new(),
             accent_css: "#007AFF".to_string(),
             lang: Lang::Zh,
-            theme_mode: ThemeMode::Light,
+            theme_mode: None,
         }
     }
 }
@@ -135,11 +135,11 @@ pub fn export_board_to_html(
 
     let signature_html = build_signature_html(board, options);
 
-    let mut out = String::with_capacity(json_safe.len() + 38_000);
-    let theme_attr = if options.theme_mode.is_dark() {
-        " data-theme=\"dark\""
-    } else {
-        ""
+    let mut out = String::with_capacity(json_safe.len() + 39_000);
+    let theme_attr = match options.theme_mode {
+        Some(ThemeMode::Dark) => " data-theme=\"dark\"",
+        Some(ThemeMode::Light) => " data-theme=\"light\"",
+        None => "",
     };
     let _ = write!(
         out,
@@ -148,11 +148,17 @@ pub fn export_board_to_html(
     );
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover\">\n");
     out.push_str("<meta name=\"generator\" content=\"Telluma\">\n");
+    out.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
     let _ = writeln!(out, "<title>{}</title>", escape_html(title));
     out.push_str("<style>\n");
     out.push_str(&format!(":root {{ --ui-accent: {accent_css}; }}\n"));
     out.push_str(PLAYER_CSS);
-    out.push_str("\n</style>\n</head>\n<body>\n");
+    out.push_str("\n</style>\n");
+    // 首屏渲染前同步探测 URL `?theme=` / 同源宿主网页 / 系统 `prefers-color-scheme`，彻底消除白屏闪烁
+    if options.theme_mode.is_none() {
+        out.push_str(THEME_BOOT_SCRIPT);
+    }
+    out.push_str("</head>\n<body>\n");
     out.push_str(
         "<div id=\"stage\">\n  \
            <div id=\"dot-grid\"></div>\n  \
@@ -183,7 +189,7 @@ pub fn export_board_to_html(
 
 #[derive(Serialize)]
 struct ExportPayload {
-    dark: bool,
+    default_theme: &'static str,
     nodes: Vec<ExportNode>,
     edges: Vec<ExportEdge>,
     frees: Vec<ExportFree>,
@@ -281,8 +287,14 @@ fn build_export_payload(
         .map(|group| group.iter().map(|id| id.to_string()).collect())
         .collect();
 
+    let default_theme = match options.theme_mode {
+        None => "auto",
+        Some(ThemeMode::Light) => "light",
+        Some(ThemeMode::Dark) => "dark",
+    };
+
     ExportPayload {
-        dark: options.theme_mode.is_dark(),
+        default_theme,
         nodes,
         edges,
         frees,
@@ -1036,6 +1048,10 @@ fn build_hud_html(lang: Lang) -> String {
       <button id="hud-overview" class="hud-btn" type="button" title="{overview}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V4.5H9M15 4.5H19.5V9M19.5 15V19.5H15M9 19.5H4.5V15"/></svg>
       </button>
+      <button id="hud-theme" class="hud-btn" type="button" title="{theme}">
+        <svg id="theme-moon-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.3A8.5 8.5 0 0 1 9.7 3.8a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        <svg id="theme-sun-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.8 12H5M19 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+      </button>
       <button id="hud-fullscreen" class="hud-btn" type="button" title="{fullscreen}">
         <svg id="fs-enter-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4.5H19.5V9M9 19.5H4.5V15M19.5 4.5L14 10M4.5 19.5L10 14"/></svg>
         <svg id="fs-exit-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10H18.5V5.5M10 14H5.5V18.5M14 10L19.5 4.5M10 14L4.5 19.5"/></svg>
@@ -1048,10 +1064,14 @@ fn build_hud_html(lang: Lang) -> String {
         prev = escape_html(lang.html_hud_prev_title()),
         next = escape_html(lang.html_hud_next_title()),
         overview = escape_html(lang.html_hud_overview_title()),
+        theme = escape_html(lang.html_hud_theme_title()),
         fullscreen = escape_html(lang.html_hud_fullscreen_title()),
         empty = escape_html(lang.html_empty_hint()),
     )
 }
+
+const THEME_BOOT_SCRIPT: &str = r##"<script>(function(){try{var p=new URLSearchParams(location.search).get('theme');var t=(p==='dark'||p==='light')?p:null;if(!t&&window.parent&&window.parent!==window){try{var d=window.parent.document;var els=[d.documentElement,d.body];for(var i=0;i<els.length&&!t;i++){var e=els[i];if(!e)continue;var a=(e.getAttribute('data-theme')||e.getAttribute('data-color-mode')||e.getAttribute('data-bs-theme')||e.getAttribute('data-mode')||'').toLowerCase();if(a.indexOf('dark')!==-1){t='dark';break;}if(a.indexOf('light')!==-1){t='light';break;}if(e.classList&&(e.classList.contains('dark')||e.classList.contains('theme-dark')||e.classList.contains('dark-mode'))){t='dark';break;}if(e.classList&&(e.classList.contains('light')||e.classList.contains('theme-light')||e.classList.contains('light-mode'))){t='light';break;}}if(!t&&d.documentElement){var cs=(window.parent.getComputedStyle(d.documentElement).colorScheme||'').trim().toLowerCase();if(cs==='dark'||cs==='light')t=cs;}}catch(_e){}}if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)t='dark';document.documentElement.dataset.theme=t==='dark'?'dark':'light';}catch(_e){}})();</script>
+"##;
 
 const PLAYER_CSS: &str = r##"
 *, *::before, *::after { box-sizing: border-box; }
@@ -2007,7 +2027,136 @@ const PLAYER_JS: &str = r##"
   'use strict';
   const DATA = window.__TELLUMA_DATA__;
   if (!DATA) return;
-  const IS_DARK = Boolean(DATA.dark);
+
+  // --- 智能明暗主题引擎（系统偏好 / 同源宿主自动跟随 / 跨源 postMessage & ?theme= / HUD 手动切换） ---
+  let isDark = document.documentElement.dataset.theme === 'dark';
+  let manualTheme = null; // null | 'light' | 'dark'
+  let themeRenderHook = null;
+
+  function parseThemeVal(v) {
+    if (typeof v !== 'string') return null;
+    const s = v.trim().toLowerCase();
+    if (s === 'dark' || s === 'light' || s === 'auto') return s;
+    return null;
+  }
+
+  function detectUrlTheme() {
+    try {
+      const p = parseThemeVal(new URLSearchParams(location.search).get('theme'));
+      return (p === 'dark' || p === 'light') ? p : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function detectParentTheme() {
+    if (!window.parent || window.parent === window) return null;
+    try {
+      const doc = window.parent.document;
+      const els = [doc.documentElement, doc.body];
+      for (const el of els) {
+        if (!el) continue;
+        const attr = (
+          el.getAttribute('data-theme') ||
+          el.getAttribute('data-color-mode') ||
+          el.getAttribute('data-bs-theme') ||
+          el.getAttribute('data-mode') ||
+          ''
+        ).toLowerCase();
+        if (attr.includes('dark')) return 'dark';
+        if (attr.includes('light')) return 'light';
+        if (el.classList) {
+          if (el.classList.contains('dark') || el.classList.contains('theme-dark') || el.classList.contains('dark-mode')) return 'dark';
+          if (el.classList.contains('light') || el.classList.contains('theme-light') || el.classList.contains('light-mode')) return 'light';
+        }
+      }
+      if (doc.documentElement) {
+        const cs = (window.parent.getComputedStyle(doc.documentElement).colorScheme || '').trim().toLowerCase();
+        if (cs === 'dark' || cs === 'light') return cs;
+      }
+    } catch (_e) {
+      // 跨源 iframe 无法读取 parent DOM，安全回退到 ?theme= / postMessage / prefers-color-scheme
+    }
+    return null;
+  }
+
+  function resolveAutoTheme() {
+    const urlT = detectUrlTheme();
+    if (urlT) return urlT;
+    const parentT = detectParentTheme();
+    if (parentT) return parentT;
+    if (DATA.default_theme === 'dark' || DATA.default_theme === 'light') return DATA.default_theme;
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+    return 'light';
+  }
+
+  const hudThemeBtn = document.getElementById('hud-theme');
+  const themeSunIco = document.getElementById('theme-sun-ico');
+  const themeMoonIco = document.getElementById('theme-moon-ico');
+
+  function applyTheme(dark) {
+    isDark = Boolean(dark);
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    if (themeSunIco && themeMoonIco) {
+      themeSunIco.style.display = isDark ? 'block' : 'none';
+      themeMoonIco.style.display = isDark ? 'none' : 'block';
+    }
+    if (themeRenderHook) themeRenderHook();
+  }
+
+  applyTheme(resolveAutoTheme() === 'dark');
+
+  if (hudThemeBtn) {
+    hudThemeBtn.addEventListener('click', (ev) => {
+      ev.currentTarget.blur();
+      manualTheme = isDark ? 'light' : 'dark';
+      applyTheme(manualTheme === 'dark');
+    });
+  }
+
+  // 1. 监听系统 prefers-color-scheme 变化
+  const colorSchemeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  if (colorSchemeMql) {
+    const onSysChange = () => {
+      if (manualTheme === null) applyTheme(resolveAutoTheme() === 'dark');
+    };
+    if (colorSchemeMql.addEventListener) colorSchemeMql.addEventListener('change', onSysChange);
+    else if (colorSchemeMql.addListener) colorSchemeMql.addListener(onSysChange);
+  }
+
+  // 2. 同源 iframe：自动监听宿主页面 class / data-theme 切换
+  if (window.parent && window.parent !== window && typeof MutationObserver !== 'undefined') {
+    try {
+      const pDoc = window.parent.document;
+      const syncFromParent = () => {
+        const pt = detectParentTheme();
+        if (pt) {
+          manualTheme = null;
+          applyTheme(pt === 'dark');
+        }
+      };
+      const obs = new MutationObserver(syncFromParent);
+      const opts = { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode', 'style'] };
+      if (pDoc.documentElement) obs.observe(pDoc.documentElement, opts);
+      if (pDoc.body) obs.observe(pDoc.body, opts);
+    } catch (_e) {}
+  }
+
+  // 3. 跨源 iframe：支持宿主通过 postMessage({ type: 'telluma-theme', theme: 'dark'|'light'|'auto' }) 实时同步
+  window.addEventListener('message', (ev) => {
+    const msg = ev && ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type && msg.type !== 'telluma-theme') return;
+    const t = parseThemeVal(msg.theme);
+    if (!t) return;
+    if (t === 'auto') {
+      manualTheme = null;
+      applyTheme(resolveAutoTheme() === 'dark');
+    } else {
+      manualTheme = t;
+      applyTheme(t === 'dark');
+    }
+  });
 
   const MIN_ZOOM = 0.1;
   const MAX_ZOOM = 3.0;
@@ -2207,7 +2356,7 @@ const PLAYER_JS: &str = r##"
       ell.setAttribute('rx', String(Math.max(0.5, f.w * 0.5 - 1.5)));
       ell.setAttribute('ry', String(Math.max(0.5, f.h * 0.5 - 1.5)));
       ell.setAttribute('fill', 'none');
-      ell.setAttribute('stroke', IS_DARK ? '#d98468' : '#cc785c');
+      ell.setAttribute('stroke', 'var(--shape-stroke)');
       ell.setAttribute('stroke-width', '3');
       svg.appendChild(ell);
       fgFreesLayer.appendChild(svg);
@@ -2856,10 +3005,10 @@ const PLAYER_JS: &str = r##"
         dot.style.background = 'var(--ui-accent)';
       } else if (i < player.step) {
         dot.style.width = '5px';
-        dot.style.background = IS_DARK ? '#aeaeb2' : '#8e8e93';
+        dot.style.background = isDark ? '#aeaeb2' : '#8e8e93';
       } else {
         dot.style.width = '5px';
-        dot.style.background = IS_DARK ? '#48484a' : '#d1d1d6';
+        dot.style.background = isDark ? '#48484a' : '#d1d1d6';
       }
     }
   }
@@ -2870,6 +3019,10 @@ const PLAYER_JS: &str = r##"
       rafId = requestAnimationFrame(renderFrame);
     }
   }
+  themeRenderHook = () => {
+    updateHudControls();
+    scheduleFrame();
+  };
 
   function renderFrame() {
     rafId = null;
@@ -2929,14 +3082,14 @@ const PLAYER_JS: &str = r##"
 
       const shadows = [];
       if (hl > 0.01) {
-        const gapRgb = IS_DARK ? '23, 22, 20' : '250, 249, 245';
-        const ringRgb = IS_DARK ? '217, 132, 104' : '204, 120, 92';
+        const gapRgb = isDark ? '23, 22, 20' : '250, 249, 245';
+        const ringRgb = isDark ? '217, 132, 104' : '204, 120, 92';
         shadows.push(`0 0 0 3px rgba(${gapRgb}, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
         shadows.push(`0 0 0 5px rgba(${ringRgb}, ${hl.toFixed(3)})`);
       }
       if (shadowAlpha > 0.01) {
-        const shRgb = IS_DARK ? '0, 0, 0' : '20, 20, 19';
-        const shBase = IS_DARK ? 0.36 : 0.10;
+        const shRgb = isDark ? '0, 0, 0' : '20, 20, 19';
+        const shBase = isDark ? 0.36 : 0.10;
         shadows.push(`0 12px 32px rgba(${shRgb}, ${(shBase * shadowAlpha).toFixed(4)})`);
       }
       el.style.boxShadow = shadows.length ? shadows.join(', ') : 'none';
@@ -2971,12 +3124,12 @@ const PLAYER_JS: &str = r##"
 
       const isGhostEdge = (vis === 'pending_ghost' || vis === 'hidden') && ghost > 0.005;
       let strokeColor;
-      if (vis === 'highlighted') strokeColor = IS_DARK ? '#d98468' : '#cc785c';
+      if (vis === 'highlighted') strokeColor = isDark ? '#d98468' : '#cc785c';
       else if (isGhostEdge) {
-        const pendRgb = IS_DARK ? '73, 69, 62' : '212, 202, 187';
+        const pendRgb = isDark ? '73, 69, 62' : '212, 202, 187';
         strokeColor = `rgba(${pendRgb}, ${(0.55 * ghost).toFixed(4)})`;
       } else {
-        strokeColor = IS_DARK ? 'rgba(217, 132, 104, 0.50)' : 'rgba(204, 120, 92, 0.42)';
+        strokeColor = isDark ? 'rgba(217, 132, 104, 0.50)' : 'rgba(204, 120, 92, 0.42)';
       }
 
       if (draw <= 0.003) {
@@ -3769,7 +3922,7 @@ mod tests {
             image_dims: HashMap::new(),
             accent_css: "#007AFF".into(),
             lang: Lang::Zh,
-            theme_mode: ThemeMode::Light,
+            theme_mode: None,
         };
 
         let html = export_board_to_html(&board, &assets, &opts);
@@ -3876,9 +4029,10 @@ mod tests {
 
         let html = export_board_to_html(&board, &assets, &HtmlExportOptions::default());
         assert!(html.contains("data:image/png;base64,"));
-        // 原始 </script> 必须被安全转义，绝不能提前闭合内联脚本
+        // 原始 </script> 必须被安全转义，绝不能提前闭合内联脚本（仅允许 <head> 预检测与 <body> 播放脚本两个合法标签）
         assert!(!html.contains("含</script>标签"));
-        assert_eq!(html.matches("</script>").count(), 1);
+        assert_eq!(html.matches("</script>").count(), 2);
+        assert_eq!(html.matches("<script>").count(), 2);
     }
 
     #[test]
@@ -3981,21 +4135,39 @@ mod tests {
     }
 
     #[test]
-    fn exports_dark_theme_mode_html_when_requested() {
+    fn exports_adaptive_and_explicit_theme_mode_html_with_hud_and_embed_sync() {
         let board = sample_board();
+        // 默认模式：自动跟随系统 prefers-color-scheme、同源宿主 DOM、跨源 postMessage / ?theme=，并内置 HUD 切换按钮
+        let auto_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                title: "Auto Demo".into(),
+                lang: Lang::En,
+                ..Default::default()
+            },
+        );
+        assert!(auto_html.contains("<html lang=\"en\">"));
+        assert!(auto_html.contains("\"default_theme\":\"auto\""));
+        assert!(auto_html.contains("id=\"hud-theme\""));
+        assert!(auto_html.contains("prefers-color-scheme: dark"));
+        assert!(auto_html.contains("MutationObserver"));
+        assert!(auto_html.contains("telluma-theme"));
+        assert!(auto_html.contains("html[data-theme=\"dark\"]"));
+
+        // 显式指定初始主题仍可生效
         let dark_html = export_board_to_html(
             &board,
             &AssetStore::new(),
             &HtmlExportOptions {
                 title: "Dark Demo".into(),
                 lang: Lang::En,
-                theme_mode: ThemeMode::Dark,
+                theme_mode: Some(ThemeMode::Dark),
                 ..Default::default()
             },
         );
         assert!(dark_html.contains("<html lang=\"en\" data-theme=\"dark\">"));
-        assert!(dark_html.contains("\"dark\":true"));
-        assert!(dark_html.contains("html[data-theme=\"dark\"]"));
+        assert!(dark_html.contains("\"default_theme\":\"dark\""));
 
         let light_html = export_board_to_html(
             &board,
@@ -4003,12 +4175,12 @@ mod tests {
             &HtmlExportOptions {
                 title: "Light Demo".into(),
                 lang: Lang::En,
-                theme_mode: ThemeMode::Light,
+                theme_mode: Some(ThemeMode::Light),
                 ..Default::default()
             },
         );
-        assert!(light_html.contains("<html lang=\"en\">"));
-        assert!(light_html.contains("\"dark\":false"));
+        assert!(light_html.contains("<html lang=\"en\" data-theme=\"light\">"));
+        assert!(light_html.contains("\"default_theme\":\"light\""));
     }
 
     #[test]

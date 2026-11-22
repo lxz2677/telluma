@@ -1937,7 +1937,7 @@ impl CanvasView {
                         image_dims: view.image_dims.clone(),
                         accent_css,
                         lang,
-                        theme_mode: view.ui_theme.mode,
+                        theme_mode: None,
                     };
                     match write_board_html(&target_path, view.store.board(), &view.assets, &options)
                     {
