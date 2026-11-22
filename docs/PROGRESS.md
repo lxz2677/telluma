@@ -21,7 +21,7 @@
 | **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，74/74 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，75/75 单元测试全绿**。
 
 ---
 
@@ -224,7 +224,7 @@ src/
    - 支持 `Frame` 自动包裹多卡（`wrap_nodes`）、`Label` 自动锚定在目标卡片上方、`Ellipse` 自动圈注目标卡片，以及 `relayout_board` 重排时自动反推已有分组框成员并同步更新位置尺寸。
 2. **单二进制内置 MCP 服务端（[src/mcp.rs](../src/mcp.rs) + [src/main.rs](../src/main.rs)）**：
    - 启动参数检测 `Telluma --mcp` 后直接进入无头 stdio JSON-RPC 2.0 服务循环，不初始化 GUI；
-   - 暴露 7 个语义化工具：`list_templates`（动态吐出模板、卡片类型、配色槽位、语言与布局模式，随模板演进零漂移）、`create_board`、`inspect_board`、`edit_board`、`relayout_board`、`export_html`、`open_in_telluma`；
+   - 暴露 8 个语义化工具：`list_templates`（动态吐出模板、卡片类型、配色槽位、语言与布局模式，随模板演进零漂移）、`list_recent_boards`（列出最近打开与草稿中的 `.telluma`，避免 Agent 全盘搜索）、`create_board`、`inspect_board`、`edit_board`、`relayout_board`、`export_html`、`open_in_telluma`；
    - 在 macOS 上直接复用 `platform::measure_text_block`（CoreText）与客户端同度规精确测高，并用 `thumbnail::render_board_thumbnail_png` 生成 `480×300` 缩略图，确保 Agent 产出的 `.telluma` 打开即零重叠且在欢迎页直接显示高清预览。
 3. **配套 Telluma Skill 与设置「Agent 接入」页签（[skills/telluma/SKILL.md](../skills/telluma/SKILL.md) + [src/ui/settings_window.rs](../src/ui/settings_window.rs) + [src/ui/icons.rs](../src/ui/icons.rs)）**：
    - 编写标准 Agent Skill（内嵌于 `TELLUMA_SKILL_MD` 并同步拷贝进 `.app/Contents/Resources/skills/telluma/SKILL.md`），系统教授「先查模板 → 定叙事与布局 → 一卡一件事 → 9 色语义克制 → 校验与交付」工作流；

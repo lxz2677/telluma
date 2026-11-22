@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use gpui::{Hsla, Rgba};
 use serde::Deserialize;
@@ -24,8 +25,9 @@ use uuid::Uuid;
 
 use crate::engine::{
     AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, apply_layout, compute_edges,
-    default_node_width, ensure_html_extension, ensure_telluma_extension, estimate_node_height,
-    infer_existing_frame_wraps, load_archive, save_archive, settings_file_path, write_board_html,
+    default_node_width, display_name_from_path, drafts_dir, ensure_html_extension,
+    ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps, load_archive,
+    save_archive, settings_file_path, write_board_html,
 };
 use crate::model::{
     AppSettings, BOARD_VERSION, Board, CanvasSignature, CodeLang, Edge, EdgeId, FreeContent,
@@ -600,8 +602,8 @@ fn build_tools_schema() -> Value {
     let layout_enum: Vec<&str> = LayoutMode::ALL.iter().map(|m| m.as_str()).collect();
     let lang_enum = ["python", "typescript", "javascript", "rust", "shell", "json"];
 
-    json!([
-        {
+    Value::Array(vec![
+        json!({
             "name": "list_templates",
             "description": "查询当前 Telluma 支持的所有模板、每个模板下的可用卡片配色槽位（含色值与适用语义）、卡片类型、代码语言、自由元素、自动布局模式与 Markdown 语法。创建画布前建议先调用一次。",
             "inputSchema": {
@@ -609,8 +611,21 @@ fn build_tools_schema() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
-        },
-        {
+        }),
+        json!({
+            "name": "list_recent_boards",
+            "description": "列出 Telluma 最近打开的 .telluma 画布及未命名草稿（按最近使用/修改时间倒序）。当用户提到某个已有画布但未给出完整路径时，应优先调用此工具查找，无需全盘搜索文件系统。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "default": 20, "description": "最多返回条数（1~50，默认 20）" },
+                    "query": { "type": "string", "description": "可选：按画布名称或路径子串过滤（不区分大小写）" },
+                    "include_drafts": { "type": "boolean", "default": true, "description": "是否一并列出 Telluma 自动保存草稿目录中的 .telluma 文件" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "create_board",
             "description": "一次性声明式创建完整的标准 .telluma 演示画布文件。使用简短语义 key 定义卡片、连线、分组框与播放步序，坐标 x/y 可完全省略，由 Telluma 内置 CoreText 测高与自动布局引擎防重叠排布。",
             "inputSchema": {
@@ -693,8 +708,8 @@ fn build_tools_schema() -> Value {
                     }
                 }
             }
-        },
-        {
+        }),
+        json!({
             "name": "inspect_board",
             "description": "读取已有 .telluma 画布文件，返回精简结构摘要（模板、节点 ID/类型/样式/位置/文案、连线、自由元素与当前播放步序）。",
             "inputSchema": {
@@ -704,8 +719,8 @@ fn build_tools_schema() -> Value {
                     "path": { "type": "string", "description": ".telluma 文件路径" }
                 }
             }
-        },
-        {
+        }),
+        json!({
             "name": "edit_board",
             "description": "对已有 .telluma 画布做批量增量修改（增删改卡片、连线、自由元素与播放步序），可选在改完后重新自动布局。",
             "inputSchema": {
@@ -749,8 +764,8 @@ fn build_tools_schema() -> Value {
                     "relayout": { "type": "string", "enum": layout_enum, "description": "可选：修改完成后重新运行自动布局" }
                 }
             }
-        },
-        {
+        }),
+        json!({
             "name": "relayout_board",
             "description": "对已有 .telluma 画布按指定布局模式（flow_horizontal / flow_vertical / radial）一键重新整理所有卡片与分组框。",
             "inputSchema": {
@@ -761,8 +776,8 @@ fn build_tools_schema() -> Value {
                     "layout": { "type": "string", "enum": ["flow_horizontal", "flow_vertical", "radial"] }
                 }
             }
-        },
-        {
+        }),
+        json!({
             "name": "export_html",
             "description": "将指定 .telluma 画布导出为单个离线播放模式 .html 演示文件（支持全屏、翻页笔、自由缩放平移与触屏手势）。",
             "inputSchema": {
@@ -775,8 +790,8 @@ fn build_tools_schema() -> Value {
                     "open_in_browser": { "type": "boolean", "default": false, "description": "导出后是否在默认浏览器中打开" }
                 }
             }
-        },
-        {
+        }),
+        json!({
             "name": "open_in_telluma",
             "description": "调用桌面 Telluma 应用打开指定 .telluma 画布，方便用户即时查看、微调或进入播放录屏。",
             "inputSchema": {
@@ -786,7 +801,7 @@ fn build_tools_schema() -> Value {
                     "path": { "type": "string", "description": ".telluma 文件路径" }
                 }
             }
-        }
+        }),
     ])
 }
 
@@ -797,6 +812,7 @@ fn build_tools_schema() -> Value {
 fn dispatch_tool(name: &str, args: Value) -> Result<Value, String> {
     match name {
         "list_templates" => tool_list_templates(),
+        "list_recent_boards" => tool_list_recent_boards(args),
         "create_board" => tool_create_board(args),
         "inspect_board" => tool_inspect_board(args),
         "edit_board" => tool_edit_board(args),
@@ -805,6 +821,163 @@ fn dispatch_tool(name: &str, args: Value) -> Result<Value, String> {
         "open_in_telluma" => tool_open_in_telluma(args),
         other => Err(format!("未知工具: {other}")),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct ListRecentBoardsInput {
+    #[serde(default = "default_recent_limit")]
+    limit: usize,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default = "default_true_flag")]
+    include_drafts: bool,
+}
+
+fn default_recent_limit() -> usize {
+    20
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn file_modified_epoch_secs(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn canonical_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn tool_list_recent_boards(args: Value) -> Result<Value, String> {
+    let input: ListRecentBoardsInput =
+        serde_json::from_value(args).map_err(|e| format!("参数解析失败: {e}"))?;
+    let limit = input.limit.clamp(1, 50);
+    let query = input
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    Ok(collect_recent_boards(
+        &settings_file_path(),
+        &drafts_dir(),
+        limit,
+        query,
+        input.include_drafts,
+    ))
+}
+
+fn collect_recent_boards(
+    settings_path: &Path,
+    drafts_root: &Path,
+    limit: usize,
+    query: Option<&str>,
+    include_drafts: bool,
+) -> Value {
+    let settings = AppSettings::load_from_path(settings_path);
+    let q_lower = query.map(|q| q.to_lowercase());
+
+    struct BoardItem {
+        name: String,
+        path: PathBuf,
+        step_count: Option<usize>,
+        last_opened_epoch_secs: u64,
+        modified_epoch_secs: u64,
+        source: &'static str,
+    }
+
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut items: Vec<BoardItem> = Vec::new();
+
+    for entry in &settings.recent_files {
+        if !entry.path.is_file() {
+            continue;
+        }
+        let key = canonical_key(&entry.path);
+        if !seen.insert(key) {
+            continue;
+        }
+        let modified = file_modified_epoch_secs(&entry.path);
+        items.push(BoardItem {
+            name: entry.name.clone(),
+            path: entry.path.clone(),
+            step_count: Some(entry.step_count),
+            last_opened_epoch_secs: entry.last_opened_epoch_secs,
+            modified_epoch_secs: modified,
+            source: "recent",
+        });
+    }
+
+    if include_drafts && let Ok(rd) = fs::read_dir(drafts_root) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let is_telluma = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("telluma"));
+            if !is_telluma || !path.is_file() {
+                continue;
+            }
+            let key = canonical_key(&path);
+            if !seen.insert(key) {
+                continue;
+            }
+            let modified = file_modified_epoch_secs(&path);
+            items.push(BoardItem {
+                name: display_name_from_path(&path),
+                path,
+                step_count: None,
+                last_opened_epoch_secs: 0,
+                modified_epoch_secs: modified,
+                source: "draft",
+            });
+        }
+    }
+
+    if let Some(q) = &q_lower {
+        items.retain(|it| {
+            it.name.to_lowercase().contains(q)
+                || it.path.to_string_lossy().to_lowercase().contains(q)
+        });
+    }
+
+    items.sort_by(|a, b| {
+        let a_ts = a.last_opened_epoch_secs.max(a.modified_epoch_secs);
+        let b_ts = b.last_opened_epoch_secs.max(b.modified_epoch_secs);
+        b_ts.cmp(&a_ts).then_with(|| a.name.cmp(&b.name))
+    });
+    items.truncate(limit);
+
+    let boards_json: Vec<Value> = items
+        .iter()
+        .map(|it| {
+            json!({
+                "name": it.name,
+                "path": it.path.to_string_lossy(),
+                "step_count": it.step_count,
+                "last_opened_epoch_secs": it.last_opened_epoch_secs,
+                "modified_epoch_secs": it.modified_epoch_secs,
+                "source": it.source,
+            })
+        })
+        .collect();
+
+    let last_opened = settings
+        .last_opened_path
+        .as_ref()
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string());
+
+    json!({
+        "last_opened_path": last_opened,
+        "count": boards_json.len(),
+        "boards": boards_json,
+    })
 }
 
 fn hsla_to_hex(color: Hsla) -> String {
@@ -2019,7 +2192,7 @@ mod tests {
 
         let list = call_mcp("tools/list", json!({}));
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
 
         // 2. list_templates exposes all 9 beige styles & 4 layout modes dynamically
         let caps = call_tool_json("list_templates", json!({}));
@@ -2178,6 +2351,57 @@ mod tests {
         let prompt = build_agent_bootstrap_prompt(exe, Some(&tmp_dir));
         assert!(prompt.contains("Telluma --mcp") || prompt.contains("--mcp"));
         assert!(prompt.contains("name: telluma"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn list_recent_boards_returns_recent_and_drafts_sorted_and_filtered() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-recent-{}", Uuid::new_v4()));
+        let drafts = tmp_dir.join("drafts");
+        fs::create_dir_all(&drafts).unwrap();
+
+        let board_a = tmp_dir.join("Architecture.telluma");
+        let board_b = tmp_dir.join("Roadmap.telluma");
+        let draft_c = drafts.join("未命名草稿.telluma");
+        fs::write(&board_a, b"a").unwrap();
+        fs::write(&board_b, b"b").unwrap();
+        fs::write(&draft_c, b"c").unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.last_opened_path = Some(board_a.clone());
+        settings.recent_files.push(crate::model::RecentFileEntry {
+            path: board_a.clone(),
+            name: "Architecture".into(),
+            last_opened_epoch_secs: 2_000_000_000,
+            step_count: 6,
+        });
+        settings.recent_files.push(crate::model::RecentFileEntry {
+            path: board_b.clone(),
+            name: "Roadmap".into(),
+            last_opened_epoch_secs: 1_900_000_000,
+            step_count: 4,
+        });
+        let settings_path = tmp_dir.join("settings.json");
+        settings.save_to_path(&settings_path).unwrap();
+
+        let all = collect_recent_boards(&settings_path, &drafts, 20, None, true);
+        assert_eq!(all["count"], 3);
+        assert_eq!(all["last_opened_path"], board_a.to_string_lossy().as_ref());
+        let boards = all["boards"].as_array().unwrap();
+        assert_eq!(boards[0]["name"], "Architecture");
+        assert_eq!(boards[0]["source"], "recent");
+        assert_eq!(boards[0]["step_count"], 6);
+        assert!(boards.iter().any(|b| b["source"] == "draft" && b["name"] == "未命名草稿"));
+
+        // Filter by query (case-insensitive)
+        let filtered = collect_recent_boards(&settings_path, &drafts, 20, Some("road"), true);
+        assert_eq!(filtered["count"], 1);
+        assert_eq!(filtered["boards"][0]["name"], "Roadmap");
+
+        // Exclude drafts
+        let no_drafts = collect_recent_boards(&settings_path, &drafts, 20, None, false);
+        assert_eq!(no_drafts["count"], 2);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

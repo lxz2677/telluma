@@ -47,8 +47,9 @@ When calling `create_board`:
 - After `create_board`, call `open_in_telluma` if the user wants to review, tweak, or rehearse in the desktop Telluma app.
 - If the user wants a standalone shareable deck for any browser/tablet/phone, call `export_html` (save the `.html` next to the `.telluma` file unless the user specifies another `output_path`).
 
-### Editing an Existing Board
-Always call `inspect_board` first to read existing node UUIDs, text previews, edges, and `steps`. Then apply incremental changes with `edit_board`. If additions/deletions disturb spacing, pass `relayout` in `edit_board` or call `relayout_board`.
+### Finding & Editing an Existing Board
+- If the user refers to a recent or existing Telluma board without providing a full file path, **always call `list_recent_boards` first** (with optional `query` filter) instead of scanning the filesystem.
+- Before modifying any board, call `inspect_board` to read existing node UUIDs, text previews, edges, and `steps`. Then apply incremental changes with `edit_board`. If additions/deletions disturb spacing, pass `relayout` in `edit_board` or call `relayout_board`.
 
 ---
 

@@ -2177,6 +2177,7 @@ impl SettingsView {
         // 5. Card 3: Tool overview
         let tools = [
             ("list_templates", "动态查询当前模板、卡片类型、配色槽位与布局模式"),
+            ("list_recent_boards", "列出最近打开与草稿中的 .telluma 画布，免全盘搜索"),
             ("create_board", "声明式生成标准 .telluma 画布并自动防重叠排版"),
             ("inspect_board", "读取已有 .telluma 的精简结构摘要"),
             ("edit_board", "对已有画布批量增删改卡片、连线、分组与步骤"),
