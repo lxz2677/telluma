@@ -3378,7 +3378,7 @@ const PLAYER_JS: &str = r##"
   let lastMouseX = -1, lastMouseY = -1;
 
   function refreshHud() {
-    setHudVisible(hudInitialLocked || hudHovered || pointerNearBottom || touchHudActive, nowSecs());
+    setHudVisible(isEmbeddedPassive() || hudInitialLocked || hudHovered || pointerNearBottom || touchHudActive, nowSecs());
   }
   function showTouchHud(autoHideMs) {
     touchHudActive = true;
@@ -3578,6 +3578,7 @@ const PLAYER_JS: &str = r##"
   document.addEventListener('fullscreenchange', () => {
     updateFullscreenIcon();
     setFreeCamera(false);
+    refreshHud();
     lastViewport = viewportSize();
     snapCamTo(targetCamera());
     scheduleFrame();
@@ -3585,6 +3586,7 @@ const PLAYER_JS: &str = r##"
   document.addEventListener('webkitfullscreenchange', () => {
     updateFullscreenIcon();
     setFreeCamera(false);
+    refreshHud();
     lastViewport = viewportSize();
     snapCamTo(targetCamera());
     scheduleFrame();
@@ -4195,5 +4197,6 @@ mod tests {
         assert!(html.contains("stageEl.style.touchAction = (isEmbeddedPassive() && !freeCamera) ? 'pan-y' : 'none'"));
         assert!(html.contains("stageEl.addEventListener('touchcancel'"));
         assert!(html.contains("} else if (!isEmbeddedPassive() && absY >= 55"));
+        assert!(html.contains("setHudVisible(isEmbeddedPassive() || hudInitialLocked"));
     }
 }
