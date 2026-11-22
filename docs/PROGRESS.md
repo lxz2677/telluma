@@ -19,10 +19,11 @@
 | **Phase 7** | macOS `arm64` `.app` + `.dmg` 一键打包脚本（`AppIcon.icns` + `.telluma` 访达双击关联 + `on_reopen`）与播放聚焦附属框/标签安全留白修复 | ✅ 完成 | `10a782e` |
 | **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与 9 色色板/扩展 Markdown） | ✅ 完成 | `cdd8079` |
 | **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | `8c0c96f` |
-| **Phase 10** | 中英双语国际化（默认跟随 macOS 系统语言 + 设置「通用」热切换无需重启 + 地道英文文案 + 英文交互式「使用指南」+ 离线 HTML 随应用语言导出） | ✅ 完成 | *(本提交)* |
+| **Phase 10** | 中英双语国际化（默认跟随 macOS 系统语言 + 设置「通用」热切换无需重启 + 地道英文文案 + 英文交互式「使用指南」+ 离线 HTML 随应用语言导出） | ✅ 完成 | `60db6af` |
+| **Phase 11** | 全局统一深色模式（跟随系统 / 浅色 / 深色 + 米黄暖炭黑同度量深色面 + 编辑态太阳/月亮一键切换 + 离线 HTML 同步）与「首页 / Home」闭环交互优化 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，82/82 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，85/85 单元测试全绿**。
 
 ---
 
@@ -244,6 +245,16 @@ src/
 3. **双语交互式使用指南与离线 HTML 导出（[src/model/sample.rs](../src/model/sample.rs)、[src/engine/export_html.rs](../src/engine/export_html.rs)）**：
    - 新增 `guide_board_for(lang)`，英文界面打开「User Guide」直接进入地道英文交互式使用指南画布；
    - 单文件 HTML 导出自动跟随当前应用语言设置 `<html lang>`、默认标题、空图片占位、空画布提示与底部 HUD 提示。
+
+### Phase 11：全局统一深色模式与「首页 / Home」闭环交互优化（✅ 已完成）
+1. **全局统一外观模型与原生窗口同步（[src/model/types.rs](../src/model/types.rs)、[src/model/settings.rs](../src/model/settings.rs)、[src/ui/app_state.rs](../src/ui/app_state.rs)）**：
+   - 确立「应用界面与画布模板同步切换、不拆双层混搭」原则：新增 `AppearancePreference`（`System` 默认 / `Light` / `Dark`）与运行期 `ThemeMode`，直接复用 GPUI 原生 `set_window_appearance` / `observe_window_appearance` 同步 macOS 窗口标题栏、系统面板与系统深浅色实时切换；`.telluma` 格式保持零变动，所有历史画布打开即自动跟随当前外观。
+2. **中性深色界面 + 米黄模板暖炭黑同度量深色面（[src/theme/ui.rs](../src/theme/ui.rs)、[src/theme/template.rs](../src/theme/template.rs)、[src/ui/card_cache.rs](../src/ui/card_cache.rs)、[src/ui/canvas.rs](../src/ui/canvas.rs)、[src/ui/settings_window.rs](../src/ui/settings_window.rs)、[src/ui/welcome.rs](../src/ui/welcome.rs)）**：
+   - 激活「设置 › 通用 › 外观」3 档热切换分段，并在编辑态画布右上角加入克制的太阳/月亮一键切换按钮（播放态自动隐藏）；
+   - 新增 `Template::resolve(id, mode)` 与暖炭黑深色面 `beige_dark()`（100% 锁定原有排版度量与 9 槽位 ID 零排版漂移，`dark` 对比槽位自动反转为亮米纸卡）；`CanvasView::ensure_caches` 跟踪 `last_theme_mode` 在切换瞬间自动驱逐旧 GPU 纹理并全量重烘；单文件 HTML 导出（[export_html.rs](../src/engine/export_html.rs)）1:1 同步当前浅/深外观。
+3. **「首页 / Home」命名与关闭画布自动回首页闭环（[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/i18n.rs](../src/i18n.rs)）**：
+   - 将「欢迎窗口 / Welcome」更名为更直观的 **`首页` / `Home`**，移出 `Telluma` 应用菜单，归位至 `窗口 › 首页`（`⇧⌘H`）并同步进 `⌘/` 快捷键总览；
+   - 关闭最后一个画布窗口（点击红点或 `⌘W`）时自动平滑回到「首页」，多画布并开或直接退出（`⌘Q`）时不打扰。
 
 ### 后续演进方向
 - 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；

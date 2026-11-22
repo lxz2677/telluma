@@ -19,4 +19,7 @@ pub use settings::{
     SignatureItem, SignatureLayout, SignaturePlatform, SignatureSettings, format_relative_time,
     format_relative_time_for, unix_now_secs,
 };
-pub use types::{CodeLang, Corner, CropRect, ShapeKind, Side, StyleId, TemplateId, TextSize};
+pub use types::{
+    AppearancePreference, CodeLang, Corner, CropRect, ShapeKind, Side, StyleId, TemplateId,
+    TextSize, ThemeMode,
+};

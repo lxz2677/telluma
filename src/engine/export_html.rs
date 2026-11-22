@@ -18,7 +18,7 @@ use crate::i18n::Lang;
 use crate::model::{
     Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind, Side,
     SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TemplateId, TextSize,
-    parse_card_markdown,
+    ThemeMode, parse_card_markdown,
 };
 
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
@@ -39,6 +39,8 @@ pub struct HtmlExportOptions {
     pub accent_css: String,
     /// 导出页面内置极简提示与 `<html lang>` 的界面语言（默认随应用当前语言）。
     pub lang: Lang,
+    /// 导出页面的明暗主题（默认浅色，从客户端导出时自动跟随当前外观）。
+    pub theme_mode: ThemeMode,
 }
 
 impl Default for HtmlExportOptions {
@@ -50,6 +52,7 @@ impl Default for HtmlExportOptions {
             image_dims: HashMap::new(),
             accent_css: "#007AFF".to_string(),
             lang: Lang::Zh,
+            theme_mode: ThemeMode::Light,
         }
     }
 }
@@ -132,10 +135,15 @@ pub fn export_board_to_html(
 
     let signature_html = build_signature_html(board, options);
 
-    let mut out = String::with_capacity(json_safe.len() + 36_000);
+    let mut out = String::with_capacity(json_safe.len() + 38_000);
+    let theme_attr = if options.theme_mode.is_dark() {
+        " data-theme=\"dark\""
+    } else {
+        ""
+    };
     let _ = write!(
         out,
-        "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"UTF-8\">\n",
+        "<!DOCTYPE html>\n<html lang=\"{}\"{theme_attr}>\n<head>\n<meta charset=\"UTF-8\">\n",
         lang.html_lang()
     );
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover\">\n");
@@ -175,6 +183,7 @@ pub fn export_board_to_html(
 
 #[derive(Serialize)]
 struct ExportPayload {
+    dark: bool,
     nodes: Vec<ExportNode>,
     edges: Vec<ExportEdge>,
     frees: Vec<ExportFree>,
@@ -273,6 +282,7 @@ fn build_export_payload(
         .collect();
 
     ExportPayload {
+        dark: options.theme_mode.is_dark(),
         nodes,
         edges,
         frees,
@@ -1764,6 +1774,167 @@ html, body {
   font-size: 16px;
   color: #6c6a64;
 }
+
+/* 深色模式覆盖（与 Template::beige_dark & UiTheme::Dark 1:1 对齐） */
+html[data-theme="dark"], html[data-theme="dark"] body {
+  background: #171614;
+  color: #f5f3ee;
+}
+html[data-theme="dark"] {
+  --canvas-bg: #171614;
+  --highlight: #d98468;
+  --edge-pending: #49453e;
+  --ghost-outline: #8e8a81;
+  --label-border: #3a3731;
+  --frame-border: #534e46;
+  --frame-fill: rgba(45, 42, 37, 0.42);
+  --frame-label: #d6d2c9;
+  --shape-stroke: #d98468;
+}
+html[data-theme="dark"] #dot-grid {
+  background-image: radial-gradient(circle, rgba(250, 249, 245, 0.14) 1.25px, transparent 1.35px);
+}
+html[data-theme="dark"] .style-default {
+  --c-bg: #22211e;
+  --c-border: #36342f;
+  --c-text: #f5f3ee;
+  --c-tag: #9e9a90;
+  --c-body: #d4d0c7;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-soft {
+  --c-bg: #2b2722;
+  --c-border: #3c3730;
+  --c-text: #f5f3ee;
+  --c-tag: #a7a093;
+  --c-body: #d6d1c6;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-dark {
+  --c-bg: #ede8de;
+  --c-text: #141413;
+  --c-tag: #6c6a64;
+  --c-body: #3d3d3a;
+  --c-num: #a9583e;
+  --c-code-fg: #a9583e;
+  --c-code-bg: rgba(20, 20, 19, 0.08);
+  --c-mark-bg: rgba(247, 214, 118, 0.50);
+  --c-link: #a9583e;
+  --c-cb-fg: #ffffff;
+  background: var(--c-bg);
+}
+html[data-theme="dark"] .style-sticky {
+  --c-bg: #3b321f;
+  --c-border: #52462b;
+  --c-text: #f7e7c4;
+  --c-tag: #c7ae7e;
+  --c-body: #eee0c2;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-sage {
+  --c-bg: #1f2c23;
+  --c-border: #314437;
+  --c-text: #e4f0e6;
+  --c-tag: #90b597;
+  --c-body: #c4d8c8;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-sky {
+  --c-bg: #1e2934;
+  --c-border: #304050;
+  --c-text: #e3edf7;
+  --c-tag: #8ab0ce;
+  --c-body: #c0d3e4;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-rose {
+  --c-bg: #342222;
+  --c-border: #4c3333;
+  --c-text: #f7e5e3;
+  --c-tag: #d18f88;
+  --c-body: #e2c4c0;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .style-lavender {
+  --c-bg: #282234;
+  --c-border: #3d344e;
+  --c-text: #efe9f8;
+  --c-tag: #ac9bcc;
+  --c-body: #d1c7e3;
+  --c-num: #d98468;
+  --c-code-fg: #e8a55a;
+  --c-code-bg: rgba(255, 255, 255, 0.12);
+  --c-mark-bg: rgba(232, 165, 90, 0.28);
+  --c-link: #9bc4e2;
+  --c-cb-fg: #171614;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+}
+html[data-theme="dark"] .img-placeholder { background: #2b2924; }
+html[data-theme="dark"] .card-code {
+  background: #1f1e1b;
+  border: 1px solid #33312c;
+}
+html[data-theme="dark"] .code-header { border-bottom-color: #33312c; }
+html[data-theme="dark"] .code-surface { background: #131210; }
+html[data-theme="dark"] .sig-name { color: #f5f3ee; }
+html[data-theme="dark"] .sig-handle { color: #9e9a90; }
+html[data-theme="dark"] #hud-bar {
+  background: rgba(38, 38, 41, 0.96);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+html[data-theme="dark"] .hud-btn { color: #f5f5f7; }
+html[data-theme="dark"] .hud-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+html[data-theme="dark"] .hud-btn.active { background: rgba(255, 255, 255, 0.14); }
+html[data-theme="dark"] #hud-cur { color: #f5f5f7; }
+html[data-theme="dark"] #hud-total { color: #8e8e93; }
+html[data-theme="dark"] .hud-sep { background: rgba(255, 255, 255, 0.10); }
+html[data-theme="dark"] #hud-zoom { color: #aeaeb2; }
+html[data-theme="dark"] #hud-zoom:hover { background: rgba(255, 255, 255, 0.08); color: #f5f5f7; }
+html[data-theme="dark"] #empty-hint { color: #9e9a90; }
 "##;
 
 const PLAYER_JS: &str = r##"
@@ -1771,6 +1942,7 @@ const PLAYER_JS: &str = r##"
   'use strict';
   const DATA = window.__TELLUMA_DATA__;
   if (!DATA) return;
+  const IS_DARK = Boolean(DATA.dark);
 
   const MIN_ZOOM = 0.1;
   const MAX_ZOOM = 3.0;
@@ -1970,7 +2142,7 @@ const PLAYER_JS: &str = r##"
       ell.setAttribute('rx', String(Math.max(0.5, f.w * 0.5 - 1.5)));
       ell.setAttribute('ry', String(Math.max(0.5, f.h * 0.5 - 1.5)));
       ell.setAttribute('fill', 'none');
-      ell.setAttribute('stroke', '#cc785c');
+      ell.setAttribute('stroke', IS_DARK ? '#d98468' : '#cc785c');
       ell.setAttribute('stroke-width', '3');
       svg.appendChild(ell);
       fgFreesLayer.appendChild(svg);
@@ -2619,10 +2791,10 @@ const PLAYER_JS: &str = r##"
         dot.style.background = 'var(--ui-accent)';
       } else if (i < player.step) {
         dot.style.width = '5px';
-        dot.style.background = '#8e8e93';
+        dot.style.background = IS_DARK ? '#aeaeb2' : '#8e8e93';
       } else {
         dot.style.width = '5px';
-        dot.style.background = '#d1d1d6';
+        dot.style.background = IS_DARK ? '#48484a' : '#d1d1d6';
       }
     }
   }
@@ -2692,11 +2864,15 @@ const PLAYER_JS: &str = r##"
 
       const shadows = [];
       if (hl > 0.01) {
-        shadows.push(`0 0 0 3px rgba(250, 249, 245, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
-        shadows.push(`0 0 0 5px rgba(204, 120, 92, ${hl.toFixed(3)})`);
+        const gapRgb = IS_DARK ? '23, 22, 20' : '250, 249, 245';
+        const ringRgb = IS_DARK ? '217, 132, 104' : '204, 120, 92';
+        shadows.push(`0 0 0 3px rgba(${gapRgb}, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
+        shadows.push(`0 0 0 5px rgba(${ringRgb}, ${hl.toFixed(3)})`);
       }
       if (shadowAlpha > 0.01) {
-        shadows.push(`0 12px 32px rgba(20, 20, 19, ${(0.10 * shadowAlpha).toFixed(4)})`);
+        const shRgb = IS_DARK ? '0, 0, 0' : '20, 20, 19';
+        const shBase = IS_DARK ? 0.36 : 0.10;
+        shadows.push(`0 12px 32px rgba(${shRgb}, ${(shBase * shadowAlpha).toFixed(4)})`);
       }
       el.style.boxShadow = shadows.length ? shadows.join(', ') : 'none';
       nodePeekEls.get(n.id).style.opacity = isPeeking ? '1' : '0';
@@ -2730,9 +2906,13 @@ const PLAYER_JS: &str = r##"
 
       const isGhostEdge = (vis === 'pending_ghost' || vis === 'hidden') && ghost > 0.005;
       let strokeColor;
-      if (vis === 'highlighted') strokeColor = '#cc785c';
-      else if (isGhostEdge) strokeColor = `rgba(212, 202, 187, ${(0.55 * ghost).toFixed(4)})`;
-      else strokeColor = 'rgba(204, 120, 92, 0.42)';
+      if (vis === 'highlighted') strokeColor = IS_DARK ? '#d98468' : '#cc785c';
+      else if (isGhostEdge) {
+        const pendRgb = IS_DARK ? '73, 69, 62' : '212, 202, 187';
+        strokeColor = `rgba(${pendRgb}, ${(0.55 * ghost).toFixed(4)})`;
+      } else {
+        strokeColor = IS_DARK ? 'rgba(217, 132, 104, 0.50)' : 'rgba(204, 120, 92, 0.42)';
+      }
 
       if (draw <= 0.003) {
         dom.path.style.visibility = 'hidden';
@@ -3504,6 +3684,7 @@ mod tests {
             image_dims: HashMap::new(),
             accent_css: "#007AFF".into(),
             lang: Lang::Zh,
+            theme_mode: ThemeMode::Light,
         };
 
         let html = export_board_to_html(&board, &assets, &opts);
@@ -3707,5 +3888,36 @@ mod tests {
         assert!(html.contains("No playable cards on this board"));
         assert!(html.contains("Next step (→ / Space / PageDown)"));
         assert!(html.contains(r#"img-placeholder\">Image<"#));
+    }
+
+    #[test]
+    fn exports_dark_theme_mode_html_when_requested() {
+        let board = sample_board();
+        let dark_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                title: "Dark Demo".into(),
+                lang: Lang::En,
+                theme_mode: ThemeMode::Dark,
+                ..Default::default()
+            },
+        );
+        assert!(dark_html.contains("<html lang=\"en\" data-theme=\"dark\">"));
+        assert!(dark_html.contains("\"dark\":true"));
+        assert!(dark_html.contains("html[data-theme=\"dark\"]"));
+
+        let light_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                title: "Light Demo".into(),
+                lang: Lang::En,
+                theme_mode: ThemeMode::Light,
+                ..Default::default()
+            },
+        );
+        assert!(light_html.contains("<html lang=\"en\">"));
+        assert!(light_html.contains("\"dark\":false"));
     }
 }

@@ -4,7 +4,7 @@
 use gpui::Hsla;
 
 use crate::engine::{CodeTokenKind, CubicBezier};
-use crate::model::{StyleId, TemplateId, TextSize};
+use crate::model::{StyleId, TemplateId, TextSize, ThemeMode};
 
 use super::{hex, hex_alpha};
 
@@ -242,6 +242,8 @@ impl Default for MotionTokens {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Template {
     pub id: TemplateId,
+    /// Active light/dark variant of this template (identical layout metrics across both modes).
+    pub mode: ThemeMode,
     pub name: &'static str,
 
     // Canvas & grid.
@@ -296,10 +298,19 @@ pub struct Template {
 }
 
 impl Template {
-    /// Load the concrete template matching `id`.
+    /// Load the light variant of the template matching `id`.
     pub fn for_id(id: TemplateId) -> Self {
-        match id {
-            TemplateId::Beige => Self::beige(),
+        Self::resolve(id, ThemeMode::Light)
+    }
+
+    /// Resolve a template in the requested light or dark [`ThemeMode`].
+    ///
+    /// Both variants share 100% identical typography, padding, and corner-radius metrics so
+    /// switching between Light and Dark never shifts card heights or edge routes.
+    pub fn resolve(id: TemplateId, mode: ThemeMode) -> Self {
+        match (id, mode) {
+            (TemplateId::Beige, ThemeMode::Light) => Self::beige(),
+            (TemplateId::Beige, ThemeMode::Dark) => Self::beige_dark(),
         }
     }
 
@@ -312,7 +323,7 @@ impl Template {
             .unwrap_or(&self.card_styles[0])
     }
 
-    /// First-edition "Beige" (米黄) template matching `docs/ui-and-templates.md`.
+    /// First-edition "Beige" (米黄 · 浅色) template matching `docs/ui-and-templates.md`.
     pub fn beige() -> Self {
         let card_styles = vec![
             CardStyleDef {
@@ -409,6 +420,7 @@ impl Template {
 
         Self {
             id: TemplateId::Beige,
+            mode: ThemeMode::Light,
             name: "米黄",
             canvas_bg: hex(0xfaf9f5),
             dot_color: hex_alpha(0x141413, 0.18),
@@ -525,6 +537,154 @@ impl Template {
             motion: MotionTokens::default(),
         }
     }
+
+    /// Warm charcoal dark companion to the "Beige" (米黄 · 深色) template.
+    ///
+    /// Preserves 100% identical typography, spacing, radii, and 9-slot palette IDs so toggling
+    /// Light ↔ Dark produces zero layout drift. The `"dark"` high-contrast slot naturally inverts
+    /// to a crisp warm-paper light card so contrast callouts remain unmistakable on a dark canvas.
+    pub fn beige_dark() -> Self {
+        let base = Self::beige();
+        let card_styles = vec![
+            CardStyleDef {
+                id: StyleId::default_slot(),
+                name: "白底",
+                bg: hex(0x22211e),
+                border: Some(hex(0x36342f)),
+                text: hex(0xf5f3ee),
+                tag: hex(0x9e9a90),
+                body: hex(0xd4d0c7),
+                radius: 12.0,
+            },
+            CardStyleDef {
+                id: StyleId::soft(),
+                name: "米色",
+                bg: hex(0x2b2722),
+                border: Some(hex(0x3c3730)),
+                text: hex(0xf5f3ee),
+                tag: hex(0xa7a093),
+                body: hex(0xd6d1c6),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::dark(),
+                name: "深色",
+                bg: hex(0xede8de),
+                border: None,
+                text: hex(0x141413),
+                tag: hex(0x6c6a64),
+                body: hex(0x3d3d3a),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::accent(),
+                name: "强调",
+                bg: hex(0xcc785c),
+                border: None,
+                text: hex(0xffffff),
+                tag: hex(0x141413),
+                body: hex(0x141413),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::sticky(),
+                name: "便签",
+                bg: hex(0x3b321f),
+                border: Some(hex(0x52462b)),
+                text: hex(0xf7e7c4),
+                tag: hex(0xc7ae7e),
+                body: hex(0xeee0c2),
+                radius: 6.0,
+            },
+            CardStyleDef {
+                id: StyleId::sage(),
+                name: "绿",
+                bg: hex(0x1f2c23),
+                border: Some(hex(0x314437)),
+                text: hex(0xe4f0e6),
+                tag: hex(0x90b597),
+                body: hex(0xc4d8c8),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::sky(),
+                name: "蓝",
+                bg: hex(0x1e2934),
+                border: Some(hex(0x304050)),
+                text: hex(0xe3edf7),
+                tag: hex(0x8ab0ce),
+                body: hex(0xc0d3e4),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::rose(),
+                name: "红",
+                bg: hex(0x342222),
+                border: Some(hex(0x4c3333)),
+                text: hex(0xf7e5e3),
+                tag: hex(0xd18f88),
+                body: hex(0xe2c4c0),
+                radius: 16.0,
+            },
+            CardStyleDef {
+                id: StyleId::lavender(),
+                name: "紫",
+                bg: hex(0x282234),
+                border: Some(hex(0x3d344e)),
+                text: hex(0xefe9f8),
+                tag: hex(0xac9bcc),
+                body: hex(0xd1c7e3),
+                radius: 16.0,
+            },
+        ];
+
+        Self {
+            id: TemplateId::Beige,
+            mode: ThemeMode::Dark,
+            name: base.name,
+            canvas_bg: hex(0x171614),
+            dot_color: hex_alpha(0xfaf9f5, 0.14),
+            card_styles,
+            default_text_style: base.default_text_style,
+            default_sticky_style: base.default_sticky_style,
+            default_image_style: base.default_image_style,
+            code_theme: CodeTheme {
+                outer_bg: hex(0x1f1e1b),
+                header_divider: hex(0x33312c),
+                code_bg: hex(0x131210),
+                ..base.code_theme
+            },
+            text_metrics: base.text_metrics,
+            sticky_metrics: base.sticky_metrics,
+            image_metrics: ImageMetrics {
+                placeholder_bg: hex(0x2b2924),
+                ..base.image_metrics
+            },
+            edge: hex(0xd98468),
+            edge_pending: hex(0x49453e),
+            highlight: hex(0xd98468),
+            ghost_outline: hex(0x8e8a81),
+            label_border: hex(0x3a3731),
+            card_shadow: hex_alpha(0x000000, 0.36),
+            free_label_text: hex(0xdcd8cf),
+            free_label_size: base.free_label_size,
+            frame_border: hex(0x534e46),
+            frame_fill: hex_alpha(0x2d2a25, 0.42),
+            frame_radius: base.frame_radius,
+            frame_label_text: hex(0xd6d2c9),
+            shape_stroke: hex(0xd98468),
+            shape_stroke_width: base.shape_stroke_width,
+            list_number: hex(0xe08e72),
+            inline_code_fg: hex(0xe89d82),
+            inline_code_bg: hex_alpha(0xfaf9f5, 0.10),
+            signature_icon_bg: hex(0xf5f3ee),
+            signature_icon_fg: hex(0x171614),
+            signature_text: hex(0xf5f3ee),
+            signature_text_2: hex(0x9e9a90),
+            fonts: base.fonts,
+            motion: base.motion,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -566,5 +726,26 @@ mod tests {
             tpl.code_theme.colors.color_for(CodeTokenKind::ShellStatus),
             hex(0xe8a55a)
         );
+    }
+
+    #[test]
+    fn beige_dark_preserves_exact_metrics_and_slot_ids() {
+        let light = Template::resolve(TemplateId::Beige, ThemeMode::Light);
+        let dark = Template::resolve(TemplateId::Beige, ThemeMode::Dark);
+
+        assert_eq!(light.mode, ThemeMode::Light);
+        assert_eq!(dark.mode, ThemeMode::Dark);
+        assert!(light.canvas_bg.l > 0.9);
+        assert!(dark.canvas_bg.l < 0.15);
+        assert_eq!(light.text_metrics, dark.text_metrics);
+        assert_eq!(light.sticky_metrics, dark.sticky_metrics);
+        assert_eq!(light.card_styles.len(), dark.card_styles.len());
+        for (l, d) in light.card_styles.iter().zip(dark.card_styles.iter()) {
+            assert_eq!(l.id, d.id);
+            assert_eq!(l.radius, d.radius);
+        }
+        // Contrast slot (`dark`) inverts to a warm light paper card in Dark mode.
+        assert!(dark.card_style(&StyleId::dark()).bg.l > 0.85);
+        assert!(dark.card_style(&StyleId::default_slot()).bg.l < 0.20);
     }
 }

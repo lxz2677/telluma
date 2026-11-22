@@ -34,14 +34,14 @@ use crate::engine::{
 use crate::i18n::Lang;
 use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
-    SignaturePlatform, StyleId, TemplateId, TextSize,
+    SignaturePlatform, StyleId, TemplateId, TextSize, ThemeMode,
 };
 use crate::platform;
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
     ToggleShortcuts, current_lang, current_ui_theme, global_settings, global_ui_theme,
-    open_settings_window,
+    open_settings_window, refresh_ui_theme, toggle_app_appearance,
 };
 use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
@@ -50,8 +50,8 @@ use super::edit_chrome::{
     render_floating_toolbar, render_popup_menu, render_tool_strip,
 };
 use super::icons::{
-    decode_icon_file, icon_close, icon_minus, icon_platform, icon_play, icon_plus, icon_redo,
-    icon_settings, icon_undo, render_icon_image,
+    decode_icon_file, icon_close, icon_minus, icon_moon, icon_platform, icon_play, icon_plus,
+    icon_redo, icon_settings, icon_sun, icon_undo, render_icon_image,
 };
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
@@ -332,6 +332,8 @@ pub struct CanvasView {
     signature_custom_icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// Active UI language observed on last render (triggers placeholder & untitled title refresh).
     last_lang: Lang,
+    /// Active theme mode observed on last cache sync (triggers GPU card texture rebake on Light ↔ Dark).
+    last_theme_mode: ThemeMode,
     /// Live subscription to global `SettingsStore` so signature edits reflect immediately.
     _settings_sub: Option<Subscription>,
     /// Live subscription to OS accent-color [`UiThemeStore`].
@@ -355,7 +357,8 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) -> Self {
         let lang = current_lang(cx);
-        let template = Template::for_id(board.template);
+        let ui_theme = current_ui_theme(cx);
+        let template = Template::resolve(board.template, ui_theme.mode);
         let dot_tile = build_dot_grid_tile(template.dot_color);
         let store = BoardStore::new(board);
         let highlight_cache = build_highlight_cache(store.board());
@@ -372,7 +375,7 @@ impl CanvasView {
             focus_handle: cx.focus_handle(),
             store,
             template,
-            ui_theme: current_ui_theme(cx),
+            ui_theme,
             camera: CameraTransition::new(Camera::default()),
             epoch: Instant::now(),
             camera_initialized: false,
@@ -410,6 +413,7 @@ impl CanvasView {
             export_open_in_browser: true,
             signature_custom_icons: HashMap::new(),
             last_lang: lang,
+            last_theme_mode: ui_theme.mode,
             _settings_sub: None,
             _theme_sub: None,
             _window_subs: Vec::new(),
@@ -429,7 +433,26 @@ impl CanvasView {
         }
         if let Some(theme_store) = global_ui_theme(cx) {
             let sub = cx.observe(&theme_store, |this, store, cx| {
-                this.ui_theme = store.read(cx).theme();
+                let next_ui = store.read(cx).theme();
+                let mode_changed = this.template.mode != next_ui.mode;
+                this.ui_theme = next_ui;
+                if mode_changed {
+                    let tpl_id = this.store.board().template;
+                    this.template = Template::resolve(tpl_id, next_ui.mode);
+                    this.dot_tile = build_dot_grid_tile(this.template.dot_color);
+                }
+                if let Some((field, _)) = &this.title_rename_field {
+                    field.update(cx, |f, cx| {
+                        f.update_colors(
+                            next_ui.text,
+                            next_ui.text_3,
+                            next_ui.accent,
+                            next_ui.control_bg,
+                            next_ui.accent,
+                            cx,
+                        );
+                    });
+                }
                 cx.notify();
             });
             view._theme_sub = Some(sub);
@@ -512,12 +535,16 @@ impl CanvasView {
         }
     }
 
-    /// Attach window-scoped observers (cursor safety on app/window focus changes).
+    /// Attach window-scoped observers (cursor safety on activation & live OS appearance changes).
     pub fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.observe_window_activation(window, |this, window, cx| {
             this.sync_play_cursor_visibility(window, cx);
         });
         self._window_subs.push(sub);
+        let appearance_sub = window.observe_window_appearance(|_, cx| {
+            refresh_ui_theme(cx);
+        });
+        self._window_subs.push(appearance_sub);
     }
 
     fn playback_always_hide_cursor(&self, cx: &App) -> bool {
@@ -584,7 +611,7 @@ impl CanvasView {
             placeholder_color: ui.text_3,
             accent_color: ui.accent,
             borderless: false,
-            field_bg: gpui::white(),
+            field_bg: ui.control_bg,
             field_border: ui.accent,
             wrap_width_px: None,
             markdown_theme: None,
@@ -742,11 +769,12 @@ impl CanvasView {
         };
 
         if !is_playing {
+            let pill_bg = ui.canvas_pill_bg;
             badge_row = badge_row
                 .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(gpui::white().opacity(0.65)))
+                .hover(move |s| s.bg(pill_bg))
                 .when(self.signature_popover_open, |el| {
-                    el.bg(gpui::white().opacity(0.85))
+                    el.bg(ui.panel.opacity(0.92))
                         .border_1()
                         .border_color(ui.border)
                 })
@@ -812,7 +840,7 @@ impl CanvasView {
         } else {
             let lang = current_lang(cx);
             badge_row = badge_row
-                .bg(gpui::white().opacity(0.55))
+                .bg(ui.canvas_pill_bg)
                 .border_1()
                 .border_color(ui.border)
                 .text_size(px(12.0))
@@ -906,7 +934,7 @@ impl CanvasView {
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::PointingHand)
-                        .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                        .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                         .when(!active, |el| el.text_color(ui.text_2))
                         .text_size(px(11.5))
                         .font_weight(if active {
@@ -933,7 +961,7 @@ impl CanvasView {
                     .w(px(252.0))
                     .p(px(12.0))
                     .rounded(px(12.0))
-                    .bg(gpui::white())
+                    .bg(ui.panel)
                     .border_1()
                     .border_color(ui.border)
                     .shadow(pop_shadow)
@@ -1106,12 +1134,13 @@ impl CanvasView {
             (lang.sc_toggle_shortcuts(), "⌘/"),
         ];
 
-        let file_rows: [(&str, &str); 7] = [
+        let file_rows: [(&str, &str); 8] = [
             (lang.sc_new_board(), "⌘N"),
             (lang.sc_open_board(), "⌘O"),
             (lang.sc_save_as(), "⌘S / ⇧⌘S"),
             (lang.sc_export_html(), "⇧⌘E"),
             (lang.sc_close_window(), "⌘W"),
+            (lang.menu_welcome(), "⇧⌘H"),
             (lang.sc_open_settings(), "⌘,"),
             (lang.sc_quit(), "⌘Q"),
         ];
@@ -1120,7 +1149,7 @@ impl CanvasView {
             .id("shortcuts-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(0.18))
+            .bg(ui.backdrop)
             .flex()
             .items_center()
             .justify_center()
@@ -1142,7 +1171,7 @@ impl CanvasView {
                     .w(px(740.0))
                     .max_w(px(740.0))
                     .rounded(px(14.0))
-                    .bg(gpui::white())
+                    .bg(ui.panel)
                     .border_1()
                     .border_color(ui.border)
                     .shadow(modal_shadow)
@@ -1377,7 +1406,7 @@ impl CanvasView {
             .id("export-html-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(0.18))
+            .bg(ui.backdrop)
             .flex()
             .items_center()
             .justify_center()
@@ -1399,7 +1428,7 @@ impl CanvasView {
                     .w(px(440.0))
                     .max_w(px(440.0))
                     .rounded(px(14.0))
-                    .bg(gpui::white())
+                    .bg(ui.panel)
                     .border_1()
                     .border_color(ui.border)
                     .shadow(modal_shadow)
@@ -1696,7 +1725,8 @@ impl CanvasView {
         self._autosave_timer = None;
         self.dirty_since = None;
 
-        self.template = Template::for_id(board.template);
+        self.template = Template::resolve(board.template, self.ui_theme.mode);
+        self.last_theme_mode = self.template.mode;
         self.dot_tile = build_dot_grid_tile(self.template.dot_color);
         self.store = BoardStore::new(board);
         self.assets = assets;
@@ -1878,6 +1908,7 @@ impl CanvasView {
                         image_dims: view.image_dims.clone(),
                         accent_css,
                         lang,
+                        theme_mode: view.ui_theme.mode,
                     };
                     match write_board_html(&target_path, view.store.board(), &view.assets, &options)
                     {
@@ -2329,9 +2360,13 @@ impl CanvasView {
                 window.set_window_title(&self.doc_session.display_title_for(lang));
             }
         }
+        let theme_changed = self.last_theme_mode != self.template.mode;
+        if theme_changed {
+            self.last_theme_mode = self.template.mode;
+        }
         let decoded_new = self.sync_decoded_images(cx);
         let rev = self.store.revision();
-        if self.caches_rev != rev || decoded_new || lang_changed {
+        if self.caches_rev != rev || decoded_new || lang_changed || theme_changed {
             self.highlight_cache = build_highlight_cache(self.store.board());
             // Per-node content-hash sync: moving cards re-bakes 0 GPU textures!
             self.node_rects_cache = self.card_cache.sync_board(
@@ -5914,6 +5949,32 @@ impl Render for CanvasView {
                                         .child(icon_plus(13.0, ui.text)),
                                 ),
                         )
+                        // Quick appearance toggle button (Light ↔ Dark; edit mode only, hidden in Play)
+                        .child(
+                            div()
+                                .id("titlebar-appearance-btn")
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded(px(9.0))
+                                .bg(ui.panel.opacity(0.95))
+                                .border_1()
+                                .border_color(ui.border)
+                                .shadow(pill_shadow.clone())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                    toggle_app_appearance(cx);
+                                })
+                                .child(if ui.is_dark() {
+                                    icon_sun(15.0, ui.text_2)
+                                } else {
+                                    icon_moon(15.0, ui.text_2)
+                                }),
+                        )
                         // Settings button (`⌘,`)
                         .child(
                             div()
@@ -6114,7 +6175,9 @@ impl Render for CanvasView {
                             .px(px(14.0))
                             .py(px(7.0))
                             .rounded_full()
-                            .bg(self.ui_theme.toolbar_dark.opacity(0.92))
+                            .bg(self.ui_theme.toolbar_dark.opacity(0.94))
+                            .border_1()
+                            .border_color(self.ui_theme.toolbar_border)
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(gpui::white())

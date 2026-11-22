@@ -1752,6 +1752,7 @@ fn tool_export_html(args: Value) -> Result<Value, String> {
         image_dims: HashMap::new(),
         accent_css: "#007AFF".to_string(),
         lang,
+        theme_mode: crate::model::ThemeMode::resolve(settings.appearance, false),
     };
     write_board_html(&out_path, &archive.board, &archive.assets, &options)
         .map_err(|e| format!("导出 HTML 失败: {e}"))?;

@@ -905,6 +905,15 @@ fn paint_rounded_badge(
     if let Ok(path) = pb.build() {
         window.paint_path(path, color);
     }
+    // Give dark monochrome platform badges (X, Douyin, Website, Email) a subtle luminous rim so
+    // they stay legible over dark canvas & dark settings backgrounds without changing light mode.
+    if color.l < 0.22 {
+        let mut rim = stroke_builder(0.8);
+        push_rounded_rect(&mut rim, x + 0.4, y + 0.4, (w - 0.8).max(1.0), (h - 0.8).max(1.0), r);
+        if let Ok(path) = rim.build() {
+            window.paint_path(path, gpui::white().opacity(0.18));
+        }
+    }
 }
 
 fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -1118,6 +1127,68 @@ pub fn icon_unlock(size_px: f32, color: Hsla) -> AnyElement {
             norm(b, 8.2, 3.6),
             norm(b, 14.5, 3.6),
         );
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Sun icon (`24×24` viewBox) for switching from Dark mode back to Light mode.
+pub fn icon_sun(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let s = f32::from(b.size.width) / 24.0;
+        let mut pb = stroke_builder((1.65 * s).max(1.2));
+        push_circle(&mut pb, ox + 12.0 * s, oy + 12.0 * s, 4.0 * s);
+        for i in 0..8 {
+            let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let x0 = 12.0 + cos_a * 6.8;
+            let y0 = 12.0 + sin_a * 6.8;
+            let x1 = 12.0 + cos_a * 9.2;
+            let y1 = 12.0 + sin_a * 9.2;
+            pb.move_to(norm(b, x0, y0));
+            pb.line_to(norm(b, x1, y1));
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Crescent moon icon (`24×24` viewBox) for switching from Light mode to Dark mode.
+pub fn icon_moon(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let mut pb = stroke_builder((1.65 * s).max(1.2));
+        pb.move_to(norm(b, 19.6, 13.9));
+        pb.cubic_bezier_to(
+            norm(b, 10.6, 19.6),
+            norm(b, 18.0, 17.8),
+            norm(b, 14.5, 20.1),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 4.4, 12.6),
+            norm(b, 6.7, 19.1),
+            norm(b, 4.0, 16.0),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 10.1, 4.4),
+            norm(b, 4.8, 8.7),
+            norm(b, 7.0, 5.6),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 12.2, 11.8),
+            norm(b, 9.1, 7.6),
+            norm(b, 10.0, 10.1),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 19.6, 13.9),
+            norm(b, 14.3, 13.5),
+            norm(b, 17.0, 14.5),
+        );
+        pb.close();
         if let Ok(path) = pb.build() {
             window.paint_path(path, color);
         }

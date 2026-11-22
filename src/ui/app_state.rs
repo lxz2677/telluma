@@ -4,15 +4,15 @@ use std::path::PathBuf;
 
 use gpui::{
     App, Bounds, Context, Entity, Focusable, Global, KeyBinding, Menu, MenuItem, OsAction,
-    PathPromptOptions, SystemMenuType, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
-    actions, point, prelude::*, px, size,
+    PathPromptOptions, SystemMenuType, TitlebarOptions, WindowAppearance, WindowBounds,
+    WindowHandle, WindowOptions, actions, point, prelude::*, px, size,
 };
 
 use crate::engine::{AssetStore, DocumentSession, load_archive, settings_file_path};
 use crate::i18n::Lang;
-use crate::model::{AppSettings, Board, TemplateId};
+use crate::model::{AppSettings, AppearancePreference, Board, TemplateId, ThemeMode};
 use crate::platform;
-use crate::theme::UiTheme;
+use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 
 use super::canvas::{
     CanvasView, EditDelete, EditPaste, EditRedo, EditUndo, ExportHtml, FitToWindow, NewBoard,
@@ -45,13 +45,14 @@ actions!(
     ]
 );
 
-/// Register global app-shell keybindings (`⌘Q`, `⌘,`, `⌘/`, `⌘W`) and menu-bar fallback handlers.
+/// Register global app-shell keybindings (`⌘Q`, `⌘,`, `⌘/`, `⌘W`, `⇧⌘H`) and menu-bar fallback handlers.
 pub fn register_app_shell_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", QuitApp, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-/", ToggleShortcuts, None),
         KeyBinding::new("cmd-w", CloseActiveWindow, None),
+        KeyBinding::new("cmd-shift-h", OpenWelcome, None),
     ]);
     cx.on_action(|_: &QuitApp, cx| {
         platform::set_cursor_always_hidden(false);
@@ -144,6 +145,7 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
                         view.flush_before_close(window, cx);
                         window.remove_window();
                     });
+                    schedule_home_if_no_canvas(None, cx);
                 } else {
                     let _ = active.update(cx, |_, window, _| {
                         window.remove_window();
@@ -197,8 +199,6 @@ pub fn sync_app_menus(cx: &mut App) {
 
     cx.set_menus(vec![
         Menu::new("Telluma").items([
-            MenuItem::action(lang.menu_welcome(), OpenWelcome),
-            MenuItem::separator(),
             MenuItem::action(lang.menu_settings(), OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu(lang.menu_services(), SystemMenuType::Services),
@@ -283,10 +283,14 @@ impl SettingsStore {
         if self.settings != prev {
             let menus_changed = self.settings.recent_files != prev.recent_files
                 || self.settings.language != prev.language;
+            let appearance_changed = self.settings.appearance != prev.appearance;
             let _ = self.settings.save_to_path(&self.path);
             cx.notify();
             if menus_changed {
                 cx.defer(|cx| sync_app_menus(cx));
+            }
+            if appearance_changed {
+                cx.defer(|cx| sync_app_appearance(cx));
             }
         }
     }
@@ -305,17 +309,45 @@ pub fn init_app_settings(cx: &mut App) -> Entity<SettingsStore> {
     entity
 }
 
-/// Reactive GPUI entity owning the live [`UiTheme`] driven by the OS system accent color.
+/// Reactive GPUI entity owning the live [`UiTheme`] driven by the OS accent color and appearance.
 pub struct UiThemeStore {
     theme: UiTheme,
 }
 
+fn theme_mode_from_window_appearance(appearance: WindowAppearance) -> ThemeMode {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
+    }
+}
+
+fn resolve_accent() -> gpui::Hsla {
+    platform::system_accent_color().unwrap_or_else(|| gpui::rgb(DEFAULT_ACCENT_HEX).into())
+}
+
+fn apply_native_window_appearance(pref: AppearancePreference, cx: &App) {
+    let target = match pref {
+        AppearancePreference::System => None,
+        AppearancePreference::Light => Some(WindowAppearance::Light),
+        AppearancePreference::Dark => Some(WindowAppearance::Dark),
+    };
+    cx.set_window_appearance(target);
+}
+
+fn resolve_active_theme_mode(cx: &App) -> ThemeMode {
+    let pref = global_settings(cx)
+        .map(|s| s.read(cx).settings().appearance)
+        .unwrap_or(AppearancePreference::System);
+    let system_is_dark = theme_mode_from_window_appearance(cx.window_appearance()).is_dark();
+    ThemeMode::resolve(pref, system_is_dark)
+}
+
 impl UiThemeStore {
-    fn from_system() -> Self {
-        let theme = platform::system_accent_color()
-            .map(UiTheme::with_accent)
-            .unwrap_or_default();
-        Self { theme }
+    fn from_app(cx: &App) -> Self {
+        let mode = resolve_active_theme_mode(cx);
+        Self {
+            theme: UiTheme::new(resolve_accent(), mode),
+        }
     }
 
     pub fn theme(&self) -> UiTheme {
@@ -323,9 +355,8 @@ impl UiThemeStore {
     }
 
     pub fn refresh_from_system(&mut self, cx: &mut Context<Self>) {
-        let next = platform::system_accent_color()
-            .map(UiTheme::with_accent)
-            .unwrap_or_default();
+        let mode = resolve_active_theme_mode(cx);
+        let next = UiTheme::new(resolve_accent(), mode);
         if next != self.theme {
             self.theme = next;
             cx.notify();
@@ -339,9 +370,14 @@ pub struct UiThemeGlobal(pub Entity<UiThemeStore>);
 
 impl Global for UiThemeGlobal {}
 
-/// Initialize the live OS-accent [`UiThemeStore`] and subscribe to system accent-color changes.
+/// Initialize the live OS-accent & appearance [`UiThemeStore`] and subscribe to system color changes.
 pub fn init_ui_theme(cx: &mut App) -> Entity<UiThemeStore> {
-    let entity = cx.new(|_| UiThemeStore::from_system());
+    let pref = global_settings(cx)
+        .map(|s| s.read(cx).settings().appearance)
+        .unwrap_or(AppearancePreference::System);
+    apply_native_window_appearance(pref, cx);
+
+    let entity = cx.new(|cx| UiThemeStore::from_app(cx));
     cx.set_global(UiThemeGlobal(entity.clone()));
 
     let (tx, rx) = async_channel::bounded::<()>(4);
@@ -361,6 +397,40 @@ pub fn init_ui_theme(cx: &mut App) -> Entity<UiThemeStore> {
     .detach();
 
     entity
+}
+
+/// Apply the current [`AppearancePreference`] to native macOS/OS windows and refresh [`UiThemeStore`].
+pub fn sync_app_appearance(cx: &mut App) {
+    let pref = global_settings(cx)
+        .map(|s| s.read(cx).settings().appearance)
+        .unwrap_or(AppearancePreference::System);
+    apply_native_window_appearance(pref, cx);
+    refresh_ui_theme(cx);
+}
+
+/// Refresh [`UiThemeStore`] from the current OS accent color and window appearance (e.g. when macOS
+/// switches Light ↔ Dark while Telluma is set to `AppearancePreference::System`).
+pub fn refresh_ui_theme(cx: &mut App) {
+    if let Some(store) = global_ui_theme(cx) {
+        store.update(cx, |s, cx| {
+            s.refresh_from_system(cx);
+        });
+    }
+}
+
+/// One-click Light ↔ Dark toggle invoked from the edit-mode canvas toolbar button.
+pub fn toggle_app_appearance(cx: &mut App) {
+    let next_pref = current_ui_theme(cx).mode.opposite_preference();
+    if let Some(store) = global_settings(cx) {
+        store.update(cx, |s, cx| {
+            s.update_and_save(cx, |cfg| {
+                cfg.appearance = next_pref;
+            });
+        });
+    } else {
+        apply_native_window_appearance(next_pref, cx);
+        refresh_ui_theme(cx);
+    }
 }
 
 /// Access the global [`UiThemeStore`] entity if initialized.
@@ -414,9 +484,11 @@ pub fn open_canvas_window(
             view.update(cx, |v, cx| v.attach_window_observers(window, cx));
             let weak_view = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
+                let closing_id = window.window_handle().window_id();
                 let _ = weak_view.update(cx, |v, cx| {
                     v.flush_before_close(window, cx);
                 });
+                schedule_home_if_no_canvas(Some(closing_id), cx);
                 true
             });
             window.focus(&view.focus_handle(cx), cx);
@@ -424,6 +496,24 @@ pub fn open_canvas_window(
         },
     )
     .ok()
+}
+
+fn has_other_canvas_window(excluding: Option<gpui::WindowId>, cx: &App) -> bool {
+    cx.windows()
+        .into_iter()
+        .any(|w| Some(w.window_id()) != excluding && w.downcast::<CanvasView>().is_some())
+}
+
+/// When the last open canvas window is closed (red button or `⌘W`), return smoothly to Home
+/// instead of leaving the user on an empty desktop.
+fn schedule_home_if_no_canvas(excluding: Option<gpui::WindowId>, cx: &mut App) {
+    if !has_other_canvas_window(excluding, cx) {
+        cx.defer(move |cx| {
+            if !has_other_canvas_window(excluding, cx) {
+                open_welcome_window(cx);
+            }
+        });
+    }
 }
 
 /// Open a fresh empty untitled canvas window (`⌘N`).
@@ -517,6 +607,11 @@ pub fn open_welcome_window(cx: &mut App) {
         },
         |window, cx| {
             let view = cx.new(WelcomeView::new);
+            window
+                .observe_window_appearance(|_, cx| {
+                    refresh_ui_theme(cx);
+                })
+                .detach();
             window.focus(&view.focus_handle(cx), cx);
             view
         },
@@ -551,6 +646,11 @@ pub fn open_settings_window(tab: SettingsTab, cx: &mut App) {
         move |window, cx| {
             window.set_window_title(title);
             let view = cx.new(|cx| SettingsView::new(tab, cx));
+            window
+                .observe_window_appearance(|_, cx| {
+                    refresh_ui_theme(cx);
+                })
+                .detach();
             window.focus(&view.focus_handle(cx), cx);
             view
         },

@@ -80,8 +80,8 @@ impl Lang {
 
     pub const fn menu_welcome(self) -> &'static str {
         match self {
-            Self::Zh => "欢迎窗口",
-            Self::En => "Welcome",
+            Self::Zh => "首页",
+            Self::En => "Home",
         }
     }
 
@@ -539,14 +539,14 @@ impl Lang {
     pub const fn settings_appearance_system(self) -> &'static str {
         match self {
             Self::Zh => "跟随系统",
-            Self::En => "Auto",
+            Self::En => "System",
         }
     }
 
     pub const fn settings_appearance_note(self) -> &'static str {
         match self {
-            Self::Zh => "第一版只有浅色，深色界面以后再做。",
-            Self::En => "Light mode only in v1 — dark mode is coming later.",
+            Self::Zh => "默认跟随系统外观，应用界面与画布模板同步切换，立即生效。",
+            Self::En => "Follows your system appearance by default. Switches both UI and canvas templates immediately.",
         }
     }
 
@@ -559,8 +559,8 @@ impl Lang {
 
     pub const fn settings_reopen_desc(self) -> &'static str {
         match self {
-            Self::Zh => "关掉后，每次打开 Telluma 都先显示欢迎窗口。",
-            Self::En => "When off, Telluma opens the Welcome window on launch.",
+            Self::Zh => "关掉后，每次打开 Telluma 都先显示首页。",
+            Self::En => "When off, Telluma opens Home on launch.",
         }
     }
 

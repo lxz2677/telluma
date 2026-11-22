@@ -19,7 +19,8 @@ use crate::engine::import_signature_icon_for;
 use crate::i18n::{Lang, LanguagePreference};
 use crate::mcp;
 use crate::model::{
-    AppSettings, Corner, SignatureItem, SignatureLayout, SignaturePlatform, TextSize,
+    AppSettings, AppearancePreference, Corner, SignatureItem, SignatureLayout, SignaturePlatform,
+    TextSize,
 };
 use crate::theme::UiTheme;
 
@@ -118,7 +119,16 @@ impl SettingsView {
         }
         if let Some(theme_store) = global_ui_theme(cx) {
             let sub = cx.observe(&theme_store, |this, store, cx| {
-                this.ui_theme = store.read(cx).theme();
+                let ui = store.read(cx).theme();
+                this.ui_theme = ui;
+                for row in &this.sig_rows {
+                    row.name_field.update(cx, |f, cx| {
+                        f.update_colors(ui.text, ui.text_3, ui.accent, ui.control_bg, ui.border, cx);
+                    });
+                    row.handle_field.update(cx, |f, cx| {
+                        f.update_colors(ui.text, ui.text_3, ui.accent, ui.control_bg, ui.border, cx);
+                    });
+                }
                 cx.notify();
             });
             view._theme_sub = Some(sub);
@@ -248,7 +258,7 @@ impl SettingsView {
                     placeholder_color: ui.text_3,
                     accent_color: ui.accent,
                     borderless: false,
-                    field_bg: ui.panel,
+                    field_bg: ui.control_bg,
                     field_border: ui.border,
                     wrap_width_px: None,
                     markdown_theme: None,
@@ -449,7 +459,7 @@ impl SettingsView {
                     .h(px(28.0))
                     .px(px(9.0))
                     .rounded(px(7.0))
-                    .bg(gpui::white())
+                    .bg(ui.control_bg)
                     .border_1()
                     .border_color(if dropdown_open { accent } else { ui.border })
                     .flex()
@@ -498,7 +508,7 @@ impl SettingsView {
                         .w(px(148.0))
                         .py(px(4.0))
                         .rounded(px(9.0))
-                        .bg(gpui::white())
+                        .bg(ui.panel)
                         .border_1()
                         .border_color(ui.border)
                         .shadow(menu_shadow)
@@ -636,7 +646,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|s| s.bg(gpui::rgb(0xd93838).opacity(0.11)))
+                    .hover(move |s| s.bg(ui.danger.opacity(0.14)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -649,7 +659,7 @@ impl SettingsView {
                             this.sync_signature_rows(cx);
                         }),
                     )
-                    .child(icon_trash(14.0, gpui::rgb(0xd93838).into()));
+                    .child(icon_trash(14.0, ui.danger));
 
                 let mut row = div()
                     .w_full()
@@ -727,7 +737,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.0))
                     .font_weight(if active {
@@ -771,7 +781,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
                     .font_weight(if active {
@@ -814,7 +824,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
                     .font_weight(if active {
@@ -852,7 +862,7 @@ impl SettingsView {
                         el.child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(gpui::rgb(0xd93838))
+                                .text_color(ui.danger)
                                 .child(msg),
                         )
                     }),
@@ -1032,7 +1042,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
                     .font_weight(if active {
@@ -1052,46 +1062,49 @@ impl SettingsView {
             );
         }
 
-        let appearance_seg = div()
+        let appearance_options = [
+            (lang.settings_appearance_system(), AppearancePreference::System),
+            (lang.settings_appearance_light(), AppearancePreference::Light),
+            (lang.settings_appearance_dark(), AppearancePreference::Dark),
+        ];
+        let mut appearance_seg = div()
             .flex()
             .flex_row()
             .p(px(2.0))
             .rounded(px(8.0))
             .bg(ui.window_bg)
-            .gap(px(2.0))
-            .child(
+            .gap(px(2.0));
+        for (idx, (lbl, pref)) in appearance_options.into_iter().enumerate() {
+            let active = settings.appearance == pref;
+            appearance_seg = appearance_seg.child(
                 div()
+                    .id(("general-appearance", idx))
                     .h(px(26.0))
                     .px(px(12.0))
                     .rounded(px(6.0))
-                    .bg(gpui::white())
                     .flex()
                     .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(accent)
-                    .child(lang.settings_appearance_light()),
-            )
-            .child(
-                div()
-                    .h(px(26.0))
-                    .px(px(12.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.5))
-                    .text_color(ui.text_3.opacity(0.5))
-                    .child(lang.settings_appearance_dark()),
-            )
-            .child(
-                div()
-                    .h(px(26.0))
-                    .px(px(12.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.5))
-                    .text_color(ui.text_3.opacity(0.5))
-                    .child(lang.settings_appearance_system()),
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.mutate_settings(cx, |cfg| {
+                                cfg.appearance = pref;
+                            });
+                        }),
+                    )
+                    .child(lbl),
             );
+        }
 
         div()
             .flex()
@@ -1243,9 +1256,9 @@ impl SettingsView {
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
-        let ok_fg: gpui::Hsla = gpui::rgb(0x1f7a4c).into();
-        let ok_bg: gpui::Hsla = ok_fg.opacity(0.11);
-        let err_fg: gpui::Hsla = gpui::rgb(0xd93838).into();
+        let ok_fg: gpui::Hsla = ui.success;
+        let ok_bg: gpui::Hsla = ok_fg.opacity(if ui.is_dark() { 0.16 } else { 0.11 });
+        let err_fg: gpui::Hsla = ui.danger;
 
         let exe_path = mcp::resolved_mcp_executable_path();
         let client = self.agent_client;
@@ -1330,7 +1343,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
                     .font_weight(if active {
@@ -1382,7 +1395,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(12.5))
                     .font_weight(if active {
@@ -2242,7 +2255,7 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(gpui::white()).text_color(accent))
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
                     .when(!active, |el| el.text_color(ui.text_2))
                     .text_size(px(11.5))
                     .font_weight(if active {
@@ -2587,7 +2600,7 @@ impl Render for SettingsView {
             .child(
                 div()
                     .w_full()
-                    .bg(gpui::white())
+                    .bg(ui.panel)
                     .border_b_1()
                     .border_color(ui.separator)
                     .pt(px(12.0))
@@ -2633,7 +2646,7 @@ fn settings_card(ui: UiTheme) -> gpui::Div {
         .w_full()
         .p(px(16.0))
         .rounded(px(12.0))
-        .bg(gpui::white())
+        .bg(ui.panel)
         .border_1()
         .border_color(ui.border)
         .flex()

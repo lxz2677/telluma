@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::i18n::{Lang, LanguagePreference};
 
-use super::types::{Corner, TextSize};
+use super::types::{AppearancePreference, Corner, TextSize};
 
 /// Current global settings schema version.
 pub const SETTINGS_VERSION: u32 = 1;
@@ -177,6 +177,8 @@ pub struct AppSettings {
     pub version: u32,
     #[serde(default)]
     pub language: LanguagePreference,
+    #[serde(default)]
+    pub appearance: AppearancePreference,
     #[serde(default = "default_true")]
     pub reopen_last_board: bool,
     #[serde(default)]
@@ -194,6 +196,7 @@ impl Default for AppSettings {
         Self {
             version: SETTINGS_VERSION,
             language: LanguagePreference::default(),
+            appearance: AppearancePreference::default(),
             reopen_last_board: true,
             last_opened_path: None,
             recent_files: Vec::new(),
@@ -431,5 +434,34 @@ mod tests {
         let decoded_zh: AppSettings =
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded_zh.language, LanguagePreference::Zh);
+    }
+
+    #[test]
+    fn settings_appearance_defaults_to_system_and_roundtrips() {
+        use crate::model::ThemeMode;
+
+        // Legacy settings.json without `appearance` field must deserialize cleanly to `System`.
+        let legacy: AppSettings = serde_json::from_str(r#"{"version":1,"reopen_last_board":true}"#)
+            .expect("parse legacy settings");
+        assert_eq!(legacy.appearance, AppearancePreference::System);
+        assert_eq!(ThemeMode::resolve(legacy.appearance, false), ThemeMode::Light);
+        assert_eq!(ThemeMode::resolve(legacy.appearance, true), ThemeMode::Dark);
+
+        let mut cfg = AppSettings {
+            appearance: AppearancePreference::Dark,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        assert!(json.contains("\"appearance\":\"dark\""));
+        let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.appearance, AppearancePreference::Dark);
+        assert_eq!(ThemeMode::resolve(decoded.appearance, false), ThemeMode::Dark);
+        assert_eq!(ThemeMode::Dark.opposite_preference(), AppearancePreference::Light);
+
+        cfg.appearance = AppearancePreference::Light;
+        let decoded_light: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded_light.appearance, AppearancePreference::Light);
+        assert_eq!(ThemeMode::resolve(decoded_light.appearance, true), ThemeMode::Light);
     }
 }

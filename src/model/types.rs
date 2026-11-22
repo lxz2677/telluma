@@ -11,6 +11,57 @@ pub enum TemplateId {
     Beige,
 }
 
+/// User-selected global appearance preference (`settings.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearancePreference {
+    /// Follow macOS / OS light or dark mode automatically (default).
+    #[default]
+    System,
+    /// Force light appearance across both App Chrome and canvas templates.
+    Light,
+    /// Force dark appearance across both App Chrome and canvas templates.
+    Dark,
+}
+
+/// Resolved runtime light/dark theme mode applied uniformly to App Chrome and canvas templates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    /// Resolve [`AppearancePreference`] against the OS dark-mode flag.
+    pub const fn resolve(pref: AppearancePreference, system_is_dark: bool) -> Self {
+        match pref {
+            AppearancePreference::System => {
+                if system_is_dark {
+                    Self::Dark
+                } else {
+                    Self::Light
+                }
+            }
+            AppearancePreference::Light => Self::Light,
+            AppearancePreference::Dark => Self::Dark,
+        }
+    }
+
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
+    /// Return the opposite concrete preference for one-click Light ↔ Dark toggling.
+    pub const fn opposite_preference(self) -> AppearancePreference {
+        match self {
+            Self::Light => AppearancePreference::Dark,
+            Self::Dark => AppearancePreference::Light,
+        }
+    }
+}
+
 /// Dynamic card style identifier.
 ///
 /// Cards store a style ID string rather than fixed colors; the active template resolves it

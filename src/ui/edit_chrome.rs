@@ -153,7 +153,7 @@ pub fn render_popup_menu(
     let top = anchor.y.clamp(12.0, (viewport.h - est_h - 12.0).max(12.0));
 
     let hover_bg = ui.hover;
-    let danger_color = gpui::rgb(0xd93838);
+    let danger_color = ui.danger;
 
     let shadows = vec![
         BoxShadow {
@@ -469,7 +469,11 @@ pub fn render_floating_toolbar(
             let style_id = style_def.id.clone();
             let cb_s = on_style.clone();
             let inner_border = if style_def.bg.l < 0.35 {
-                gpui::black().opacity(0.22)
+                if ui.is_dark() {
+                    gpui::white().opacity(0.24)
+                } else {
+                    gpui::black().opacity(0.22)
+                }
             } else {
                 gpui::black().opacity(0.16)
             };

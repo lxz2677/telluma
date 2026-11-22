@@ -180,6 +180,23 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn update_colors(
+        &mut self,
+        text_color: Hsla,
+        placeholder_color: Hsla,
+        accent_color: Hsla,
+        field_bg: Hsla,
+        field_border: Hsla,
+        cx: &mut Context<Self>,
+    ) {
+        self.cfg.text_color = text_color;
+        self.cfg.placeholder_color = placeholder_color;
+        self.cfg.accent_color = accent_color;
+        self.cfg.field_bg = field_bg;
+        self.cfg.field_border = field_border;
+        cx.notify();
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;

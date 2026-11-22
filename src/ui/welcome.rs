@@ -170,6 +170,8 @@ impl Render for WelcomeView {
         let accent = ui.accent;
         let hover_bg = ui.hover;
         let canvas_beige = Template::beige().canvas_bg;
+        let thumb_placeholder_bg =
+            Template::resolve(crate::model::TemplateId::Beige, ui.mode).canvas_bg;
         let now = unix_now_secs();
 
         let icon_shadow = vec![BoxShadow {
@@ -180,11 +182,11 @@ impl Render for WelcomeView {
             inset: false,
         }];
 
-        // Left column: brand mark + primary actions (`360px`, white).
+        // Left column: brand mark + primary actions (`360px`, panel surface).
         let left_col = div()
             .w(px(360.0))
             .h_full()
-            .bg(gpui::white())
+            .bg(ui.panel)
             .relative()
             .flex()
             .flex_col()
@@ -428,7 +430,7 @@ impl Render for WelcomeView {
                         .rounded(px(7.0))
                         .border_1()
                         .border_color(ui.border)
-                        .bg(canvas_beige)
+                        .bg(thumb_placeholder_bg)
                         .flex_shrink_0()
                 };
 
@@ -514,11 +516,11 @@ impl Render for WelcomeView {
                         .px(px(10.0))
                         .py(px(7.0))
                         .rounded(px(8.0))
-                        .bg(gpui::rgb(0xfff1f0))
+                        .bg(ui.danger_bg)
                         .border_1()
-                        .border_color(gpui::rgb(0xffccc7))
+                        .border_color(ui.danger_border)
                         .text_size(px(12.0))
-                        .text_color(gpui::rgb(0xcf1322))
+                        .text_color(ui.danger)
                         .child(msg),
                 )
             })
@@ -531,7 +533,7 @@ impl Render for WelcomeView {
             .size_full()
             .flex()
             .flex_row()
-            .bg(gpui::white())
+            .bg(ui.panel)
             .on_action(cx.listener(Self::on_new))
             .on_action(cx.listener(Self::on_open))
             .child(left_col)

@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
-use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, StyleId};
+use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId};
 use crate::theme::{Template, UiTheme};
 
 use super::text_field::{EnterMode, MarkdownLiveTheme, TextField, TextFieldConfig};
@@ -138,7 +138,7 @@ pub fn markdown_card_metrics(
 ) -> Option<(f32, MarkdownLiveTheme)> {
     let style = template.card_style(&node.style);
     let tm = &template.text_metrics;
-    let is_dark = style.id.as_str() == StyleId::DARK_ID || style.bg.l < 0.35;
+    let is_dark = style.bg.l < 0.45;
     let list_marker_color = if is_dark {
         template.highlight
     } else {

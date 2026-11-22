@@ -329,10 +329,10 @@ enum InlineCodeTone {
 
 impl InlineCodeTone {
     fn from_style(style: &crate::theme::CardStyleDef) -> Self {
-        if style.id.as_str() == StyleId::DARK_ID || style.bg.l < 0.30 {
-            Self::Dark
-        } else if style.id.as_str() == StyleId::ACCENT_ID || style.text.l > 0.85 {
+        if style.id.as_str() == StyleId::ACCENT_ID {
             Self::Accent
+        } else if style.bg.l < 0.45 {
+            Self::Dark
         } else {
             Self::Light
         }
@@ -773,7 +773,7 @@ fn plan_text_card(
     let style = template.card_style(&node.style);
     let m = &template.text_metrics;
     let preset = m.preset(size);
-    let is_dark = style.id.as_str() == StyleId::DARK_ID;
+    let is_dark = style.bg.l < 0.45;
     let pad = preset.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
@@ -840,7 +840,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
     let style = template.card_style(&node.style);
     let m = &template.sticky_metrics;
     let tm = &template.text_metrics;
-    let is_dark = style.id.as_str() == StyleId::DARK_ID;
+    let is_dark = style.bg.l < 0.45;
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
@@ -913,7 +913,7 @@ fn plan_image_card(
     let style = template.card_style(&node.style);
     let m = &template.image_metrics;
     let tm = &template.text_metrics;
-    let is_dark = style.id.as_str() == StyleId::DARK_ID;
+    let is_dark = style.bg.l < 0.45;
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
     let meta_x = pad + 6.0;
@@ -1076,7 +1076,7 @@ fn plan_code_card(
     let box_h = (world_h - box_y - ct.code_margin).max(min_box_h);
 
     let mut base_ops = vec![
-        // Outer dark shell
+        // Outer dark shell (subtle border in Dark mode so the shell separates cleanly from the canvas)
         DrawOp::RoundedRect {
             x: 0.0,
             y: 0.0,
@@ -1084,7 +1084,10 @@ fn plan_code_card(
             h: world_h,
             radius: ct.outer_radius,
             fill: Some(hsla_to_rgba(ct.outer_bg)),
-            stroke: None,
+            stroke: template
+                .mode
+                .is_dark()
+                .then(|| (hsla_to_rgba(ct.header_divider), 1.0)),
         },
         // Header bottom divider
         DrawOp::HLine {
@@ -1469,6 +1472,7 @@ fn hash_node_visual_content(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     template.id.hash(&mut h);
+    template.mode.hash(&mut h);
     node.w.to_bits().hash(&mut h);
     node.min_h.to_bits().hash(&mut h);
     node.rotation.to_bits().hash(&mut h);
