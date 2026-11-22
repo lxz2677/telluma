@@ -1,6 +1,6 @@
 //! Shared GPUI application settings store and multi-window coordinator (Canvas, Welcome, Settings).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, Bounds, Context, Entity, Focusable, Global, KeyBinding, Menu, MenuItem, OsAction,
@@ -8,7 +8,10 @@ use gpui::{
     WindowHandle, WindowOptions, actions, point, prelude::*, px, size,
 };
 
-use crate::engine::{AssetStore, DocumentSession, load_archive, settings_file_path};
+use crate::engine::{
+    AssetStore, DocumentSession, is_draft_path, load_archive, peek_archive_meta, scan_draft_files,
+    settings_file_path,
+};
 use crate::i18n::Lang;
 use crate::model::{AppSettings, AppearancePreference, Board, TemplateId, ThemeMode};
 use crate::platform;
@@ -121,8 +124,7 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
         if let Some(store) = global_settings(cx) {
             store.update(cx, |s, cx| {
                 s.update_and_save(cx, |cfg| {
-                    cfg.recent_files.clear();
-                    cfg.last_opened_path = None;
+                    cfg.clear_non_draft_recents();
                 });
             });
         }
@@ -178,24 +180,34 @@ pub fn sync_app_menus(cx: &mut App) {
 
     let mut recent_items: Vec<MenuItem> = Vec::new();
     for (idx, entry) in recents.iter().take(10).enumerate() {
+        let base_title = entry.display_name(lang);
+        let label = if entry.is_draft {
+            lang.menu_recent_draft_label(&base_title)
+        } else {
+            base_title
+        };
         let item = match idx {
-            0 => MenuItem::action(entry.name.clone(), OpenRecent0),
-            1 => MenuItem::action(entry.name.clone(), OpenRecent1),
-            2 => MenuItem::action(entry.name.clone(), OpenRecent2),
-            3 => MenuItem::action(entry.name.clone(), OpenRecent3),
-            4 => MenuItem::action(entry.name.clone(), OpenRecent4),
-            5 => MenuItem::action(entry.name.clone(), OpenRecent5),
-            6 => MenuItem::action(entry.name.clone(), OpenRecent6),
-            7 => MenuItem::action(entry.name.clone(), OpenRecent7),
-            8 => MenuItem::action(entry.name.clone(), OpenRecent8),
-            _ => MenuItem::action(entry.name.clone(), OpenRecent9),
+            0 => MenuItem::action(label, OpenRecent0),
+            1 => MenuItem::action(label, OpenRecent1),
+            2 => MenuItem::action(label, OpenRecent2),
+            3 => MenuItem::action(label, OpenRecent3),
+            4 => MenuItem::action(label, OpenRecent4),
+            5 => MenuItem::action(label, OpenRecent5),
+            6 => MenuItem::action(label, OpenRecent6),
+            7 => MenuItem::action(label, OpenRecent7),
+            8 => MenuItem::action(label, OpenRecent8),
+            _ => MenuItem::action(label, OpenRecent9),
         };
         recent_items.push(item);
     }
     if !recent_items.is_empty() {
         recent_items.push(MenuItem::separator());
     }
-    recent_items.push(MenuItem::action(lang.menu_clear_recents(), ClearRecentFiles).disabled(recents.is_empty()));
+    let has_clearable_recents = recents.iter().any(|e| !e.is_draft);
+    recent_items.push(
+        MenuItem::action(lang.menu_clear_recents(), ClearRecentFiles)
+            .disabled(!has_clearable_recents),
+    );
 
     cx.set_menus(vec![
         Menu::new("Telluma").items([
@@ -256,10 +268,38 @@ pub struct SettingsStore {
     system_lang: Lang,
 }
 
+/// Reconcile `cfg.recent_files` against persisted `.telluma` drafts currently on disk so
+/// modified drafts are always discoverable in Home and never become invisible orphans.
+pub fn reconcile_settings_with_disk_drafts(cfg: &mut AppSettings) {
+    let tracked: std::collections::HashSet<PathBuf> = cfg
+        .recent_files
+        .iter()
+        .map(|e| std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone()))
+        .collect();
+    let disk_drafts: Vec<(PathBuf, u64, usize)> = scan_draft_files()
+        .into_iter()
+        .map(|(path, mtime)| {
+            let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let steps = if tracked.contains(&canon) {
+                0
+            } else {
+                peek_archive_meta(&path).map(|m| m.step_count).unwrap_or(0)
+            };
+            (path, mtime, steps)
+        })
+        .collect();
+    cfg.reconcile_drafts(&disk_drafts, is_draft_path);
+}
+
 impl SettingsStore {
     pub fn load() -> Self {
         let path = settings_file_path();
-        let settings = AppSettings::load_from_path(&path);
+        let mut settings = AppSettings::load_from_path(&path);
+        let prev = settings.clone();
+        reconcile_settings_with_disk_drafts(&mut settings);
+        if settings != prev {
+            let _ = settings.save_to_path(&path);
+        }
         let system_lang = platform::system_language();
         Self {
             settings,
@@ -555,13 +595,25 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
 
     let archive = load_archive(&path).map_err(|e| e.to_string())?;
     let step_count = archive.board.steps.len();
-    let session = DocumentSession::from_file(path.clone(), 0);
-    let display_name = session.display_title();
+    let is_draft = is_draft_path(&path);
+    let session = if is_draft {
+        let label = global_settings(cx)
+            .and_then(|s| s.read(cx).settings().draft_label_for(&path));
+        DocumentSession::open_existing_draft(path.clone(), label, 0)
+    } else {
+        DocumentSession::from_file(path.clone(), 0)
+    };
 
     if let Some(store) = global_settings(cx) {
+        let draft_label = session.draft_label.clone();
+        let display_name = session.display_title();
         store.update(cx, |s, cx| {
             s.update_and_save(cx, |cfg| {
-                cfg.record_recent_file(path, display_name, step_count);
+                if is_draft {
+                    cfg.record_draft(path, draft_label, step_count);
+                } else {
+                    cfg.record_recent_file(path, display_name, step_count);
+                }
             });
         });
     }
@@ -569,6 +621,55 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
     let lang = current_lang(cx);
     open_canvas_window(archive.board, archive.assets, session, cx)
         .ok_or_else(|| lang.err_open_canvas_window().to_string())
+}
+
+/// Permanently delete a managed draft `.telluma` file from disk, closing any open window editing
+/// it (without flushing it back to disk) and removing it from `SettingsStore`.
+pub fn delete_draft_by_path(path: &Path, cx: &mut App) -> Result<(), String> {
+    let target_canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    for handle in cx.windows() {
+        if let Some(existing) = handle.downcast::<CanvasView>() {
+            let matches = existing
+                .read_with(cx, |view, _| {
+                    view.document_path().is_some_and(|p| {
+                        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == target_canon
+                    })
+                })
+                .unwrap_or(false);
+            if matches {
+                let _ = existing.update(cx, |view, window, _| {
+                    view.discard_without_saving();
+                    window.remove_window();
+                });
+            }
+        }
+    }
+
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(current_lang(cx).err_delete_draft_failed(&err.to_string()));
+    }
+
+    if let Some(store) = global_settings(cx) {
+        store.update(cx, |s, cx| {
+            s.update_and_save(cx, |cfg| {
+                cfg.remove_recent_file(path);
+            });
+        });
+    }
+    Ok(())
+}
+
+/// Remove a saved file shortcut from the recent list without deleting the user's file on disk.
+pub fn remove_recent_entry(path: &Path, cx: &mut App) {
+    if let Some(store) = global_settings(cx) {
+        store.update(cx, |s, cx| {
+            s.update_and_save(cx, |cfg| {
+                cfg.remove_recent_file(path);
+            });
+        });
+    }
 }
 
 /// Close the Welcome window if it is currently open (e.g. after opening a file from Finder).

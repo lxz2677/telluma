@@ -935,18 +935,21 @@ fn collect_recent_boards(
         if !entry.path.is_file() {
             continue;
         }
+        if entry.is_draft && !include_drafts {
+            continue;
+        }
         let key = canonical_key(&entry.path);
         if !seen.insert(key) {
             continue;
         }
         let modified = file_modified_epoch_secs(&entry.path);
         items.push(BoardItem {
-            name: entry.name.clone(),
+            name: entry.display_name(crate::i18n::Lang::Zh),
             path: entry.path.clone(),
             step_count: Some(entry.step_count),
             last_opened_epoch_secs: entry.last_opened_epoch_secs,
             modified_epoch_secs: modified,
-            source: "recent",
+            source: if entry.is_draft { "draft" } else { "recent" },
         });
     }
 
@@ -2444,12 +2447,14 @@ mod tests {
             name: "Architecture".into(),
             last_opened_epoch_secs: 2_000_000_000,
             step_count: 6,
+            is_draft: false,
         });
         settings.recent_files.push(crate::model::RecentFileEntry {
             path: board_b.clone(),
             name: "Roadmap".into(),
             last_opened_epoch_secs: 1_900_000_000,
             step_count: 4,
+            is_draft: false,
         });
         let settings_path = tmp_dir.join("settings.json");
         settings.save_to_path(&settings_path).unwrap();

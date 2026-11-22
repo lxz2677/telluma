@@ -351,6 +351,27 @@ impl Lang {
         }
     }
 
+    pub const fn draft_badge(self) -> &'static str {
+        match self {
+            Self::Zh => "草稿",
+            Self::En => "Draft",
+        }
+    }
+
+    pub fn menu_recent_draft_label(self, title: &str) -> String {
+        match self {
+            Self::Zh => format!("{title}（草稿）"),
+            Self::En => format!("{title} (Draft)"),
+        }
+    }
+
+    pub fn err_delete_draft_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("删除草稿失败：{err}"),
+            Self::En => format!("Failed to delete draft: {err}"),
+        }
+    }
+
     // =========================================================================
     // Welcome Window (`welcome.rs`)
     // =========================================================================

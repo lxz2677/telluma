@@ -249,6 +249,25 @@ impl DocumentSession {
         }
     }
 
+    /// Reopen an existing autosaved draft `.telluma` file inside [`drafts_dir`].
+    ///
+    /// Keeps `is_draft = true` (so the first `⌘S` still prompts for a user save location) and
+    /// sets `ever_modified = true` (so viewing and closing it without new edits never deletes it).
+    pub fn open_existing_draft(
+        path: PathBuf,
+        draft_label: Option<String>,
+        initial_revision: u64,
+    ) -> Self {
+        Self {
+            path,
+            is_draft: true,
+            draft_label,
+            saved_revision: initial_revision,
+            ever_modified: true,
+            written_to_disk: true,
+        }
+    }
+
     /// Whether the in-memory `BoardStore` has unsaved changes relative to disk.
     pub fn is_dirty(&self, current_revision: u64) -> bool {
         current_revision != self.saved_revision
@@ -393,6 +412,59 @@ pub fn default_documents_dir() -> PathBuf {
 /// Allocate a unique path inside [`drafts_dir`] for a new untitled board.
 pub fn new_draft_path() -> PathBuf {
     drafts_dir().join(format!("draft-{}.{FILE_EXTENSION}", Uuid::new_v4()))
+}
+
+/// Return `true` when `path` is a direct child file inside `dir` (tolerant of symlinks/uncreated paths).
+pub fn is_path_in_dir(path: &Path, dir: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == dir {
+        return true;
+    }
+    match (fs::canonicalize(parent), fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Return `true` if `path` resides inside Telluma's managed [`drafts_dir`].
+pub fn is_draft_path(path: &Path) -> bool {
+    is_path_in_dir(path, &drafts_dir())
+}
+
+/// Scan `dir` for persisted `.telluma` draft files, returning `(path, modified_epoch_secs)`
+/// sorted newest-first.
+pub fn scan_draft_files_in(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let is_telluma = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(FILE_EXTENSION));
+        if !is_telluma || !path.is_file() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        results.push((path, mtime));
+    }
+    results.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    results
+}
+
+/// Scan Telluma's managed [`drafts_dir`] for persisted `.telluma` drafts (newest first).
+pub fn scan_draft_files() -> Vec<(PathBuf, u64)> {
+    scan_draft_files_in(&drafts_dir())
 }
 
 /// Ensure `path` ends with `.telluma` (case-insensitive check).
@@ -999,5 +1071,46 @@ mod tests {
             None
         );
         assert_eq!(parse_open_url_to_path("file:///tmp/bad%2.telluma"), None);
+    }
+
+    #[test]
+    fn open_existing_draft_and_scan_draft_files() {
+        let dir = unique_test_dir("drafts");
+        let other = unique_test_dir("other");
+        let draft_a = dir.join(format!("draft-{}.telluma", Uuid::new_v4()));
+        let draft_b = dir.join(format!("draft-{}.telluma", Uuid::new_v4()));
+        let ignored_tmp = dir.join(".draft.telluma.tmp");
+        let user_file = other.join("deck.telluma");
+
+        fs::write(&draft_a, b"a").expect("write draft a");
+        fs::write(&draft_b, b"b").expect("write draft b");
+        fs::write(&ignored_tmp, b"tmp").expect("write tmp");
+        fs::write(&user_file, b"u").expect("write user");
+
+        assert!(is_path_in_dir(&draft_a, &dir));
+        assert!(!is_path_in_dir(&user_file, &dir));
+
+        let scanned = scan_draft_files_in(&dir);
+        assert_eq!(scanned.len(), 2);
+        let paths: Vec<PathBuf> = scanned.into_iter().map(|(p, _)| p).collect();
+        assert!(paths.contains(&draft_a));
+        assert!(paths.contains(&draft_b));
+
+        // Reopening an existing draft keeps draft status (⌘S prompts Save As) while
+        // never discarding the file on close without further edits.
+        let reopened = DocumentSession::open_existing_draft(
+            draft_a.clone(),
+            Some("Telluma 使用指南".into()),
+            0,
+        );
+        assert!(reopened.is_draft);
+        assert!(reopened.ever_modified);
+        assert!(reopened.written_to_disk);
+        assert!(!reopened.should_discard_on_close());
+        assert_eq!(reopened.display_title(), "Telluma 使用指南");
+        assert_eq!(reopened.suggested_save_filename(), "Telluma 使用指南.telluma");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
     }
 }

@@ -160,14 +160,55 @@ pub struct PlaybackSettings {
     pub auto_resize_16_9: bool,
 }
 
-/// One entry in the Welcome window "最近打开" list.
+/// One entry in the Welcome window "最近打开" list (covers both user-saved files and autosaved drafts).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentFileEntry {
     pub path: PathBuf,
+    /// Display title (`""` for unnamed drafts so UI localizes dynamically to `"未命名"` / `"Untitled"`).
     pub name: String,
     pub last_opened_epoch_secs: u64,
     #[serde(default)]
     pub step_count: usize,
+    #[serde(default)]
+    pub is_draft: bool,
+}
+
+impl RecentFileEntry {
+    /// Human-readable display title in `lang`, normalizing unnamed or raw UUID draft names.
+    pub fn display_name(&self, lang: Lang) -> String {
+        let trimmed = self.name.trim();
+        if self.is_draft {
+            if trimmed.is_empty() || is_generated_draft_stem(trimmed) {
+                return lang.untitled_board_name().to_string();
+            }
+            return trimmed.to_string();
+        }
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        self.path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| lang.untitled_board_name())
+            .to_string()
+    }
+}
+
+/// Returns `true` when `stem` matches Telluma's internal generated draft filename (`draft-<uuid>`).
+pub fn is_generated_draft_stem(stem: &str) -> bool {
+    stem.strip_prefix("draft-")
+        .is_some_and(|rest| Uuid::parse_str(rest).is_ok())
+}
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 /// Persisted global application settings (`settings.json`).
@@ -261,7 +302,7 @@ impl AppSettings {
         now_epoch_secs: u64,
     ) {
         self.last_opened_path = Some(path.clone());
-        self.recent_files.retain(|e| e.path != path);
+        self.recent_files.retain(|e| !paths_match(&e.path, &path));
         self.recent_files.insert(
             0,
             RecentFileEntry {
@@ -269,9 +310,143 @@ impl AppSettings {
                 name,
                 last_opened_epoch_secs: now_epoch_secs,
                 step_count,
+                is_draft: false,
             },
         );
-        self.recent_files.truncate(MAX_RECENT_FILES);
+        self.truncate_non_draft_recents();
+    }
+
+    /// Record an autosaved draft `.telluma` file in `recent_files` and as `last_opened_path`.
+    ///
+    /// Pass `label = None` for unnamed drafts so the UI renders `"未命名"` / `"Untitled"` dynamically.
+    pub fn record_draft(&mut self, path: PathBuf, label: Option<String>, step_count: usize) {
+        self.record_draft_at(path, label, step_count, unix_now_secs());
+    }
+
+    /// Deterministic timestamp variant of [`Self::record_draft`] for unit testing.
+    pub fn record_draft_at(
+        &mut self,
+        path: PathBuf,
+        label: Option<String>,
+        step_count: usize,
+        now_epoch_secs: u64,
+    ) {
+        let name = label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !is_generated_draft_stem(s))
+            .unwrap_or_default();
+        self.last_opened_path = Some(path.clone());
+        self.recent_files.retain(|e| !paths_match(&e.path, &path));
+        self.recent_files.insert(
+            0,
+            RecentFileEntry {
+                path,
+                name,
+                last_opened_epoch_secs: now_epoch_secs,
+                step_count,
+                is_draft: true,
+            },
+        );
+        self.truncate_non_draft_recents();
+    }
+
+    /// Update the custom title stored for an already-persisted draft without reordering.
+    pub fn update_draft_label(&mut self, path: &Path, label: String) {
+        let cleaned = label.trim().to_string();
+        for entry in &mut self.recent_files {
+            if paths_match(&entry.path, path) {
+                entry.name = cleaned;
+                entry.is_draft = true;
+                break;
+            }
+        }
+    }
+
+    /// Look up the persisted custom label for an existing draft (`None` when unnamed).
+    pub fn draft_label_for(&self, path: &Path) -> Option<String> {
+        let entry = self
+            .recent_files
+            .iter()
+            .find(|e| paths_match(&e.path, path))?;
+        let trimmed = entry.name.trim();
+        if trimmed.is_empty() || is_generated_draft_stem(trimmed) {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    /// Remove a specific file or draft entry from `recent_files` (and clear `last_opened_path` if matching).
+    pub fn remove_recent_file(&mut self, path: &Path) {
+        self.recent_files.retain(|e| !paths_match(&e.path, path));
+        if self
+            .last_opened_path
+            .as_deref()
+            .is_some_and(|p| paths_match(p, path))
+        {
+            self.last_opened_path = None;
+        }
+    }
+
+    /// Clear user-saved recent file shortcuts while preserving unsaved drafts on disk so they
+    /// never become invisible orphans inside `drafts/`.
+    pub fn clear_non_draft_recents(&mut self) {
+        self.recent_files.retain(|e| e.is_draft);
+        if let Some(last) = &self.last_opened_path
+            && !self.recent_files.iter().any(|e| paths_match(&e.path, last))
+        {
+            self.last_opened_path = None;
+        }
+    }
+
+    /// Reconcile `recent_files` against persisted `.telluma` drafts currently on disk:
+    /// - Marks any existing entry inside `drafts/` as `is_draft = true` and cleans legacy raw UUID titles.
+    /// - Surfaces any orphan draft files not yet present in `recent_files` sorted chronologically.
+    pub fn reconcile_drafts(
+        &mut self,
+        disk_drafts: &[(PathBuf, u64, usize)],
+        is_draft_fn: impl Fn(&Path) -> bool,
+    ) {
+        for entry in &mut self.recent_files {
+            if is_draft_fn(&entry.path) {
+                entry.is_draft = true;
+                if is_generated_draft_stem(entry.name.trim()) {
+                    entry.name.clear();
+                }
+            }
+        }
+
+        let mut added_any = false;
+        for (path, mtime, step_count) in disk_drafts {
+            if self.recent_files.iter().any(|e| paths_match(&e.path, path)) {
+                continue;
+            }
+            self.recent_files.push(RecentFileEntry {
+                path: path.clone(),
+                name: String::new(),
+                last_opened_epoch_secs: *mtime,
+                step_count: *step_count,
+                is_draft: true,
+            });
+            added_any = true;
+        }
+        if added_any {
+            self.recent_files
+                .sort_by(|a, b| b.last_opened_epoch_secs.cmp(&a.last_opened_epoch_secs));
+        }
+    }
+
+    /// Cap saved non-draft entries at [`MAX_RECENT_FILES`] while never evicting live drafts.
+    fn truncate_non_draft_recents(&mut self) {
+        let mut non_draft_seen = 0usize;
+        self.recent_files.retain(|entry| {
+            if entry.is_draft {
+                true
+            } else {
+                non_draft_seen += 1;
+                non_draft_seen <= MAX_RECENT_FILES
+            }
+        });
     }
 
     /// Update `last_opened_path` and matching `recent_files` entry when a saved `.telluma` file is
@@ -297,9 +472,10 @@ impl AppSettings {
                     name: new_name,
                     last_opened_epoch_secs: unix_now_secs(),
                     step_count: 0,
+                    is_draft: false,
                 },
             );
-            self.recent_files.truncate(MAX_RECENT_FILES);
+            self.truncate_non_draft_recents();
         }
     }
 
@@ -463,5 +639,70 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded_light.appearance, AppearancePreference::Light);
         assert_eq!(ThemeMode::resolve(decoded_light.appearance, true), ThemeMode::Light);
+    }
+
+    #[test]
+    fn draft_entries_track_labels_reconcile_orphans_and_survive_clear_recents() {
+        let dir = std::env::temp_dir().join(format!("telluma-drafts-cfg-{}", Uuid::new_v4()));
+        let drafts_dir = dir.join("drafts");
+        fs::create_dir_all(&drafts_dir).expect("create drafts dir");
+
+        let saved = dir.join("saved.telluma");
+        let draft_named = drafts_dir.join(format!("draft-{}.telluma", Uuid::new_v4()));
+        let draft_unnamed = drafts_dir.join(format!("draft-{}.telluma", Uuid::new_v4()));
+        let draft_orphan = drafts_dir.join(format!("draft-{}.telluma", Uuid::new_v4()));
+        for p in [&saved, &draft_named, &draft_unnamed, &draft_orphan] {
+            fs::write(p, b"zip").expect("write dummy file");
+        }
+
+        let mut cfg = AppSettings::default();
+        cfg.record_recent_file_at(saved.clone(), "正式演示".into(), 5, 1000);
+        cfg.record_draft_at(
+            draft_named.clone(),
+            Some("Telluma 使用指南".into()),
+            6,
+            2000,
+        );
+        cfg.record_draft_at(draft_unnamed.clone(), None, 2, 3000);
+
+        assert_eq!(cfg.recent_files.len(), 3);
+        assert_eq!(cfg.draft_label_for(&draft_named).as_deref(), Some("Telluma 使用指南"));
+        assert_eq!(cfg.draft_label_for(&draft_unnamed), None);
+        assert_eq!(cfg.recent_files[0].display_name(Lang::Zh), "未命名");
+        assert_eq!(cfg.recent_files[0].display_name(Lang::En), "Untitled");
+        assert_eq!(cfg.recent_files[1].display_name(Lang::Zh), "Telluma 使用指南");
+
+        // Renaming an existing draft updates its stored label.
+        cfg.update_draft_label(&draft_unnamed, "临时想法".into());
+        assert_eq!(cfg.draft_label_for(&draft_unnamed).as_deref(), Some("临时想法"));
+        assert_eq!(cfg.recent_files[0].display_name(Lang::Zh), "临时想法");
+
+        // Reconciling discovers orphan drafts on disk and migrates legacy raw UUID names.
+        let legacy_stem = draft_orphan
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap()
+            .to_string();
+        assert!(is_generated_draft_stem(&legacy_stem));
+        cfg.reconcile_drafts(
+            &[(draft_orphan.clone(), 2500, 3)],
+            |p| p.parent() == Some(drafts_dir.as_path()),
+        );
+        assert_eq!(cfg.recent_files.len(), 4);
+        assert_eq!(cfg.recent_files[1].path, draft_orphan);
+        assert!(cfg.recent_files[1].is_draft);
+        assert_eq!(cfg.recent_files[1].display_name(Lang::Zh), "未命名");
+
+        // Clearing non-draft recents removes saved shortcuts while preserving live drafts.
+        cfg.clear_non_draft_recents();
+        assert_eq!(cfg.recent_files.len(), 3);
+        assert!(cfg.recent_files.iter().all(|e| e.is_draft));
+
+        // Explicitly removing a draft removes it from recents and clears matching last_opened_path.
+        cfg.remove_recent_file(&draft_unnamed);
+        assert_eq!(cfg.recent_files.len(), 2);
+        assert_eq!(cfg.last_opened_path, None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

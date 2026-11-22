@@ -81,6 +81,19 @@ pub fn icon_close(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Render a clean `✓` confirmation checkmark icon.
+pub fn icon_check(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.9);
+        pb.move_to(norm(b, 5.0, 12.5));
+        pb.line_to(norm(b, 9.8, 17.2));
+        pb.line_to(norm(b, 19.2, 7.2));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render a subtle 6-dot vertical drag grip handle.
 pub fn icon_grip(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {

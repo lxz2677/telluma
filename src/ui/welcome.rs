@@ -3,14 +3,15 @@
 //! Shown on first launch, when no last-opened board exists, or when "启动时重新打开上次的画布"
 //! is disabled in Settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
     App, Bounds, BoxShadow, Context, Corners, CursorStyle, FocusHandle, Focusable, FontWeight,
-    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, RenderImage,
-    Subscription, Task, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px,
+    ImageFormat, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions,
+    RenderImage, Subscription, Task, Window, WindowControlArea, actions, canvas, div, point,
+    prelude::*, px,
 };
 
 use crate::engine::peek_archive_meta;
@@ -18,10 +19,11 @@ use crate::model::{RecentFileEntry, format_relative_time_for, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
-    current_lang, current_ui_theme, global_settings, global_ui_theme, open_canvas_from_path,
-    open_new_empty_canvas, open_sample_canvas, open_settings_window,
+    current_lang, current_ui_theme, delete_draft_by_path, global_settings, global_ui_theme,
+    open_canvas_from_path, open_new_empty_canvas, open_sample_canvas, open_settings_window,
+    reconcile_settings_with_disk_drafts, remove_recent_entry,
 };
-use super::icons::{icon_settings, icon_telluma_logo};
+use super::icons::{icon_check, icon_close, icon_settings, icon_telluma_logo, icon_trash};
 use super::settings_window::SettingsTab;
 
 actions!(welcome, [WelcomeNew, WelcomeOpen]);
@@ -39,7 +41,9 @@ pub struct WelcomeView {
     focus_handle: FocusHandle,
     ui_theme: UiTheme,
     recents: Vec<RecentFileEntry>,
-    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
+    thumbs: HashMap<PathBuf, (u64, Arc<RenderImage>)>,
+    hovered_path: Option<PathBuf>,
+    confirm_delete_path: Option<PathBuf>,
     error_message: Option<String>,
     _open_dialog_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
@@ -53,6 +57,8 @@ impl WelcomeView {
             ui_theme: current_ui_theme(cx),
             recents: Vec::new(),
             thumbs: HashMap::new(),
+            hovered_path: None,
+            confirm_delete_path: None,
             error_message: None,
             _open_dialog_task: None,
             _settings_sub: None,
@@ -75,11 +81,14 @@ impl WelcomeView {
         view
     }
 
-    /// Prune missing files from persisted recents (if any) and reload thumbnails.
+    /// Prune missing files, reconcile any persisted drafts on disk, and reload thumbnails.
     pub fn refresh_recents(&mut self, cx: &mut Context<Self>) {
         if let Some(store) = global_settings(cx) {
             store.update(cx, |s, cx| {
-                s.update_and_save(cx, |cfg| cfg.prune_missing_files());
+                s.update_and_save(cx, |cfg| {
+                    cfg.prune_missing_files();
+                    reconcile_settings_with_disk_drafts(cfg);
+                });
             });
         }
         self.sync_recents_from_store(cx);
@@ -91,9 +100,16 @@ impl WelcomeView {
             .map(|store| store.read(cx).settings().recent_files.clone())
             .unwrap_or_default();
 
+        let active_paths: HashSet<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+        self.thumbs.retain(|p, _| active_paths.contains(p));
+
         let svg_renderer = cx.svg_renderer();
         for entry in &entries {
-            if self.thumbs.contains_key(&entry.path) {
+            if self
+                .thumbs
+                .get(&entry.path)
+                .is_some_and(|(ts, _)| *ts == entry.last_opened_epoch_secs)
+            {
                 continue;
             }
             if let Ok(meta) = peek_archive_meta(&entry.path)
@@ -101,8 +117,19 @@ impl WelcomeView {
                 && let Ok(img) = gpui::Image::from_bytes(ImageFormat::Png, png_bytes)
                     .to_image_data(svg_renderer.clone())
             {
-                self.thumbs.insert(entry.path.clone(), img);
+                self.thumbs
+                    .insert(entry.path.clone(), (entry.last_opened_epoch_secs, img));
             }
+        }
+        if let Some(p) = &self.confirm_delete_path
+            && !active_paths.contains(p)
+        {
+            self.confirm_delete_path = None;
+        }
+        if let Some(p) = &self.hovered_path
+            && !active_paths.contains(p)
+        {
+            self.hovered_path = None;
         }
         self.recents = entries;
         cx.notify();
@@ -147,12 +174,36 @@ impl WelcomeView {
     }
 
     fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_delete_path = None;
         match open_canvas_from_path(path, cx) {
             Ok(_) => window.remove_window(),
             Err(err) => {
                 self.error_message = Some(err);
                 cx.notify();
             }
+        }
+    }
+
+    fn delete_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.confirm_delete_path = None;
+        if let Err(err) = delete_draft_by_path(&path, cx) {
+            self.error_message = Some(err);
+        } else {
+            self.error_message = None;
+        }
+        cx.notify();
+    }
+
+    fn remove_recent(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.confirm_delete_path = None;
+        self.error_message = None;
+        remove_recent_entry(&path, cx);
+        cx.notify();
+    }
+
+    fn cancel_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        if self.confirm_delete_path.take().is_some() {
+            cx.notify();
         }
     }
 }
@@ -391,9 +442,22 @@ impl Render for WelcomeView {
                     ),
             );
         } else {
+            let draft_bg = ui.accent_soft_bg();
+            let draft_text = ui.accent;
+            let danger_bg = ui.danger_bg;
+            let danger_confirm_hover = ui.danger.opacity(0.22);
+            let pressed_bg = ui.pressed;
+
             for (idx, entry) in self.recents.iter().enumerate() {
                 let path = entry.path.clone();
-                let thumb = self.thumbs.get(&entry.path).cloned();
+                let path_for_hover = entry.path.clone();
+                let path_for_action = entry.path.clone();
+                let is_draft = entry.is_draft;
+                let is_confirming = self.confirm_delete_path.as_ref() == Some(&entry.path);
+                let is_hovered = self.hovered_path.as_ref() == Some(&entry.path);
+                let show_actions = is_confirming || is_hovered;
+                let title_text = entry.display_name(lang);
+                let thumb = self.thumbs.get(&entry.path).map(|(_, img)| img.clone());
                 let rel_time = format_relative_time_for(entry.last_opened_epoch_secs, now, lang);
                 let subtitle = lang.welcome_recent_meta(&rel_time, entry.step_count);
 
@@ -434,6 +498,150 @@ impl Render for WelcomeView {
                         .flex_shrink_0()
                 };
 
+                let title_row = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .truncate()
+                            .child(title_text),
+                    )
+                    .when(is_draft, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(1.5))
+                                .rounded(px(5.0))
+                                .bg(draft_bg)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(draft_text)
+                                .child(lang.draft_badge()),
+                        )
+                    });
+
+                let row_actions = if !show_actions {
+                    None
+                } else if is_confirming {
+                    let confirm_path = path_for_action;
+                    Some(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                div()
+                                    .id(("welcome-confirm-delete", idx))
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(danger_bg)
+                                    .border_1()
+                                    .border_color(ui.danger_border)
+                                    .hover(move |s| s.bg(danger_confirm_hover))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_draft(confirm_path.clone(), cx);
+                                        }),
+                                    )
+                                    .child(icon_check(13.5, ui.danger)),
+                            )
+                            .child(
+                                div()
+                                    .id(("welcome-cancel-delete", idx))
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(ui.panel)
+                                    .border_1()
+                                    .border_color(ui.border)
+                                    .hover(move |s| s.bg(pressed_bg))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.cancel_confirm_delete(cx);
+                                        }),
+                                    )
+                                    .child(icon_close(11.5, ui.text_2)),
+                            )
+                            .into_any_element(),
+                    )
+                } else if is_draft {
+                    let draft_path = path_for_action;
+                    Some(
+                        div()
+                            .id(("welcome-delete-draft-btn", idx))
+                            .flex_shrink_0()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(danger_bg))
+                            .cursor(CursorStyle::PointingHand)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_delete_path = Some(draft_path.clone());
+                                    cx.notify();
+                                }),
+                            )
+                            .child(icon_trash(14.0, ui.text_3))
+                            .into_any_element(),
+                    )
+                } else {
+                    let recent_path = path_for_action;
+                    Some(
+                        div()
+                            .id(("welcome-remove-recent-btn", idx))
+                            .flex_shrink_0()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(pressed_bg))
+                            .cursor(CursorStyle::PointingHand)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_recent(recent_path.clone(), cx);
+                                }),
+                            )
+                            .child(icon_close(12.0, ui.text_3))
+                            .into_any_element(),
+                    )
+                };
+
                 list = list.child(
                     div()
                         .id(("welcome-recent-item", idx))
@@ -445,10 +653,23 @@ impl Render for WelcomeView {
                         .items_center()
                         .gap(px(12.0))
                         .cursor(CursorStyle::PointingHand)
+                        .when(is_confirming, |el| el.bg(hover_bg))
                         .hover(move |s| s.bg(hover_bg))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                if this.hovered_path.as_ref() != Some(&path_for_hover) {
+                                    this.hovered_path = Some(path_for_hover.clone());
+                                    cx.notify();
+                                }
+                            } else if this.hovered_path.as_ref() == Some(&path_for_hover) {
+                                this.hovered_path = None;
+                                cx.notify();
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
                                 this.open_recent(path.clone(), window, cx);
                             }),
                         )
@@ -460,21 +681,15 @@ impl Render for WelcomeView {
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.text)
-                                        .truncate()
-                                        .child(entry.name.clone()),
-                                )
+                                .child(title_row)
                                 .child(
                                     div()
                                         .text_size(px(12.0))
                                         .text_color(ui.text_3)
                                         .child(subtitle),
                                 ),
-                        ),
+                        )
+                        .when_some(row_actions, |el, actions| el.child(actions)),
                 );
             }
         }
@@ -536,6 +751,17 @@ impl Render for WelcomeView {
             .bg(ui.panel)
             .on_action(cx.listener(Self::on_new))
             .on_action(cx.listener(Self::on_open))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.cancel_confirm_delete(cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.cancel_confirm_delete(cx);
+                }
+            }))
             .child(left_col)
             .child(right_col)
     }

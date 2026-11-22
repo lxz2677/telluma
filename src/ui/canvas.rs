@@ -27,7 +27,7 @@ use crate::engine::{
     compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
     compute_snap, default_documents_dir, default_free_for_tool, default_node_for_tool,
     display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
-    highlight_code_lines, hit_test, is_supported_image_extension, load_archive,
+    highlight_code_lines, hit_test, is_draft_path, is_supported_image_extension, load_archive,
     node_port_world_pos, point_in_rotated_rect, rename_board_file_for, save_archive,
     selection_shared_group, suggested_html_filename_for, write_board_html,
 };
@@ -658,6 +658,17 @@ impl CanvasView {
         if self.doc_session.is_draft {
             self.doc_session.draft_label = Some(raw.clone());
             window.set_window_title(&raw);
+            if self.doc_session.written_to_disk
+                && let Some(store) = global_settings(cx)
+            {
+                let draft_path = self.doc_session.path.clone();
+                let new_label = raw.clone();
+                store.update(cx, |s, cx| {
+                    s.update_and_save(cx, |cfg| {
+                        cfg.update_draft_label(&draft_path, new_label);
+                    });
+                });
+            }
             self.show_toast(lang.toast_renamed(&raw), cx);
             cx.notify();
             return true;
@@ -1618,7 +1629,18 @@ impl CanvasView {
 
     /// Backing `.telluma` file path when this canvas is tied to a saved document.
     pub fn document_path(&self) -> Option<&std::path::Path> {
-        (!self.doc_session.is_draft).then_some(self.doc_session.path.as_path())
+        self.doc_session
+            .written_to_disk
+            .then_some(self.doc_session.path.as_path())
+    }
+
+    /// Mark this window's document as discarded so closing it won't flush deleted draft bytes back to disk.
+    pub fn discard_without_saving(&mut self) {
+        self._autosave_timer = None;
+        self.dirty_since = None;
+        self.doc_session.is_draft = true;
+        self.doc_session.ever_modified = false;
+        self.doc_session.written_to_disk = false;
     }
 
     fn record_session_in_settings(&self, cx: &mut Context<Self>) {
@@ -1627,12 +1649,13 @@ impl CanvasView {
         };
         let path = self.doc_session.path.clone();
         let is_draft = self.doc_session.is_draft;
+        let draft_label = self.doc_session.draft_label.clone();
         let name = self.doc_session.display_title();
         let steps = self.store.board().steps.len();
         store.update(cx, |s, cx| {
             s.update_and_save(cx, |cfg| {
                 if is_draft {
-                    cfg.set_last_opened(Some(path));
+                    cfg.record_draft(path, draft_label, steps);
                 } else {
                     cfg.record_recent_file(path, name, steps);
                 }
@@ -1804,7 +1827,13 @@ impl CanvasView {
                     Ok(archive) => {
                         let lang = current_lang(cx);
                         view.flush_current_before_switch(cx);
-                        let session = DocumentSession::from_file(path, 0);
+                        let session = if is_draft_path(&path) {
+                            let label = global_settings(cx)
+                                .and_then(|s| s.read(cx).settings().draft_label_for(&path));
+                            DocumentSession::open_existing_draft(path, label, 0)
+                        } else {
+                            DocumentSession::from_file(path, 0)
+                        };
                         let title = session.display_title_for(lang);
                         view.load_board_into_view(
                             archive.board,
@@ -1978,7 +2007,14 @@ impl CanvasView {
                             if let Some(old_draft) =
                                 view.doc_session.switch_to_user_path(target_path, rev)
                             {
-                                let _ = std::fs::remove_file(old_draft);
+                                let _ = std::fs::remove_file(&old_draft);
+                                if let Some(store) = global_settings(cx) {
+                                    store.update(cx, |s, cx| {
+                                        s.update_and_save(cx, |cfg| {
+                                            cfg.remove_recent_file(&old_draft);
+                                        });
+                                    });
+                                }
                             }
                             view.dirty_since = None;
                             view.last_autosave_scheduled_rev = rev;
