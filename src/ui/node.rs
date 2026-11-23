@@ -32,6 +32,8 @@ pub struct PaintableCard {
     pub play_visual: Option<NodePlayVisual>,
     /// Smoothly animated focus-ring highlight intensity (`0.0` none, `0.35` dimmed, `1.0` current).
     pub highlight_strength: f32,
+    /// Per-card play-mode focus ring color matched to this card's own hue.
+    pub focus_ring: Hsla,
     /// Selected in edit mode (shows 2 screen px accent solid outline, 5 screen px outside).
     pub selected: bool,
     /// Currently being dragged in edit mode (adds lifted elevation shadow).
@@ -54,7 +56,6 @@ pub fn render_cards_layer(
     ui: &UiTheme,
 ) -> AnyElement {
     let canvas_bg = template.canvas_bg;
-    let highlight = template.highlight;
     let ghost_outline = template.ghost_outline;
     let card_shadow = template.card_shadow;
     let accent = ui.accent;
@@ -85,7 +86,7 @@ pub fn render_cards_layer(
                             cam,
                             card,
                             canvas_bg,
-                            highlight,
+                            card.focus_ring,
                             ghost_outline,
                             card_shadow,
                             accent,
@@ -363,10 +364,12 @@ pub fn render_fg_frees_layer(
                             let ox = f32::from(bounds.origin.x);
                             let oy = f32::from(bounds.origin.y);
                             let s = cam.s;
-                            let sx = ox + x * s + cam.tx;
-                            let sy = oy + y * s + cam.ty;
-                            let sw = text.world_w * s;
-                            let sh = text.world_h * s;
+                            let scale = f32::from(window.scale_factor()).max(1.0);
+                            let snap = |v: f32| (v * scale).round() / scale;
+                            let sx = snap(ox + x * s + cam.tx);
+                            let sy = snap(oy + y * s + cam.ty);
+                            let sw = snap(text.world_w * s).max(1.0);
+                            let sh = snap(text.world_h * s).max(1.0);
                             let rect = Bounds::new(point(px(sx), px(sy)), size(px(sw), px(sh)));
                             let _ = window.paint_image(
                                 rect,
@@ -792,14 +795,13 @@ fn paint_card_chrome_and_base(
         let slot_y = sy + slot.y * s;
         let slot_w = (slot.w * s).max(1.0);
         let slot_h = (slot.h * s).max(1.0);
-        let clip_bounds = Bounds::new(point(px(slot_x), px(slot_y)), size(px(slot_w), px(slot_h)));
         let (dx, dy, dw, dh) = aspect_fit_rect(slot_w, slot_h, *iw as f32, *ih as f32);
         let draw_bounds = Bounds::new(
             point(px(slot_x + dx), px(slot_y + dy)),
             size(px(dw.max(1.0)), px(dh.max(1.0))),
         );
         let _ = window.paint_image(
-            clip_bounds,
+            draw_bounds,
             draw_bounds,
             Corners::all(px(slot_radius * s)),
             img.clone(),
@@ -906,12 +908,19 @@ fn paint_card_chrome_and_base(
         } else {
             (sx, sy)
         };
-        // Center snug near the top-left corner (`0.30 * d`) so it pairs cleanly with the 2px ring.
-        let badge_cx = tl_x - 0.30 * d;
+        // Scale the pre-baked numeral cleanly to fit `0.58 * d` target font size; expand into a
+        // pill automatically when a card is visited across multiple steps (e.g. `1·3·5`).
+        let target_h = d * 0.58;
+        let text_scale = target_h / badge_tex.world_h.max(1.0);
+        let tw = badge_tex.world_w * text_scale;
+        let th = badge_tex.world_h * text_scale;
+        let badge_w = (tw + d * 0.56).max(d);
+        let badge_left = tl_x - 0.30 * d - d * 0.5;
         let badge_cy = tl_y - 0.30 * d;
+        let badge_cx = badge_left + badge_w * 0.5;
         let badge_bounds = Bounds::new(
-            point(px(badge_cx - d * 0.5), px(badge_cy - d * 0.5)),
-            size(px(d), px(d)),
+            point(px(badge_left), px(badge_cy - d * 0.5)),
+            size(px(badge_w), px(d)),
         );
         window.paint_quad(PaintQuad {
             bounds: badge_bounds,
@@ -922,11 +931,6 @@ fn paint_card_chrome_and_base(
             border_style: BorderStyle::Solid,
         });
 
-        // Scale the pre-baked numeral cleanly to fit `0.46 * d` target font size.
-        let target_h = d * 0.58;
-        let text_scale = target_h / badge_tex.world_h.max(1.0);
-        let tw = badge_tex.world_w * text_scale;
-        let th = badge_tex.world_h * text_scale;
         let text_bounds = Bounds::new(
             point(px(badge_cx - tw * 0.5), px(badge_cy - th * 0.5)),
             size(px(tw), px(th)),
@@ -952,13 +956,13 @@ fn paint_surface(
     window: &mut Window,
 ) {
     let s = cam.s;
-    let rect = Bounds::new(
-        point(
-            px(ox + (world_x - surface.pad_x) * s + cam.tx),
-            px(oy + (world_y - surface.pad_y) * s + cam.ty),
-        ),
-        size(px(surface.tex_w * s), px(surface.tex_h * s)),
-    );
+    let scale = f32::from(window.scale_factor()).max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let x = snap(ox + (world_x - surface.pad_x) * s + cam.tx);
+    let y = snap(oy + (world_y - surface.pad_y) * s + cam.ty);
+    let w = snap(surface.tex_w * s).max(1.0);
+    let h = snap(surface.tex_h * s).max(1.0);
+    let rect = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
     let _ = window.paint_image(
         rect,
         rect,

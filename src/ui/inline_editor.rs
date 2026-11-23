@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
-use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId};
+use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, StyleId};
 use crate::theme::{Template, UiTheme};
 
 use super::text_field::{EnterMode, MarkdownLiveTheme, TextField, TextFieldConfig};
@@ -138,13 +138,16 @@ pub fn markdown_card_metrics(
 ) -> Option<(f32, MarkdownLiveTheme)> {
     let style = template.card_style(&node.style);
     let tm = &template.text_metrics;
+    let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
     let is_dark = style.bg.l < 0.45;
-    let list_marker_color = if is_dark {
-        template.highlight
+    let list_marker_color = if is_accent {
+        style.text.opacity(0.85)
     } else {
-        template.list_number
+        style.tag
     };
-    let syntax_color = if is_dark {
+    let syntax_color = if is_accent {
+        gpui::white().opacity(0.45)
+    } else if is_dark {
         gpui::white().opacity(0.32)
     } else {
         style.tag.opacity(0.55)
@@ -185,7 +188,7 @@ pub fn markdown_card_metrics(
                 MarkdownLiveTheme {
                     tag_size_px: tm.tag_size * scale,
                     title_size_px: m.title_size * scale,
-                    title_weight: FontWeight::MEDIUM,
+                    title_weight: FontWeight::SEMIBOLD,
                     h2_size_px: h2_size * scale,
                     body_size_px: 16.0 * scale,
                     title_line_height: m.title_line_height,
@@ -210,7 +213,7 @@ pub fn markdown_card_metrics(
                 MarkdownLiveTheme {
                     tag_size_px: tm.tag_size * scale,
                     title_size_px: m.caption_size * scale,
-                    title_weight: FontWeight::MEDIUM,
+                    title_weight: FontWeight::SEMIBOLD,
                     h2_size_px: h2_size * scale,
                     body_size_px: m.sub_size * scale,
                     title_line_height: 1.35,
@@ -218,7 +221,7 @@ pub fn markdown_card_metrics(
                     list_line_height: 1.4,
                     tag_color: style.tag,
                     title_color: style.text,
-                    body_color: style.tag,
+                    body_color: style.body,
                     syntax_color,
                     list_marker_color,
                     block_gap_px: 5.0 * scale,
@@ -385,7 +388,6 @@ pub fn render_inline_editor(
                             .w_full()
                             .h(px(slot_world_h * s))
                             .rounded(px(img_radius))
-                            .bg(m.placeholder_bg)
                             .overflow_hidden()
                             .child(
                                 canvas(
@@ -403,7 +405,7 @@ pub fn render_inline_editor(
                                             size(px(dw.max(1.0)), px(dh.max(1.0))),
                                         );
                                         let _ = window.paint_image(
-                                            bounds,
+                                            draw_bounds,
                                             draw_bounds,
                                             Corners::all(px(img_radius)),
                                             img.clone(),
@@ -424,7 +426,7 @@ pub fn render_inline_editor(
                             .items_center()
                             .justify_center()
                             .text_size(px((13.0 * s).max(1.0)))
-                            .text_color(style.tag)
+                            .text_color(template.card_style(&StyleId::default_slot()).tag)
                             .child(lang.inline_image_placeholder())
                     };
                     Some(

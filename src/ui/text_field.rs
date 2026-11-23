@@ -1196,7 +1196,7 @@ fn markdown_line_typography(
             (
                 px(sz),
                 px((sz * 1.45).max(1.0)),
-                make_font(FontWeight::NORMAL),
+                make_font(FontWeight::MEDIUM),
                 md.body_color,
                 None,
             )
@@ -1208,7 +1208,7 @@ fn markdown_line_typography(
             (
                 px(sz),
                 px((sz * md.list_line_height).max(1.0)),
-                make_font(FontWeight::NORMAL),
+                make_font(FontWeight::MEDIUM),
                 md.body_color,
                 Some((prefix_len, md.list_marker_color)),
             )
@@ -1218,7 +1218,7 @@ fn markdown_line_typography(
             (
                 px(sz),
                 px((sz * md.body_line_height).max(1.0)),
-                make_font(FontWeight::NORMAL),
+                make_font(FontWeight::MEDIUM),
                 md.body_color,
                 None,
             )

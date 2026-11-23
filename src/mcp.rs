@@ -2102,14 +2102,16 @@ fn build_steps_from_keys(
         return Ok(ordered_keys.iter().map(|k| vec![key_to_id[k]]).collect());
     };
     let mut steps = Vec::with_capacity(raw_steps.len());
-    let mut seen = HashSet::new();
+    let mut seen_any = HashSet::new();
     for group in raw_steps {
+        let mut seen_in_group = HashSet::new();
         let mut ids = Vec::new();
         for key in group {
             let &nid = key_to_id
                 .get(&key)
                 .ok_or_else(|| format!("steps 中引用了不存在的节点 key: {key}"))?;
-            if seen.insert(nid) {
+            if seen_in_group.insert(nid) {
+                seen_any.insert(nid);
                 ids.push(nid);
             }
         }
@@ -2120,7 +2122,7 @@ fn build_steps_from_keys(
     // 未显式列入 steps 的卡片自动追加在末尾，保证每张卡片均可播放
     for k in ordered_keys {
         let nid = key_to_id[k];
-        if seen.insert(nid) {
+        if seen_any.insert(nid) {
             steps.push(vec![nid]);
         }
     }
@@ -2199,7 +2201,7 @@ fn measure_node_height_accurate(
                         inner_w,
                         tm.tag_size,
                         m.title_size,
-                        500.0,
+                        600.0,
                         m.title_line_height,
                         16.0,
                         1.5,
@@ -2216,7 +2218,7 @@ fn measure_node_height_accurate(
                 let dims = asset.as_deref().and_then(|k| image_dims.get(k).copied());
                 let img_h = match dims {
                     Some((iw, ih)) if iw > 0 && ih > 0 => {
-                        (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 480.0)
+                        (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
                     }
                     _ => m.image_height,
                 };
@@ -2225,7 +2227,7 @@ fn measure_node_height_accurate(
                     (inner_w - 12.0).max(20.0),
                     tm.tag_size,
                     m.caption_size,
-                    500.0,
+                    600.0,
                     1.35,
                     m.sub_size,
                     1.4,
@@ -2332,7 +2334,7 @@ fn measure_markdown_coretext(
                     .iter()
                     .map(|c| {
                         let plain = crate::engine::parse_inline_markup(c).text;
-                        measure(&plain, tbl_font, 500.0, tbl_lh, col_w)
+                        measure(&plain, tbl_font, 600.0, tbl_lh, col_w)
                     })
                     .fold(tbl_lh, f32::max)
                     + 12.0;
@@ -2343,7 +2345,7 @@ fn measure_markdown_coretext(
                         .take(col_count)
                         .map(|c| {
                             let plain = crate::engine::parse_inline_markup(c).text;
-                            measure(&plain, tbl_font, 400.0, tbl_lh, col_w)
+                            measure(&plain, tbl_font, 500.0, tbl_lh, col_w)
                         })
                         .fold(tbl_lh, f32::max)
                         + 16.0;
@@ -2352,13 +2354,13 @@ fn measure_markdown_coretext(
             }
             MarkdownBlock::Paragraph(t) => {
                 let plain = crate::engine::parse_inline_markup(&t).text;
-                y += measure(&plain, body_size, 400.0, body_size * body_lh, inner_w);
+                y += measure(&plain, body_size, 500.0, body_size * body_lh, inner_w);
             }
             MarkdownBlock::BulletItem(t)
             | MarkdownBlock::OrderedItem { text: t, .. }
             | MarkdownBlock::ChecklistItem { text: t, .. } => {
                 let plain = crate::engine::parse_inline_markup(&t).text;
-                let h = measure(&plain, body_size, 400.0, list_line_px, item_w);
+                let h = measure(&plain, body_size, 500.0, list_line_px, item_w);
                 y += h.max(list_line_px);
             }
         }

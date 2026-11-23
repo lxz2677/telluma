@@ -2019,6 +2019,62 @@ impl Lang {
         }
     }
 
+    pub fn toast_added_revisit(self, step_num: usize) -> String {
+        match self {
+            Self::Zh => format!("已添加到第 {step_num} 步（再次聚焦）"),
+            Self::En => format!("Added revisit at step {step_num}"),
+        }
+    }
+
+    pub const fn toast_inserted_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "已插入再次聚焦步骤，可拖拽调整位置",
+            Self::En => "Revisit step added — drag to place",
+        }
+    }
+
+    pub const fn toast_removed_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "已移除该回看步骤",
+            Self::En => "Removed revisit step",
+        }
+    }
+
+    pub const fn toast_revisit_pick_earlier_only(self) -> &'static str {
+        match self {
+            Self::Zh => "请选择当前步之前出现过的卡片",
+            Self::En => "Pick a card that appeared earlier",
+        }
+    }
+
+    pub fn order_pick_revisit_banner(self, step_num: usize) -> String {
+        match self {
+            Self::Zh => format!("点击前面卡片或步骤，在第 {step_num} 步后回看"),
+            Self::En => format!("Click an earlier card or step to revisit after step {step_num}"),
+        }
+    }
+
+    pub const fn order_pick_revisit_cursor(self) -> &'static str {
+        match self {
+            Self::Zh => "点选要回看的卡片",
+            Self::En => "Pick card to revisit",
+        }
+    }
+
+    pub fn order_pick_revisit_cursor_target(self, name: &str) -> String {
+        match self {
+            Self::Zh => format!("回看：{name}"),
+            Self::En => format!("Revisit: {name}"),
+        }
+    }
+
+    pub const fn order_pick_revisit_cancel(self) -> &'static str {
+        match self {
+            Self::Zh => "取消",
+            Self::En => "Cancel",
+        }
+    }
+
     pub const fn toast_two_nodes_already_connected(self) -> &'static str {
         match self {
             Self::Zh => "这两个节点之间已有连线",
@@ -2251,6 +2307,13 @@ impl Lang {
         match self {
             Self::Zh => "单独成为一步",
             Self::En => "Split into Own Step",
+        }
+    }
+
+    pub const fn ctx_add_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "再次聚焦（加到末尾）",
+            Self::En => "Add Revisit Step",
         }
     }
 

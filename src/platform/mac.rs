@@ -384,7 +384,11 @@ fn layout_text(
         Some(build_ct_font(
             mono,
             font_size as f64,
-            font_weight.max(600.0),
+            if font_weight >= 500.0 {
+                700.0
+            } else {
+                font_weight.max(600.0)
+            },
         ))
     } else {
         None

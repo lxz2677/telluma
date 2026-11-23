@@ -531,7 +531,6 @@ impl BoardStore {
             let Some(target_step) = valid.iter().filter_map(|&id| board.rank(id)).min() else {
                 return;
             };
-            let to_merge: HashSet<NodeId> = valid.iter().copied().collect();
             let already_in_target: HashSet<NodeId> =
                 board.steps[target_step].iter().copied().collect();
 
@@ -545,9 +544,18 @@ impl BoardStore {
                 return;
             }
 
-            for (idx, group) in board.steps.iter_mut().enumerate() {
-                if idx != target_step {
-                    group.retain(|id| !to_merge.contains(id));
+            // Remove each appended node from its initial reveal step (leaving any later revisit steps intact).
+            let mut first_steps_to_prune: Vec<(usize, NodeId)> = Vec::new();
+            for &id in &to_append {
+                if let Some(first) = board.rank(id)
+                    && first != target_step
+                {
+                    first_steps_to_prune.push((first, id));
+                }
+            }
+            for (step_idx, id) in first_steps_to_prune {
+                if let Some(group) = board.steps.get_mut(step_idx) {
+                    group.retain(|&n| n != id);
                 }
             }
             board.steps[target_step].extend(to_append);
@@ -555,7 +563,7 @@ impl BoardStore {
         });
     }
 
-    /// Split a node out of its current group into a standalone step immediately after it.
+    /// Split a node out of its first step into a standalone step immediately after it.
     ///
     /// No-op if the node is already alone in its step.
     pub fn split_node_to_own_step(&mut self, id: NodeId) {
@@ -575,31 +583,127 @@ impl BoardStore {
         });
     }
 
-    /// Move a node out into a brand-new standalone step inserted at `insert_step_index`.
+    /// Insert a revisit/refocus step referencing existing `node_ids` at `insert_step_index`.
+    ///
+    /// Returns the actual inserted step index, or `None` if no valid nodes were provided.
+    pub fn add_revisit_step(
+        &mut self,
+        node_ids: &[NodeId],
+        insert_step_index: usize,
+        before_chapter_idx: Option<usize>,
+    ) -> Option<usize> {
+        let mut seen = HashSet::new();
+        let valid: Vec<NodeId> = node_ids
+            .iter()
+            .copied()
+            .filter(|id| seen.insert(*id) && self.board.node(*id).is_some())
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        self.mutate(|board| {
+            let idx = insert_step_index.min(board.steps.len());
+            insert_step_at(board, idx, valid, String::new(), before_chapter_idx);
+            Some(idx)
+        })
+    }
+
+    /// Insert a revisit occurrence of `id` into an existing step row at `insert_pos_in_group`.
+    ///
+    /// Returns `false` if `id` does not exist, `target_step_index` is out of bounds, or `id`
+    /// is already present in `target_step_index`.
+    pub fn add_revisit_into_step(
+        &mut self,
+        id: NodeId,
+        target_step_index: usize,
+        insert_pos_in_group: usize,
+    ) -> bool {
+        if self.board.node(id).is_none()
+            || target_step_index >= self.board.steps.len()
+            || self.board.is_node_in_step(target_step_index, id)
+        {
+            return false;
+        }
+        self.mutate(|board| {
+            let pos = insert_pos_in_group.min(board.steps[target_step_index].len());
+            board.steps[target_step_index].insert(pos, id);
+            true
+        })
+    }
+
+    /// Remove an entire step row if every node in it still appears in at least one other step.
+    ///
+    /// Never deletes cards or leaves any card unplayable; returns `true` if removed.
+    pub fn remove_step_if_redundant(&mut self, step_index: usize) -> bool {
+        if !self.board.can_remove_step(step_index) {
+            return false;
+        }
+        self.mutate(|board| {
+            remove_step_at(board, step_index);
+            true
+        })
+    }
+
+    /// Remove one occurrence of `id` from `step_index` if `id` still appears in another step.
+    ///
+    /// Removes the step row cleanly if it becomes empty; returns `true` if removed.
+    pub fn remove_node_from_step(&mut self, step_index: usize, id: NodeId) -> bool {
+        if !self.board.is_node_in_step(step_index, id) || self.board.node_step_count(id) <= 1 {
+            return false;
+        }
+        self.mutate(|board| {
+            board.steps[step_index].retain(|&n| n != id);
+            if board.steps[step_index].is_empty() {
+                remove_step_at(board, step_index);
+            }
+            true
+        })
+    }
+
+    /// Move a node out of its first step into a brand-new standalone step inserted at `insert_step_index`.
     pub fn move_node_to_new_step(&mut self, id: NodeId, insert_step_index: usize) {
         self.move_node_to_new_step_at_slot(id, insert_step_index, None);
     }
 
-    /// Move a node out into a brand-new standalone step at `insert_step_index`, shifting any
-    /// chapter at index `>= before_chapter_idx` whose `start_step` equals the insertion slot.
+    /// Move a node out of its first step into a brand-new standalone step at `insert_step_index`.
     pub fn move_node_to_new_step_at_slot(
         &mut self,
         id: NodeId,
         insert_step_index: usize,
         before_chapter_idx: Option<usize>,
     ) {
+        let Some(old_step) = self.board.rank(id) else {
+            return;
+        };
+        self.move_node_from_step_to_new_step_at_slot(
+            old_step,
+            id,
+            insert_step_index,
+            before_chapter_idx,
+        );
+    }
+
+    /// Move a specific occurrence of `id` out of `from_step` into a brand-new standalone step at
+    /// `insert_step_index`, shifting any chapter at index `>= before_chapter_idx` at that slot.
+    pub fn move_node_from_step_to_new_step_at_slot(
+        &mut self,
+        from_step: usize,
+        id: NodeId,
+        insert_step_index: usize,
+        before_chapter_idx: Option<usize>,
+    ) {
         self.mutate(|board| {
-            let Some(old_step) = board.rank(id) else {
+            if !board.is_node_in_step(from_step, id) {
                 return;
-            };
-            board.steps[old_step].retain(|&n| n != id);
-            let old_emptied = board.steps[old_step].is_empty();
+            }
+            board.steps[from_step].retain(|&n| n != id);
+            let old_emptied = board.steps[from_step].is_empty();
             let preserved_name = if old_emptied {
-                remove_step_at(board, old_step).1
+                remove_step_at(board, from_step).1
             } else {
                 String::new()
             };
-            let adjusted = if old_emptied && old_step < insert_step_index {
+            let adjusted = if old_emptied && from_step < insert_step_index {
                 insert_step_index.saturating_sub(1)
             } else {
                 insert_step_index
@@ -608,41 +712,56 @@ impl BoardStore {
         });
     }
 
-    /// Move a node into `target_step_index` at `insert_pos_in_group` (supports both merging
-    /// into another step and reordering within the same step).
+    /// Move a node's first occurrence into `target_step_index` at `insert_pos_in_group`.
     pub fn move_node_into_step(
         &mut self,
         id: NodeId,
         target_step_index: usize,
         insert_pos_in_group: usize,
     ) {
+        let Some(old_step) = self.board.rank(id) else {
+            return;
+        };
+        self.move_node_from_step_into_step(old_step, id, target_step_index, insert_pos_in_group);
+    }
+
+    /// Move a specific occurrence of `id` from `from_step` into `target_step_index` at
+    /// `insert_pos_in_group` (supports both merging into another step and intra-step reordering).
+    pub fn move_node_from_step_into_step(
+        &mut self,
+        from_step: usize,
+        id: NodeId,
+        target_step_index: usize,
+        insert_pos_in_group: usize,
+    ) {
         self.mutate(|board| {
-            let Some(old_step) = board.rank(id) else {
-                return;
-            };
-            if target_step_index >= board.steps.len() {
+            if from_step >= board.steps.len() || target_step_index >= board.steps.len() {
                 return;
             }
-            let Some(old_pos) = board.steps[old_step].iter().position(|&n| n == id) else {
+            let Some(old_pos) = board.steps[from_step].iter().position(|&n| n == id) else {
                 return;
             };
 
-            if old_step == target_step_index {
-                board.steps[old_step].remove(old_pos);
+            if from_step == target_step_index {
+                board.steps[from_step].remove(old_pos);
                 let adjusted_pos = if old_pos < insert_pos_in_group {
                     insert_pos_in_group.saturating_sub(1)
                 } else {
                     insert_pos_in_group
                 };
-                let pos = adjusted_pos.min(board.steps[old_step].len());
-                board.steps[old_step].insert(pos, id);
+                let pos = adjusted_pos.min(board.steps[from_step].len());
+                board.steps[from_step].insert(pos, id);
             } else {
-                board.steps[old_step].remove(old_pos);
-                let old_emptied = board.steps[old_step].is_empty();
-                if old_emptied {
-                    remove_step_at(board, old_step);
+                // Never introduce duplicate occurrences of the same card inside one step row.
+                if board.steps[target_step_index].contains(&id) {
+                    return;
                 }
-                let adjusted_step = if old_emptied && old_step < target_step_index {
+                board.steps[from_step].remove(old_pos);
+                let old_emptied = board.steps[from_step].is_empty();
+                if old_emptied {
+                    remove_step_at(board, from_step);
+                }
+                let adjusted_step = if old_emptied && from_step < target_step_index {
                     target_step_index - 1
                 } else {
                     target_step_index
@@ -1320,5 +1439,47 @@ mod tests {
         assert!(store.board().validate().is_ok());
         assert_eq!(store.board().steps.len(), 3);
         assert_eq!(store.board().chapter_step_range(0), Some((0, 3)));
+    }
+
+    #[test]
+    fn revisit_steps_add_move_remove_delete_and_undo_cleanly() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("总览"));
+        let n1 = store.add_node(make_text_node("第一条"));
+        let n2 = store.add_node(make_text_node("第二条"));
+        assert_eq!(store.board().steps, vec![vec![n0], vec![n1], vec![n2]]);
+
+        // Insert a revisit of n0 after n1 (at index 2).
+        assert_eq!(store.add_revisit_step(&[n0], 2, None), Some(2));
+        assert_eq!(
+            store.board().steps,
+            vec![vec![n0], vec![n1], vec![n0], vec![n2]]
+        );
+        assert!(store.board().validate().is_ok());
+        assert!(store.board().is_revisit_step(2));
+        assert!(store.board().can_remove_step(2));
+        assert!(!store.board().can_remove_step(1));
+
+        // Moving the revisit occurrence specifically from step 2 to step 4 leaves step 0 untouched.
+        store.move_node_from_step_to_new_step_at_slot(2, n0, 4, None);
+        assert_eq!(
+            store.board().steps,
+            vec![vec![n0], vec![n1], vec![n2], vec![n0]]
+        );
+
+        // Cannot remove a unique step (n1), CAN remove a redundant revisit step (step 3).
+        assert!(!store.remove_step_if_redundant(1));
+        assert!(store.remove_step_if_redundant(3));
+        assert_eq!(store.board().steps, vec![vec![n0], vec![n1], vec![n2]]);
+
+        // Undo brings back the revisit step; deleting n0 cleans up ALL occurrences of n0.
+        assert!(store.undo());
+        assert_eq!(
+            store.board().steps,
+            vec![vec![n0], vec![n1], vec![n2], vec![n0]]
+        );
+        store.delete_nodes(&[n0]);
+        assert!(store.board().validate().is_ok());
+        assert_eq!(store.board().steps, vec![vec![n1], vec![n2]]);
     }
 }

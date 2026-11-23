@@ -66,7 +66,7 @@ use super::order_panel::{
     ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
     OrderDropTarget, OrderEditTarget, OrderPanelCallbacks, OrderPanelLayout,
     TOOL_STRIP_LEFT_CLOSED, TOOL_STRIP_LEFT_OPEN, render_order_drag_ghost, render_order_panel,
-    render_order_toggle_pill,
+    render_order_toggle_pill, render_revisit_pick_cursor,
 };
 use super::play_anim::PlayAnimState;
 use super::play_hud::{HudCallbacks, render_play_chapter_progress, render_play_hud};
@@ -294,6 +294,11 @@ pub struct CanvasView {
     order_drag: Option<OrderDragState>,
     /// Active inline rename editor inside the playback order panel (step name or chapter title).
     order_edit: Option<(OrderEditTarget, Entity<TextField>, Vec<Subscription>)>,
+    /// When `Some(after_step)`, the user is picking an earlier card/step to insert as a revisit
+    /// step immediately after `after_step`.
+    revisit_pick_after: Option<usize>,
+    /// Eligible canvas card currently hovered during revisit target picking.
+    revisit_hover_node: Option<NodeId>,
     /// Captured live screen-space bounds of rows & chips inside the playback order panel.
     order_layout: Rc<RefCell<OrderPanelLayout>>,
     /// Active alignment snap guide lines while dragging or resizing.
@@ -396,6 +401,8 @@ impl CanvasView {
             order_panel_open: false,
             order_drag: None,
             order_edit: None,
+            revisit_pick_after: None,
+            revisit_hover_node: None,
             order_layout: Rc::new(RefCell::new(OrderPanelLayout::default())),
             snap_guides: Vec::new(),
             assets,
@@ -2564,6 +2571,8 @@ impl CanvasView {
         }
         self.drag = None;
         self.order_drag = None;
+        self.revisit_pick_after = None;
+        self.revisit_hover_node = None;
         self.active_menu = None;
         self.signature_popover_open = false;
         self.shortcuts_modal_open = false;
@@ -2908,6 +2917,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.revisit_pick_after.take().is_some() {
+            self.revisit_hover_node = None;
+            cx.notify();
+            return;
+        }
         if self.order_drag.take().is_some() {
             cx.notify();
             return;
@@ -2925,8 +2939,63 @@ impl CanvasView {
         self.commit_order_edit(window, cx);
         self.active_menu = None;
         self.order_drag = None;
+        self.revisit_pick_after = None;
+        self.revisit_hover_node = None;
         self.order_panel_open = !self.order_panel_open;
         cx.notify();
+    }
+
+    /// Insert a revisit step immediately after `after_step` (staying inside the same chapter)
+    /// and exit revisit-target pick mode.
+    fn insert_revisit_after(
+        &mut self,
+        after_step: usize,
+        node_ids: &[NodeId],
+        cx: &mut Context<Self>,
+    ) {
+        let before_ch = self
+            .store
+            .board()
+            .chapters
+            .iter()
+            .position(|c| c.start_step >= after_step + 1);
+        self.revisit_pick_after = None;
+        self.revisit_hover_node = None;
+        if let Some(idx) = self.store.add_revisit_step(node_ids, after_step + 1, before_ch) {
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_added_revisit(idx + 1), cx);
+        }
+        cx.notify();
+    }
+
+    /// Hit-test visible canvas cards at `screen_pos` for revisit picking (ignores points over the
+    /// left playback order panel).
+    fn hit_test_revisit_canvas_node(&self, screen_pos: Point<Pixels>) -> Option<NodeId> {
+        if self.order_panel_open
+            && let Some(panel) = self.order_layout.borrow().panel_bounds
+            && panel.contains(&screen_pos)
+        {
+            return None;
+        }
+        let cam = self.current_camera();
+        let world = cam.screen_to_world(Point2::new(
+            f32::from(screen_pos.x),
+            f32::from(screen_pos.y),
+        ));
+        for node in self.store.board().nodes.iter().rev() {
+            let Some(&rect) = self.node_rects_cache.get(&node.id) else {
+                continue;
+            };
+            if rect.contains(world) {
+                return Some(node.id);
+            }
+        }
+        None
+    }
+
+    fn is_node_eligible_revisit_target(&self, after_step: usize, nid: NodeId) -> bool {
+        let board = self.store.board();
+        board.rank(nid).is_some_and(|r| r <= after_step) && !board.is_node_in_step(after_step, nid)
     }
 
     fn on_toggle_order_panel(
@@ -3009,7 +3078,10 @@ impl CanvasView {
             TextFieldEvent::Changed(_) => {}
         });
         let fh = field.focus_handle(cx);
-        self.order_edit = Some((target, field, vec![sub]));
+        let blur_sub = cx.on_blur(&fh, window, |this, window, cx| {
+            this.commit_order_edit(window, cx);
+        });
+        self.order_edit = Some((target, field, vec![sub, blur_sub]));
         window.focus(&fh, cx);
         cx.notify();
     }
@@ -3298,7 +3370,7 @@ impl CanvasView {
                     return;
                 };
                 let style = self.template.card_style(&node.style);
-                let is_dark = style.bg.l < 0.35;
+                let is_dark = style.bg.l < 0.35 || style.id.as_str() == StyleId::ACCENT_ID;
                 let lang = current_lang(cx);
                 let placeholder = match &node.content {
                     NodeContent::Image { .. } => lang.placeholder_image_caption(),
@@ -3316,7 +3388,7 @@ impl CanvasView {
                             None,
                             sans,
                             md_theme.body_size_px,
-                            FontWeight::NORMAL,
+                            FontWeight::MEDIUM,
                             md_theme.body_line_height,
                             md_theme.body_color,
                             is_dark,
@@ -3940,6 +4012,24 @@ impl CanvasView {
             return;
         }
 
+        // Active revisit-target pick mode: clicking an earlier canvas card inserts a revisit step
+        // right after `after_step`; clicking empty space exits pick mode.
+        if let Some(after_step) = self.revisit_pick_after {
+            if let Some(nid) = self.hit_test_revisit_canvas_node(event.position) {
+                if self.is_node_eligible_revisit_target(after_step, nid) {
+                    self.insert_revisit_after(after_step, &[nid], cx);
+                } else {
+                    let lang = current_lang(cx);
+                    self.show_toast(lang.toast_revisit_pick_earlier_only(), cx);
+                }
+            } else {
+                self.revisit_pick_after = None;
+                self.revisit_hover_node = None;
+                cx.notify();
+            }
+            return;
+        }
+
         // 编辑态：按住 ⌘ 点击卡片内的 Markdown 链接直接用默认浏览器打开
         if event.modifiers.platform
             && !self.editor.tool.is_creation_tool()
@@ -4042,6 +4132,11 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         if self.play.is_some() {
+            return;
+        }
+        if self.revisit_pick_after.take().is_some() {
+            self.revisit_hover_node = None;
+            cx.notify();
             return;
         }
         self.commit_inline_edit(window, cx);
@@ -4206,6 +4301,16 @@ impl CanvasView {
             return;
         }
 
+        // Active revisit-target pick mode: track hovered eligible canvas card & move cursor pill.
+        if let Some(after_step) = self.revisit_pick_after {
+            let hovered = self
+                .hit_test_revisit_canvas_node(event.position)
+                .filter(|&nid| self.is_node_eligible_revisit_target(after_step, nid));
+            self.revisit_hover_node = hovered;
+            cx.notify();
+            return;
+        }
+
         // Active pointer-driven drag inside the left Playback Order panel.
         if self.order_drag.is_some() {
             if !event.dragging() {
@@ -4222,6 +4327,8 @@ impl CanvasView {
             let chapter_count = self.store.board().chapters.len();
             if let Some(drag) = &mut self.order_drag {
                 drag.current_pos = event.position;
+                drag.copy_revisit = event.modifiers.alt
+                    && !matches!(drag.kind, OrderDragKind::Chapter { .. });
                 if !drag.started {
                     let dx = f32::from(event.position.x - drag.start_pos.x);
                     let dy = f32::from(event.position.y - drag.start_pos.y);
@@ -4475,11 +4582,13 @@ impl CanvasView {
 
     fn on_mouse_up(
         &mut self,
-        _event: &MouseUpEvent,
+        event: &MouseUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.order_drag.is_some() {
+        if let Some(drag) = &mut self.order_drag {
+            drag.copy_revisit = event.modifiers.alt
+                && !matches!(drag.kind, OrderDragKind::Chapter { .. });
             self.finish_order_drag(window, cx);
             return;
         }
@@ -4527,49 +4636,84 @@ impl CanvasView {
                 OrderDragKind::Node { node_id, from_step },
                 OrderDropTarget::NewStepAt(slot),
             ) => {
-                let was_multi = self
-                    .store
-                    .board()
-                    .steps
-                    .get(from_step)
-                    .is_some_and(|g| g.len() > 1);
-                self.store.move_node_to_new_step_at_slot(
-                    node_id,
-                    slot.step_idx,
-                    slot.before_chapter_idx,
-                );
-                if self.store.revision() != rev_before {
-                    self.show_toast(
-                        if was_multi {
-                            lang.toast_split_step()
-                        } else {
-                            lang.toast_reordered_steps()
-                        },
-                        cx,
+                if drag.copy_revisit {
+                    if let Some(idx) = self.store.add_revisit_step(
+                        &[node_id],
+                        slot.step_idx,
+                        slot.before_chapter_idx,
+                    ) {
+                        self.show_toast(lang.toast_added_revisit(idx + 1), cx);
+                    }
+                } else {
+                    let was_multi = self
+                        .store
+                        .board()
+                        .steps
+                        .get(from_step)
+                        .is_some_and(|g| g.len() > 1);
+                    self.store.move_node_from_step_to_new_step_at_slot(
+                        from_step,
+                        node_id,
+                        slot.step_idx,
+                        slot.before_chapter_idx,
                     );
+                    if self.store.revision() != rev_before {
+                        self.show_toast(
+                            if was_multi {
+                                lang.toast_split_step()
+                            } else {
+                                lang.toast_reordered_steps()
+                            },
+                            cx,
+                        );
+                    }
                 }
             }
             (
                 OrderDragKind::Node { node_id, from_step },
                 OrderDropTarget::IntoStep { step, insert_pos },
             ) => {
-                self.store.move_node_into_step(node_id, step, insert_pos);
-                if self.store.revision() != rev_before {
-                    self.show_toast(
-                        if from_step == step {
-                            lang.toast_reordered_in_step()
-                        } else {
-                            lang.toast_merged_into_step()
-                        },
-                        cx,
-                    );
+                if drag.copy_revisit {
+                    if self.store.add_revisit_into_step(node_id, step, insert_pos) {
+                        self.show_toast(lang.toast_added_revisit(step + 1), cx);
+                    }
+                } else {
+                    self.store
+                        .move_node_from_step_into_step(from_step, node_id, step, insert_pos);
+                    if self.store.revision() != rev_before {
+                        self.show_toast(
+                            if from_step == step {
+                                lang.toast_reordered_in_step()
+                            } else {
+                                lang.toast_merged_into_step()
+                            },
+                            cx,
+                        );
+                    }
                 }
             }
             (OrderDragKind::Step { from_step }, OrderDropTarget::MoveStepTo(slot)) => {
-                self.store
-                    .move_step_to_slot(from_step, slot.step_idx, slot.before_chapter_idx);
-                if self.store.revision() != rev_before {
-                    self.show_toast(lang.toast_reordered_steps(), cx);
+                if drag.copy_revisit {
+                    let group = self
+                        .store
+                        .board()
+                        .steps
+                        .get(from_step)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(idx) = self.store.add_revisit_step(
+                        &group,
+                        slot.step_idx,
+                        slot.before_chapter_idx,
+                    ) {
+                        self.show_toast(lang.toast_added_revisit(idx + 1), cx);
+                    }
+                } else {
+                    self.store
+                        .move_step_to_slot(from_step, slot.step_idx, slot.before_chapter_idx);
+                    if self.store.revision() != rev_before {
+                        self.show_toast(lang.toast_reordered_steps(), cx);
+                    }
                 }
             }
             (
@@ -4978,6 +5122,20 @@ impl CanvasView {
                                 }),
                             ));
                         }
+                        entries.push(make_action(
+                            "menu-add-revisit",
+                            lang.ctx_add_revisit(),
+                            None,
+                            false,
+                            Box::new(move |v, _, cx| {
+                                v.active_menu = None;
+                                let end = v.store.board().steps.len();
+                                if let Some(idx) = v.store.add_revisit_step(&[nid], end, None) {
+                                    let lang = current_lang(cx);
+                                    v.show_toast(lang.toast_added_revisit(idx + 1), cx);
+                                }
+                            }),
+                        ));
                     } else if selected_nodes.len() >= 2 {
                         entries.push(MenuEntry::Separator);
                         entries.push(make_action(
@@ -5118,6 +5276,7 @@ impl CanvasView {
         if self.play.is_some()
             || self.inline_edit.is_some()
             || self.active_menu.is_some()
+            || self.revisit_pick_after.is_some()
             || self.order_drag.as_ref().is_some_and(|d| d.started)
             || is_moving
             || is_resizing
@@ -5508,11 +5667,25 @@ impl Render for CanvasView {
                 _ => None,
             };
 
-            let selected = !is_playing && self.editor.is_node_selected(node.id);
-            let dragging = selected && is_dragging_cards;
+            let selected = !is_playing
+                && (self.editor.is_node_selected(node.id)
+                    || self.revisit_hover_node == Some(node.id));
+            let dragging = self.revisit_pick_after.is_none() && selected && is_dragging_cards;
             let step_badge = if !is_playing && self.order_panel_open {
-                board.rank(node.id).and_then(|step_idx| {
-                    let text = format!("{}", step_idx + 1);
+                let steps = board.node_steps(node.id);
+                let badge_text = match steps.len() {
+                    0 => None,
+                    1 => Some(format!("{}", steps[0] + 1)),
+                    2..=3 => Some(
+                        steps
+                            .iter()
+                            .map(|s| (s + 1).to_string())
+                            .collect::<Vec<_>>()
+                            .join("·"),
+                    ),
+                    n => Some(format!("{}·{}…({n})", steps[0] + 1, steps[1] + 1)),
+                };
+                badge_text.and_then(|text| {
                     self.card_cache
                         .get_or_bake_label(
                             &text,
@@ -5535,6 +5708,7 @@ impl Render for CanvasView {
                 opacity,
                 play_visual,
                 highlight_strength,
+                focus_ring: self.template.node_focus_ring(node),
                 selected,
                 dragging,
                 step_badge,
@@ -5746,7 +5920,8 @@ impl Render for CanvasView {
             || self.order_drag.as_ref().is_some_and(|d| d.started)
         {
             CursorStyle::ClosedHand
-        } else if self.editor.tool.is_creation_tool()
+        } else if self.revisit_pick_after.is_some()
+            || self.editor.tool.is_creation_tool()
             || is_wiring
             || self.editor.hovered_port.is_some()
         {
@@ -6301,10 +6476,16 @@ impl Render for CanvasView {
                 self.order_layout.borrow_mut().clear();
                 let entity = cx.entity().downgrade();
                 let e_close = entity.clone();
+                let e_commit_edit = entity.clone();
                 let e_add_ch = entity.clone();
                 let e_toggle_prog = entity.clone();
                 let e_click_step = entity.clone();
                 let e_rename_step = entity.clone();
+                let e_revisit_step = entity.clone();
+                let e_pick_revisit = entity.clone();
+                let e_cancel_revisit = entity.clone();
+                let e_remove_step = entity.clone();
+                let e_remove_node = entity.clone();
                 let e_rename_ch = entity.clone();
                 let e_del_ch = entity.clone();
                 let e_press_step = entity.clone();
@@ -6321,6 +6502,7 @@ impl Render for CanvasView {
                     &self.editor,
                     self.order_drag.as_ref(),
                     active_edit,
+                    self.revisit_pick_after,
                     self.order_layout.clone(),
                     &self.ui_theme,
                     lang,
@@ -6328,6 +6510,11 @@ impl Render for CanvasView {
                         on_close: Box::new(move |window, cx| {
                             let _ = e_close.update(cx, |view, cx| {
                                 view.toggle_order_panel(window, cx);
+                            });
+                        }),
+                        on_commit_edit: Box::new(move |window, cx| {
+                            let _ = e_commit_edit.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
                             });
                         }),
                         on_add_chapter: Box::new(move |window, cx| {
@@ -6354,6 +6541,57 @@ impl Render for CanvasView {
                                 view.start_order_edit(OrderEditTarget::Step(step_idx), window, cx);
                             });
                         }),
+                        on_revisit_step: Box::new(move |step_idx, window, cx| {
+                            let _ = e_revisit_step.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.active_menu = None;
+                                view.order_drag = None;
+                                view.revisit_hover_node = None;
+                                if view.revisit_pick_after == Some(step_idx) {
+                                    view.revisit_pick_after = None;
+                                } else if step_idx > 0 {
+                                    view.revisit_pick_after = Some(step_idx);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                        on_pick_revisit_target: Box::new(move |node_ids, window, cx| {
+                            let _ = e_pick_revisit.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                if let Some(after_step) = view.revisit_pick_after {
+                                    view.insert_revisit_after(after_step, &node_ids, cx);
+                                }
+                            });
+                        }),
+                        on_cancel_revisit_pick: Box::new(move |_window, cx| {
+                            let _ = e_cancel_revisit.update(cx, |view, cx| {
+                                view.revisit_pick_after = None;
+                                view.revisit_hover_node = None;
+                                cx.notify();
+                            });
+                        }),
+                        on_remove_step: Box::new(move |step_idx, window, cx| {
+                            let _ = e_remove_step.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.active_menu = None;
+                                if view.store.remove_step_if_redundant(step_idx) {
+                                    let lang = current_lang(cx);
+                                    view.show_toast(lang.toast_removed_revisit(), cx);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                        on_remove_node_in_step: Box::new(move |step_idx, nid, window, cx| {
+                            let _ = e_remove_node.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.active_menu = None;
+                                if view.store.remove_node_from_step(step_idx, nid) {
+                                    let lang = current_lang(cx);
+                                    view.show_toast(lang.toast_removed_revisit(), cx);
+                                }
+                                cx.notify();
+                            });
+                        }),
                         on_rename_chapter: Box::new(move |ch_id, window, cx| {
                             let _ = e_rename_ch.update(cx, |view, cx| {
                                 view.start_order_edit(OrderEditTarget::Chapter(ch_id), window, cx);
@@ -6366,7 +6604,7 @@ impl Render for CanvasView {
                                 cx.notify();
                             });
                         }),
-                        on_press_step: Box::new(move |from_step, label, pos, window, cx| {
+                        on_press_step: Box::new(move |from_step, label, pos, alt, window, cx| {
                             let _ = e_press_step.update(cx, |view, cx| {
                                 view.commit_order_edit(window, cx);
                                 view.active_menu = None;
@@ -6377,25 +6615,29 @@ impl Render for CanvasView {
                                     current_pos: pos,
                                     started: false,
                                     target: None,
+                                    copy_revisit: alt,
                                 });
                                 cx.notify();
                             });
                         }),
-                        on_press_node: Box::new(move |node_id, from_step, label, pos, window, cx| {
-                            let _ = e_press_node.update(cx, |view, cx| {
-                                view.commit_order_edit(window, cx);
-                                view.active_menu = None;
-                                view.order_drag = Some(OrderDragState {
-                                    kind: OrderDragKind::Node { node_id, from_step },
-                                    label,
-                                    start_pos: pos,
-                                    current_pos: pos,
-                                    started: false,
-                                    target: None,
+                        on_press_node: Box::new(
+                            move |node_id, from_step, label, pos, alt, window, cx| {
+                                let _ = e_press_node.update(cx, |view, cx| {
+                                    view.commit_order_edit(window, cx);
+                                    view.active_menu = None;
+                                    view.order_drag = Some(OrderDragState {
+                                        kind: OrderDragKind::Node { node_id, from_step },
+                                        label,
+                                        start_pos: pos,
+                                        current_pos: pos,
+                                        started: false,
+                                        target: None,
+                                        copy_revisit: alt,
+                                    });
+                                    cx.notify();
                                 });
-                                cx.notify();
-                            });
-                        }),
+                            },
+                        ),
                         on_press_chapter: Box::new(move |from_chapter, label, pos, window, cx| {
                             let _ = e_press_ch.update(cx, |view, cx| {
                                 view.commit_order_edit(window, cx);
@@ -6407,6 +6649,7 @@ impl Render for CanvasView {
                                     current_pos: pos,
                                     started: false,
                                     target: None,
+                                    copy_revisit: false,
                                 });
                                 cx.notify();
                             });
@@ -6444,6 +6687,23 @@ impl Render for CanvasView {
                 && drag.started
             {
                 root = root.child(render_order_drag_ghost(drag, &self.ui_theme));
+            }
+
+            // Floating crosshair hint pill while picking an earlier card to revisit.
+            if self.revisit_pick_after.is_some()
+                && let Some(pos) = self.last_pointer_screen
+            {
+                let lang = current_lang(cx);
+                let hover_name = self
+                    .revisit_hover_node
+                    .and_then(|nid| board.node(nid))
+                    .map(|n| n.display_name());
+                root = root.child(render_revisit_pick_cursor(
+                    pos,
+                    hover_name.as_deref(),
+                    &self.ui_theme,
+                    lang,
+                ));
             }
         }
 

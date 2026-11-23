@@ -474,9 +474,56 @@ impl Board {
         self.edges.iter().find(|e| e.id == id)
     }
 
-    /// Return the 0-based playback step index (`rank`) containing `id`.
+    /// Return the 0-based playback step index (`rank`) in which `id` is first revealed.
     pub fn rank(&self, id: NodeId) -> Option<usize> {
         self.steps.iter().position(|group| group.contains(&id))
+    }
+
+    /// Whether `id` is included in `steps[step_index]`.
+    pub fn is_node_in_step(&self, step_index: usize, id: NodeId) -> bool {
+        self.steps
+            .get(step_index)
+            .is_some_and(|group| group.contains(&id))
+    }
+
+    /// Whether `id` at `step_index` is a revisit/refocus occurrence (already revealed in an earlier step).
+    pub fn is_revisit_occurrence(&self, step_index: usize, id: NodeId) -> bool {
+        self.is_node_in_step(step_index, id)
+            && self.rank(id).is_some_and(|first| first < step_index)
+    }
+
+    /// Number of playback steps in which `id` appears.
+    pub fn node_step_count(&self, id: NodeId) -> usize {
+        self.steps
+            .iter()
+            .filter(|group| group.contains(&id))
+            .count()
+    }
+
+    /// All 0-based playback step indices in which `id` appears, in ascending order.
+    pub fn node_steps(&self, id: NodeId) -> Vec<usize> {
+        self.steps
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, group)| group.contains(&id).then_some(idx))
+            .collect()
+    }
+
+    /// Whether every node in `steps[step_index]` was already revealed in an earlier step.
+    pub fn is_revisit_step(&self, step_index: usize) -> bool {
+        self.steps.get(step_index).is_some_and(|group| {
+            !group.is_empty()
+                && group
+                    .iter()
+                    .all(|&id| self.rank(id).is_some_and(|first| first < step_index))
+        })
+    }
+
+    /// Whether `steps[step_index]` can be removed without leaving any card missing from `steps`.
+    pub fn can_remove_step(&self, step_index: usize) -> bool {
+        self.steps.get(step_index).is_some_and(|group| {
+            !group.is_empty() && group.iter().all(|&id| self.node_step_count(id) > 1)
+        })
     }
 
     /// Return the user-assigned custom display name for `step_index`, or `""` if none.
@@ -650,12 +697,14 @@ impl Board {
             }
         }
 
-        // 4. `steps` partitions `nodes` with no empty steps.
+        // 4. `steps` covers all `nodes` with no empty steps and no duplicate IDs within the same
+        //    step; a node may appear across multiple steps to revisit/refocus an already-revealed card.
         let mut seen_in_steps = HashSet::with_capacity(self.nodes.len());
         for (step_index, group) in self.steps.iter().enumerate() {
             if group.is_empty() {
                 return Err(ValidationError::EmptyStep { step_index });
             }
+            let mut seen_in_group = HashSet::with_capacity(group.len());
             for &node_id in group {
                 if !node_ids.contains(&node_id) {
                     return Err(ValidationError::UnknownNodeInStep {
@@ -663,9 +712,10 @@ impl Board {
                         node_id,
                     });
                 }
-                if !seen_in_steps.insert(node_id) {
+                if !seen_in_group.insert(node_id) {
                     return Err(ValidationError::DuplicateNodeInSteps(node_id));
                 }
+                seen_in_steps.insert(node_id);
             }
         }
         for node in &self.nodes {
@@ -895,6 +945,25 @@ mod tests {
         assert_eq!(
             board.validate(),
             Err(ValidationError::DuplicateDirectedEdge { from: n1, to: n2 })
+        );
+
+        // Revisit steps across different step rows are valid; duplicate inside the same step is not.
+        board.edges.pop();
+        board.steps = vec![vec![n1], vec![n2], vec![n1]];
+        assert!(board.validate().is_ok());
+        assert_eq!(board.rank(n1), Some(0));
+        assert_eq!(board.node_steps(n1), vec![0, 2]);
+        assert!(!board.is_revisit_occurrence(0, n1));
+        assert!(board.is_revisit_occurrence(2, n1));
+        assert!(board.is_revisit_step(2));
+        assert!(board.can_remove_step(2));
+        assert!(board.can_remove_step(0));
+        assert!(!board.can_remove_step(1));
+
+        board.steps = vec![vec![n1, n1], vec![n2]];
+        assert_eq!(
+            board.validate(),
+            Err(ValidationError::DuplicateNodeInSteps(n1))
         );
     }
 

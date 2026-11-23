@@ -123,7 +123,7 @@ pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 
             let inner_w = (w - pad * 2.0).max(40.0);
             let img_h = match image_dims {
                 Some((iw, ih)) if iw > 0 && ih > 0 => {
-                    (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 480.0)
+                    (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
                 }
                 _ => 236.0,
             };

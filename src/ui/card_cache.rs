@@ -26,12 +26,13 @@ use crate::platform::{
 };
 use crate::theme::Template;
 
-/// Standard Retina baking scale (sharp up to ~150% camera zoom on 2x Retina displays).
+/// Standard Retina baking scale (1:1 crisp up to 100% zoom on 2x Retina displays).
 pub const STANDARD_RASTER_SCALE: f32 = 2.0;
-/// High-zoom Retina baking scale lazily used only for visible cards above `HIGH_ZOOM_THRESHOLD`.
+/// High-zoom Retina baking scale lazily used for visible cards above `HIGH_ZOOM_THRESHOLD`
+/// (supersampled crisp up to 200% zoom on 2x Retina displays).
 pub const HIGH_ZOOM_RASTER_SCALE: f32 = 4.0;
 /// Camera zoom above which visible cards lazily upgrade to [`HIGH_ZOOM_RASTER_SCALE`].
-pub const HIGH_ZOOM_THRESHOLD: f32 = 1.45;
+pub const HIGH_ZOOM_THRESHOLD: f32 = 1.02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RasterTier {
@@ -555,7 +556,7 @@ fn layout_markdown_blocks(
                         text: &plain,
                         mono: false,
                         font_size: tbl_font,
-                        font_weight: FontWeight::MEDIUM.0,
+                        font_weight: FontWeight::SEMIBOLD.0,
                         line_height: tbl_lh,
                         color: head_fg,
                         max_width: Some(col_w),
@@ -579,7 +580,7 @@ fn layout_markdown_blocks(
                         text: plain,
                         mono: false,
                         font_size: tbl_font,
-                        font_weight: FontWeight::MEDIUM.0,
+                        font_weight: FontWeight::SEMIBOLD.0,
                         line_height: tbl_lh,
                         color: head_fg,
                         spans,
@@ -610,7 +611,7 @@ fn layout_markdown_blocks(
                                 text: &plain,
                                 mono: false,
                                 font_size: tbl_font,
-                                font_weight: FontWeight::NORMAL.0,
+                                font_weight: FontWeight::MEDIUM.0,
                                 line_height: tbl_lh,
                                 color: cell_fg,
                                 max_width: Some(col_w),
@@ -644,7 +645,7 @@ fn layout_markdown_blocks(
                             text: plain,
                             mono: false,
                             font_size: tbl_font,
-                            font_weight: FontWeight::NORMAL.0,
+                            font_weight: FontWeight::MEDIUM.0,
                             line_height: tbl_lh,
                             color: cell_fg,
                             spans,
@@ -672,7 +673,7 @@ fn layout_markdown_blocks(
                         text: &plain,
                         mono: false,
                         font_size: m.body_size,
-                        font_weight: FontWeight::NORMAL.0,
+                        font_weight: FontWeight::MEDIUM.0,
                         line_height: lh,
                         color: m.body_color,
                         max_width: Some(m.inner_w),
@@ -696,7 +697,7 @@ fn layout_markdown_blocks(
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
+                    font_weight: FontWeight::MEDIUM.0,
                     line_height: lh,
                     color: m.body_color,
                     spans,
@@ -712,7 +713,7 @@ fn layout_markdown_blocks(
                         text: &plain,
                         mono: false,
                         font_size: m.body_size,
-                        font_weight: FontWeight::NORMAL.0,
+                        font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: m.body_color,
                         max_width: Some(item_w),
@@ -754,7 +755,7 @@ fn layout_markdown_blocks(
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
+                    font_weight: FontWeight::MEDIUM.0,
                     line_height: list_lh,
                     color: m.body_color,
                     spans,
@@ -770,7 +771,7 @@ fn layout_markdown_blocks(
                         text: &plain,
                         mono: false,
                         font_size: m.body_size,
-                        font_weight: FontWeight::NORMAL.0,
+                        font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: m.body_color,
                         max_width: Some(item_w),
@@ -812,7 +813,7 @@ fn layout_markdown_blocks(
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
+                    font_weight: FontWeight::MEDIUM.0,
                     line_height: list_lh,
                     color: m.body_color,
                     spans,
@@ -838,7 +839,7 @@ fn layout_markdown_blocks(
                         text: &plain,
                         mono: false,
                         font_size: m.body_size,
-                        font_weight: FontWeight::NORMAL.0,
+                        font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: text_color,
                         max_width: Some(item_w),
@@ -871,8 +872,11 @@ fn layout_markdown_blocks(
                         stroke: None,
                     });
                     let check_fg = match m.code_tone {
-                        InlineCodeTone::Accent => hsla_to_rgba(template.highlight),
-                        _ => [1.0, 1.0, 1.0, 1.0],
+                        InlineCodeTone::Accent => {
+                            hsla_to_rgba(template.card_style(&StyleId::accent()).bg)
+                        }
+                        InlineCodeTone::Dark => [0.09, 0.086, 0.078, 1.0],
+                        InlineCodeTone::Light => [1.0, 1.0, 1.0, 1.0],
                     };
                     let check_size = (box_sz * 0.72).max(9.0);
                     base_ops.push(DrawOp::Text {
@@ -916,7 +920,7 @@ fn layout_markdown_blocks(
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
-                    font_weight: FontWeight::NORMAL.0,
+                    font_weight: FontWeight::MEDIUM.0,
                     line_height: list_lh,
                     color: text_color,
                     spans,
@@ -941,7 +945,6 @@ fn plan_text_card(
     let style = template.card_style(&node.style);
     let m = &template.text_metrics;
     let preset = m.preset(size);
-    let is_dark = style.bg.l < 0.45;
     let pad = preset.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
@@ -966,12 +969,10 @@ fn plan_text_card(
             tag_color: hsla_to_rgba(style.tag),
             title_color: hsla_to_rgba(style.text),
             body_color: hsla_to_rgba(style.body),
-            num_color: hsla_to_rgba(if is_dark {
-                template.highlight
-            } else if style.id.as_str() == StyleId::ACCENT_ID {
+            num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
                 style.text.opacity(0.85)
             } else {
-                template.list_number
+                style.tag
             }),
             code_tone: InlineCodeTone::from_style(style),
         },
@@ -1008,7 +1009,6 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
     let style = template.card_style(&node.style);
     let m = &template.sticky_metrics;
     let tm = &template.text_metrics;
-    let is_dark = style.bg.l < 0.45;
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
 
@@ -1020,7 +1020,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
             inner_w,
             tag_size: tm.tag_size,
             title_size: m.title_size,
-            title_weight: FontWeight::MEDIUM,
+            title_weight: FontWeight::SEMIBOLD,
             title_line_height: m.title_line_height,
             body_size: 16.0,
             body_line_height: 1.5,
@@ -1033,12 +1033,10 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
             tag_color: hsla_to_rgba(style.tag),
             title_color: hsla_to_rgba(style.text),
             body_color: hsla_to_rgba(style.body),
-            num_color: hsla_to_rgba(if is_dark {
-                template.highlight
-            } else if style.id.as_str() == StyleId::ACCENT_ID {
+            num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
                 style.text.opacity(0.85)
             } else {
-                template.list_number
+                style.tag
             }),
             code_tone: InlineCodeTone::from_style(style),
         },
@@ -1081,7 +1079,6 @@ fn plan_image_card(
     let style = template.card_style(&node.style);
     let m = &template.image_metrics;
     let tm = &template.text_metrics;
-    let is_dark = style.bg.l < 0.45;
     let pad = m.padding;
     let inner_w = (node.w - pad * 2.0).max(20.0);
     let meta_x = pad + 6.0;
@@ -1093,7 +1090,7 @@ fn plan_image_card(
         inner_w: meta_w,
         tag_size: tm.tag_size,
         title_size: m.caption_size,
-        title_weight: FontWeight::MEDIUM,
+        title_weight: FontWeight::SEMIBOLD,
         title_line_height: 1.35,
         body_size: m.sub_size,
         body_line_height: 1.4,
@@ -1105,13 +1102,11 @@ fn plan_image_card(
         list_number_gap: 6.0,
         tag_color: hsla_to_rgba(style.tag),
         title_color: hsla_to_rgba(style.text),
-        body_color: hsla_to_rgba(style.tag),
-        num_color: hsla_to_rgba(if is_dark {
-            template.highlight
-        } else if style.id.as_str() == StyleId::ACCENT_ID {
+        body_color: hsla_to_rgba(style.body),
+        num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
             style.text.opacity(0.85)
         } else {
-            template.list_number
+            style.tag
         }),
         code_tone: InlineCodeTone::from_style(style),
     };
@@ -1125,7 +1120,7 @@ fn plan_image_card(
     };
 
     let natural_img_h = match image_dims {
-        Some((iw, ih)) if iw > 0 && ih > 0 => (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 480.0),
+        Some((iw, ih)) if iw > 0 && ih > 0 => (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0),
         _ => m.image_height,
     };
     let content_h = (pad + natural_img_h + meta_total_h + pad).ceil();
@@ -1135,20 +1130,20 @@ fn plan_image_card(
     let mut content_ops = Vec::new();
     let mut y = pad;
 
-    // Image frame box (real user image paints directly over this slot via GPUI `window.paint_image`).
-    content_ops.push(DrawOp::RoundedRect {
-        x: pad,
-        y,
-        w: inner_w,
-        h: img_h,
-        radius: m.image_radius,
-        fill: Some(hsla_to_rgba(m.placeholder_bg)),
-        stroke: None,
-    });
-
+    // Only draw the placeholder box when no real user image is loaded; loaded images paint
+    // directly via GPUI `window.paint_image` without showing placeholder sidebars.
     if image_dims.is_none() {
+        content_ops.push(DrawOp::RoundedRect {
+            x: pad,
+            y,
+            w: inner_w,
+            h: img_h,
+            radius: m.image_radius,
+            fill: Some(hsla_to_rgba(m.placeholder_bg)),
+            stroke: None,
+        });
         let placeholder = lang.inline_image_placeholder();
-        let label_color = hsla_to_rgba(style.tag);
+        let label_color = hsla_to_rgba(template.card_style(&StyleId::default_slot()).tag);
         let label_lh = 13.0 * 1.35;
         let (lw, lh) = measure_text_block(&TextRasterSpec {
             text: placeholder,

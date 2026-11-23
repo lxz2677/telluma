@@ -239,7 +239,7 @@ impl PlayerState {
             return false;
         }
 
-        if rank == self.step {
+        if board.is_node_in_step(self.step, node_id) {
             let changed = self.peek.is_some() || self.overview;
             self.peek = None;
             self.overview = false;
@@ -286,7 +286,7 @@ impl PlayerState {
         if self.peek == Some(node_id) {
             return NodePlayVisual::Peeking;
         }
-        if rank == self.step {
+        if board.is_node_in_step(self.step, node_id) {
             return if self.peek.is_some() {
                 NodePlayVisual::CurrentDimmed
             } else {
@@ -636,5 +636,51 @@ mod tests {
             "attached label must be comfortably visible: y={}",
             label_screen.y
         );
+    }
+
+    #[test]
+    fn revisit_steps_refocus_without_hiding_or_breaking_reveal() {
+        let mut board = sample_board();
+        let n0 = sample_node_id(1);
+        let n1 = sample_node_id(2);
+        let n2 = sample_node_id(3);
+        // Keep only 3 nodes with hub-and-spoke revisit flow: n0 -> n1 -> revisit n0 -> n2.
+        board.nodes.retain(|n| n.id == n0 || n.id == n1 || n.id == n2);
+        board.edges.retain(|e| {
+            (e.from == n0 || e.from == n1 || e.from == n2)
+                && (e.to == n0 || e.to == n1 || e.to == n2)
+        });
+        board.steps = vec![vec![n0], vec![n1], vec![n0], vec![n2]];
+        assert!(board.validate().is_ok());
+
+        let mut player = PlayerState::start(&board, 0).unwrap();
+        assert_eq!(player.node_visual(&board, n0), NodePlayVisual::Current);
+        assert_eq!(player.node_visual(&board, n1), NodePlayVisual::Hidden);
+
+        player.next(&board); // step 1: n1
+        assert_eq!(player.node_visual(&board, n0), NodePlayVisual::Revealed);
+        assert_eq!(player.node_visual(&board, n1), NodePlayVisual::Current);
+
+        player.next(&board); // step 2: revisit n0
+        assert_eq!(player.step, 2);
+        assert!(player.is_node_revealed(&board, n0));
+        assert!(player.is_node_revealed(&board, n1));
+        assert!(!player.is_node_revealed(&board, n2));
+        assert_eq!(player.node_visual(&board, n0), NodePlayVisual::Current);
+        assert_eq!(player.node_visual(&board, n1), NodePlayVisual::Revealed);
+        assert_eq!(player.focus_nodes(&board), vec![n0]);
+        // Clicking the currently focused revisit card does not enter peek.
+        assert!(!player.click_node(&board, n0));
+        assert_eq!(player.peek, None);
+        // Clicking previously revealed n1 enters peek; clicking n0 returns to current revisit step.
+        assert!(player.click_node(&board, n1));
+        assert_eq!(player.peek, Some(n1));
+        assert_eq!(player.node_visual(&board, n0), NodePlayVisual::CurrentDimmed);
+        assert!(player.click_node(&board, n0));
+        assert_eq!(player.peek, None);
+
+        player.next(&board); // step 3: n2
+        assert_eq!(player.node_visual(&board, n0), NodePlayVisual::Revealed);
+        assert_eq!(player.node_visual(&board, n2), NodePlayVisual::Current);
     }
 }

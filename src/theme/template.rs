@@ -25,6 +25,8 @@ pub struct CardStyleDef {
     pub tag: Hsla,
     /// Body text, list text, and subtitle color.
     pub body: Hsla,
+    /// Play-mode focus highlight ring color matched to this card's own hue.
+    pub focus_ring: Hsla,
     /// Corner radius in world px.
     pub radius: f32,
 }
@@ -84,6 +86,7 @@ pub struct CodeTheme {
     pub line_height_ratio: f32,
     pub line_number_width: f32,
     pub line_number_color: Hsla,
+    pub focus_ring: Hsla,
     pub colors: CodeColors,
 }
 
@@ -339,6 +342,14 @@ impl Template {
             .unwrap_or(&self.card_styles[0])
     }
 
+    /// Resolve the play-mode focus ring color matched to `node`'s own card palette.
+    pub fn node_focus_ring(&self, node: &crate::model::Node) -> Hsla {
+        match &node.content {
+            crate::model::NodeContent::Code { .. } => self.code_theme.focus_ring,
+            _ => self.card_style(&node.style).focus_ring,
+        }
+    }
+
     /// First-edition "Beige" (米黄 · 浅色) template matching `docs/ui-and-templates.md`.
     pub fn beige() -> Self {
         let card_styles = vec![
@@ -350,6 +361,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                focus_ring: hex(0x7d7a72),
                 radius: 12.0,
             },
             CardStyleDef {
@@ -360,6 +372,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                focus_ring: hex(0x9c9282),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -370,16 +383,18 @@ impl Template {
                 text: hex(0xfaf9f5),
                 tag: hex(0xa09d96),
                 body: hex(0xd9d6cf),
+                focus_ring: hex(0x4a4843),
                 radius: 16.0,
             },
             CardStyleDef {
                 id: StyleId::accent(),
                 name: "强调",
-                bg: hex(0xcc785c),
+                bg: hex(0xb85c3f),
                 border: None,
                 text: hex(0xffffff),
-                tag: hex(0x141413),
-                body: hex(0x141413),
+                tag: hex_alpha(0xffffff, 0.76),
+                body: hex_alpha(0xffffff, 0.92),
+                focus_ring: hex(0xb85c3f),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -390,6 +405,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6b5a3a),
                 body: hex(0x141413),
+                focus_ring: hex(0xc49a52),
                 radius: 6.0,
             },
             CardStyleDef {
@@ -400,6 +416,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x4f6b52),
                 body: hex(0x2c3a2e),
+                focus_ring: hex(0x6a946f),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -410,6 +427,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x4a647a),
                 body: hex(0x2b3844),
+                focus_ring: hex(0x648bb0),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -420,6 +438,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x8a4b44),
                 body: hex(0x442b29),
+                focus_ring: hex(0xc2766e),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -430,6 +449,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x63557a),
                 body: hex(0x362f42),
+                focus_ring: hex(0x8a77b0),
                 radius: 16.0,
             },
         ];
@@ -465,6 +485,7 @@ impl Template {
                 line_height_ratio: 1.7,
                 line_number_width: 28.0,
                 line_number_color: hex(0x8e8b82),
+                focus_ring: hex(0x5a5751),
                 colors: CodeColors {
                     default: hex(0xfaf9f5),
                     keyword: hex(0xe8a55a),
@@ -576,6 +597,7 @@ impl Template {
                 text: hex(0xf5f3ee),
                 tag: hex(0x9e9a90),
                 body: hex(0xd4d0c7),
+                focus_ring: hex(0x8e8a80),
                 radius: 12.0,
             },
             CardStyleDef {
@@ -586,6 +608,7 @@ impl Template {
                 text: hex(0xf5f3ee),
                 tag: hex(0xa7a093),
                 body: hex(0xd6d1c6),
+                focus_ring: hex(0x9e9585),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -596,16 +619,18 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                focus_ring: hex(0xb8b2a6),
                 radius: 16.0,
             },
             CardStyleDef {
                 id: StyleId::accent(),
                 name: "强调",
-                bg: hex(0xcc785c),
+                bg: hex(0xb85c3f),
                 border: None,
                 text: hex(0xffffff),
-                tag: hex(0x141413),
-                body: hex(0x141413),
+                tag: hex_alpha(0xffffff, 0.76),
+                body: hex_alpha(0xffffff, 0.92),
+                focus_ring: hex(0xd47a5d),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -616,6 +641,7 @@ impl Template {
                 text: hex(0xf7e7c4),
                 tag: hex(0xc7ae7e),
                 body: hex(0xeee0c2),
+                focus_ring: hex(0xc9a55c),
                 radius: 6.0,
             },
             CardStyleDef {
@@ -626,6 +652,7 @@ impl Template {
                 text: hex(0xe4f0e6),
                 tag: hex(0x90b597),
                 body: hex(0xc4d8c8),
+                focus_ring: hex(0x7fa886),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -636,6 +663,7 @@ impl Template {
                 text: hex(0xe3edf7),
                 tag: hex(0x8ab0ce),
                 body: hex(0xc0d3e4),
+                focus_ring: hex(0x7ca6cc),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -646,6 +674,7 @@ impl Template {
                 text: hex(0xf7e5e3),
                 tag: hex(0xd18f88),
                 body: hex(0xe2c4c0),
+                focus_ring: hex(0xcf867e),
                 radius: 16.0,
             },
             CardStyleDef {
@@ -656,6 +685,7 @@ impl Template {
                 text: hex(0xefe9f8),
                 tag: hex(0xac9bcc),
                 body: hex(0xd1c7e3),
+                focus_ring: hex(0xa692cc),
                 radius: 16.0,
             },
         ];
@@ -674,6 +704,7 @@ impl Template {
                 outer_bg: hex(0x1f1e1b),
                 header_divider: hex(0x33312c),
                 code_bg: hex(0x131210),
+                focus_ring: hex(0x8a867c),
                 ..base.code_theme
             },
             text_metrics: base.text_metrics,
@@ -723,7 +754,9 @@ mod tests {
     fn beige_template_resolves_known_and_unknown_style_ids() {
         let tpl = Template::for_id(TemplateId::Beige);
         assert_eq!(tpl.card_styles.len(), 9);
-        assert_eq!(tpl.card_style(&StyleId::accent()).bg, hex(0xcc785c));
+        assert_eq!(tpl.card_style(&StyleId::accent()).bg, hex(0xb85c3f));
+        assert!(tpl.card_style(&StyleId::accent()).body.l > 0.95);
+        assert!(tpl.card_style(&StyleId::accent()).tag.l > 0.95);
         assert_eq!(tpl.card_style(&StyleId::sticky()).radius, 6.0);
         assert_eq!(tpl.card_style(&StyleId::sage()).bg, hex(0xe3ece3));
         assert_eq!(tpl.card_style(&StyleId::sky()).bg, hex(0xe3ebf2));

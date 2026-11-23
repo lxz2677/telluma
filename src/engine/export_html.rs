@@ -492,15 +492,21 @@ fn render_image_card_html(
     });
     let natural_img_h = match dims {
         Some((iw, ih)) if iw > 0 && ih > 0 => {
-            (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 480.0)
+            (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
         }
         _ => 236.0,
     };
 
+    let has_img = asset.is_some() && bytes.is_some();
+    let slot_class = if has_img {
+        "img-slot has-img"
+    } else {
+        "img-slot"
+    };
     let mut out = format!("<div class=\"card-inner card-image style-{style_slot}\">");
     let _ = write!(
         out,
-        "<div class=\"img-slot\" style=\"min-height:{0:.1}px;flex:1 0 {0:.1}px\">",
+        "<div class=\"{slot_class}\" style=\"min-height:{0:.1}px;flex:1 0 {0:.1}px\">",
         natural_img_h
     );
     if let (Some(key), Some(raw)) = (asset, bytes) {
@@ -1316,7 +1322,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #6c6a64;
   --c-body: #3d3d3a;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1330,7 +1336,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #6c6a64;
   --c-body: #3d3d3a;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1343,25 +1349,25 @@ html, body {
   --c-text: #faf9f5;
   --c-tag: #a09d96;
   --c-body: #d9d6cf;
-  --c-num: #cc785c;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
   --c-link: #9bc4e2;
-  --c-cb-fg: #ffffff;
+  --c-cb-fg: #181715;
   background: var(--c-bg);
 }
 .style-accent {
-  --c-bg: #cc785c;
+  --c-bg: #b85c3f;
   --c-text: #ffffff;
-  --c-tag: #141413;
-  --c-body: #141413;
+  --c-tag: rgba(255, 255, 255, 0.76);
+  --c-body: rgba(255, 255, 255, 0.92);
   --c-num: rgba(255, 255, 255, 0.85);
   --c-code-fg: #ffffff;
   --c-code-bg: rgba(0, 0, 0, 0.18);
   --c-mark-bg: rgba(255, 255, 255, 0.28);
   --c-link: #ffffff;
-  --c-cb-fg: #cc785c;
+  --c-cb-fg: #b85c3f;
   background: var(--c-bg);
 }
 .style-sticky {
@@ -1369,7 +1375,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #6b5a3a;
   --c-body: #141413;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1382,7 +1388,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #4f6b52;
   --c-body: #2c3a2e;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1395,7 +1401,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #4a647a;
   --c-body: #2b3844;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1408,7 +1414,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #8a4b44;
   --c-body: #442b29;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1421,7 +1427,7 @@ html, body {
   --c-text: #141413;
   --c-tag: #63557a;
   --c-body: #362f42;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.06);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -1470,7 +1476,7 @@ html, body {
   padding: 28px;
   --t-size: 26px;
   --t-ls: 0px;
-  --t-weight: 500;
+  --t-weight: 600;
   --t-lh: 1.4;
   --h2-size: 20.28px;
   --b-size: 16px;
@@ -1491,7 +1497,7 @@ html, body {
   flex-direction: column;
   --t-size: 18px;
   --t-ls: 0px;
-  --t-weight: 500;
+  --t-weight: 600;
   --t-lh: 1.35;
   --h2-size: 15.5px;
   --b-size: 14px;
@@ -1514,6 +1520,9 @@ html, body {
   align-items: center;
   justify-content: center;
 }
+.img-slot.has-img {
+  background: transparent;
+}
 .img-slot img {
   position: absolute;
   inset: 0;
@@ -1524,14 +1533,11 @@ html, body {
 }
 .img-placeholder {
   font-size: 13px;
-  color: var(--c-tag);
+  color: #6c6a64;
 }
 .img-caption {
   margin-top: 10px;
   padding: 0 6px 4px 6px;
-}
-.img-caption .md-p, .img-caption .md-li-body {
-  color: var(--c-tag);
 }
 
 /* 共享 Markdown 块样式 */
@@ -1551,13 +1557,14 @@ html, body {
 }
 .md-table th {
   padding: 2px 6px 10px 0;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--c-tag);
   border-bottom: 1.25px solid color-mix(in srgb, var(--c-text) 16%, transparent);
 }
 .md-table th:last-child, .md-table td:last-child { padding-right: 0; }
 .md-table td {
   padding: 8px 6px 8px 0;
+  font-weight: 500;
   color: var(--c-body);
   border-bottom: 1px solid color-mix(in srgb, var(--c-text) 8%, transparent);
 }
@@ -1595,7 +1602,7 @@ html, body {
 }
 .md-p {
   font-size: var(--b-size);
-  font-weight: 400;
+  font-weight: 500;
   line-height: var(--b-lh);
   color: var(--c-body);
 }
@@ -1603,6 +1610,7 @@ html, body {
   display: flex;
   align-items: baseline;
   font-size: var(--b-size);
+  font-weight: 500;
   line-height: var(--l-lh);
   color: var(--c-body);
 }
@@ -1626,7 +1634,7 @@ html, body {
   flex: 1;
   min-width: 0;
 }
-.md-b { font-weight: 600; }
+.md-b { font-weight: 700; }
 .md-i { font-style: italic; }
 .md-s {
   text-decoration: line-through;
@@ -2059,7 +2067,7 @@ html[data-theme="dark"] .style-default {
   --c-text: #f5f3ee;
   --c-tag: #9e9a90;
   --c-body: #d4d0c7;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2074,7 +2082,7 @@ html[data-theme="dark"] .style-soft {
   --c-text: #f5f3ee;
   --c-tag: #a7a093;
   --c-body: #d6d1c6;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2088,7 +2096,7 @@ html[data-theme="dark"] .style-dark {
   --c-text: #141413;
   --c-tag: #6c6a64;
   --c-body: #3d3d3a;
-  --c-num: #a9583e;
+  --c-num: var(--c-tag);
   --c-code-fg: #a9583e;
   --c-code-bg: rgba(20, 20, 19, 0.08);
   --c-mark-bg: rgba(247, 214, 118, 0.50);
@@ -2102,7 +2110,7 @@ html[data-theme="dark"] .style-sticky {
   --c-text: #f7e7c4;
   --c-tag: #c7ae7e;
   --c-body: #eee0c2;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2117,7 +2125,7 @@ html[data-theme="dark"] .style-sage {
   --c-text: #e4f0e6;
   --c-tag: #90b597;
   --c-body: #c4d8c8;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2132,7 +2140,7 @@ html[data-theme="dark"] .style-sky {
   --c-text: #e3edf7;
   --c-tag: #8ab0ce;
   --c-body: #c0d3e4;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2147,7 +2155,7 @@ html[data-theme="dark"] .style-rose {
   --c-text: #f7e5e3;
   --c-tag: #d18f88;
   --c-body: #e2c4c0;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2162,7 +2170,7 @@ html[data-theme="dark"] .style-lavender {
   --c-text: #efe9f8;
   --c-tag: #ac9bcc;
   --c-body: #d1c7e3;
-  --c-num: #d98468;
+  --c-num: var(--c-tag);
   --c-code-fg: #e8a55a;
   --c-code-bg: rgba(255, 255, 255, 0.12);
   --c-mark-bg: rgba(232, 165, 90, 0.28);
@@ -2171,7 +2179,8 @@ html[data-theme="dark"] .style-lavender {
   background: var(--c-bg);
   border: 1px solid var(--c-border);
 }
-html[data-theme="dark"] .img-placeholder { background: #2b2924; }
+html[data-theme="dark"] .img-slot:not(.has-img) { background: #2b2924; }
+html[data-theme="dark"] .img-placeholder { background: #2b2924; color: #9e9a90; }
 html[data-theme="dark"] .card-code {
   background: #1f1e1b;
   border: 1px solid #33312c;
@@ -2449,7 +2458,9 @@ const PLAYER_JS: &str = r##"
   const rankMap = new Map();
   DATA.nodes.forEach((n) => nodeMap.set(n.id, n));
   DATA.steps.forEach((group, stepIdx) => {
-    group.forEach((nid) => rankMap.set(nid, stepIdx));
+    group.forEach((nid) => {
+      if (!rankMap.has(nid)) rankMap.set(nid, stepIdx);
+    });
   });
 
   // =========================================================================
@@ -2848,7 +2859,7 @@ const PLAYER_JS: &str = r##"
     const top = topProgressInset();
     const s = multiNode
       ? Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.75 / b.w, Math.max(1, vp.h - 140 - top) * 0.88 / b.h)))
-      : Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.45 / b.w, Math.max(1, vp.h - top) * 0.55 / b.h)));
+      : Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.45 / b.w, Math.max(1, vp.h - 60 - top) * 0.84 / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
     return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
   }
@@ -2900,10 +2911,13 @@ const PLAYER_JS: &str = r##"
     const nearest = freeNearestMap.get(fid);
     return nearest ? isNodeRevealed(nearest) : false;
   }
-  function isInFocusSet(nid) {
-    if (player.peek) return player.peek === nid;
+  function isInCurrentStep(nid) {
     const g = DATA.steps[player.step] || [];
     return g.includes(nid);
+  }
+  function isInFocusSet(nid) {
+    if (player.peek) return player.peek === nid;
+    return isInCurrentStep(nid);
   }
   function nodeVisual(nid) {
     const r = rankMap.get(nid);
@@ -2911,7 +2925,7 @@ const PLAYER_JS: &str = r##"
     if (r > player.step) return player.previewAll ? 'ghost' : 'hidden';
     if (player.overview) return 'revealed';
     if (player.peek === nid) return 'peeking';
-    if (r === player.step) return player.peek ? 'current_dimmed' : 'current';
+    if (isInCurrentStep(nid)) return player.peek ? 'current_dimmed' : 'current';
     return 'revealed';
   }
   function edgeVisual(e) {
@@ -3271,10 +3285,37 @@ const PLAYER_JS: &str = r##"
       const isPeeking = vis === 'peeking';
       const shadowAlpha = isPeeking ? 1.0 : clamp((hl - 0.35) / 0.65, 0, 1);
 
+      const FOCUS_RING_LIGHT = {
+        default: '125, 122, 114',
+        soft: '156, 146, 130',
+        dark: '74, 72, 67',
+        accent: '184, 92, 63',
+        sticky: '196, 154, 82',
+        sage: '106, 148, 111',
+        sky: '100, 139, 176',
+        rose: '194, 118, 110',
+        lavender: '138, 119, 176',
+        code: '90, 87, 81'
+      };
+      const FOCUS_RING_DARK = {
+        default: '142, 138, 128',
+        soft: '158, 149, 133',
+        dark: '184, 178, 166',
+        accent: '212, 122, 93',
+        sticky: '201, 165, 92',
+        sage: '127, 168, 134',
+        sky: '124, 166, 204',
+        rose: '207, 134, 126',
+        lavender: '166, 146, 204',
+        code: '138, 134, 124'
+      };
+      const ringKey = n.kind === 'code' ? 'code' : (n.style || 'default');
+      const ringMap = isDark ? FOCUS_RING_DARK : FOCUS_RING_LIGHT;
+      const ringRgb = ringMap[ringKey] || ringMap.default;
+
       const shadows = [];
       if (hl > 0.01) {
         const gapRgb = isDark ? '23, 22, 20' : '250, 249, 245';
-        const ringRgb = isDark ? '217, 132, 104' : '204, 120, 92';
         shadows.push(`0 0 0 3px rgba(${gapRgb}, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
         shadows.push(`0 0 0 5px rgba(${ringRgb}, ${hl.toFixed(3)})`);
       }
@@ -3284,7 +3325,9 @@ const PLAYER_JS: &str = r##"
         shadows.push(`0 12px 32px rgba(${shRgb}, ${(shBase * shadowAlpha).toFixed(4)})`);
       }
       el.style.boxShadow = shadows.length ? shadows.join(', ') : 'none';
-      nodePeekEls.get(n.id).style.opacity = isPeeking ? '1' : '0';
+      const peekEl = nodePeekEls.get(n.id);
+      peekEl.style.borderColor = `rgb(${ringRgb})`;
+      peekEl.style.opacity = isPeeking ? '1' : '0';
       nodeGhostEls.get(n.id).style.opacity = vis === 'ghost' ? '1' : '0';
     }
 
@@ -3611,7 +3654,7 @@ const PLAYER_JS: &str = r##"
       return;
     }
     if (rank > player.step) return;
-    if (rank === player.step) {
+    if (isInCurrentStep(nid)) {
       if (player.peek !== null || player.overview || freeCamera) {
         player.peek = null;
         player.overview = false;

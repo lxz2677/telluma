@@ -262,7 +262,9 @@ impl Camera {
 
     /// Compute the play-mode focus camera framing `bounds` (`docs/play-mode.md`).
     ///
-    /// Single-node steps frame cleanly at 45% width / 55% height (capped at `1.6x`).
+    /// Single-node steps frame cleanly at 45% width / 84% of the HUD-safe vertical band
+    /// (`vh - 60 - top`, capped at `1.6x`), keeping normal landscape cards calm while allowing
+    /// tall portrait images or long code blocks to stay comfortably readable.
     /// Multi-node steps expand horizontally to 75% width and vertically to 88% of the HUD-safe
     /// band (`vh - 140px`), keeping tall card stacks and enclosing frame titles clear of both
     /// the top window edge and the bottom playback HUD.
@@ -291,7 +293,7 @@ impl Camera {
                 .max(MIN_ZOOM)
         } else {
             (vw * 0.45 / bw)
-                .min((vh - top).max(1.0) * 0.55 / bh)
+                .min((vh - 60.0 - top).max(1.0) * 0.84 / bh)
                 .min(1.6)
                 .max(MIN_ZOOM)
         };
@@ -602,12 +604,23 @@ mod tests {
         let viewport = Size2::new(1440.0, 900.0);
         let single = Rect::new(0.0, 0.0, 400.0, 250.0);
 
-        // Single-node focus: min(1440*0.45/400, 900*0.55/250, 1.6) = min(1.62, 1.98, 1.6) = 1.6.
+        // Single-node focus: min(1440*0.45/400, (900-60)*0.84/250, 1.6) = 1.6.
         let cam_single = Camera::focus_bounds(viewport, single, false);
         assert!(approx_eq(cam_single.s, 1.6));
         let center_screen = cam_single.world_to_screen(single.center());
         assert!(approx_eq(center_screen.x, 720.0));
         assert!(approx_eq(center_screen.y, 440.0));
+
+        // Tall portrait single-node focus uses 84% of `(vh - 60 - top)` without clipping HUD/top bar.
+        let tall = Rect::new(0.0, 0.0, 420.0, 680.0);
+        let cam_tall = Camera::focus_bounds_with_top_inset(viewport, tall, false, PLAY_PROGRESS_TOP_INSET);
+        let expected_tall_s = (1440.0 * 0.45 / 420.0_f32)
+            .min((900.0 - 60.0 - PLAY_PROGRESS_TOP_INSET) * 0.84 / 680.0)
+            .min(1.6);
+        assert!(approx_eq(cam_tall.s, expected_tall_s));
+        let tall_screen = cam_tall.world_rect_to_screen(tall);
+        assert!(tall_screen.y >= PLAY_PROGRESS_TOP_INSET + 40.0);
+        assert!(tall_screen.bottom() <= viewport.h - 70.0);
 
         // Multi-node focus frames 75% width and 88% of the HUD-safe vertical band (`vh - 140`).
         let group = Rect::new(500.0, 60.0, 440.0, 830.0);

@@ -14,7 +14,7 @@ use crate::i18n::Lang;
 use crate::model::{Board, ChapterId, Node, NodeContent, NodeId};
 use crate::theme::UiTheme;
 
-use super::icons::{icon_close, icon_grip, icon_list_order, icon_pencil};
+use super::icons::{icon_close, icon_grip, icon_list_order, icon_pencil, icon_undo};
 use super::text_field::TextField;
 
 /// Screen-space left margin of the playback order panel & collapsed toggle pill.
@@ -68,6 +68,8 @@ pub struct OrderDragState {
     pub started: bool,
     /// Live resolved drop destination computed from the panel's captured bounds.
     pub target: Option<OrderDropTarget>,
+    /// When `true` (`⌥ Option` held during drag), dropping inserts a revisit copy instead of moving.
+    pub copy_revisit: bool,
 }
 
 /// Resolved drop target for an active playback-order drag.
@@ -212,14 +214,20 @@ impl OrderPanelLayout {
 /// Callbacks dispatched by the Playback Order panel back into `CanvasView`.
 pub struct OrderPanelCallbacks {
     pub on_close: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_commit_edit: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_add_chapter: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_toggle_progress: Box<dyn Fn(bool, &mut Window, &mut App)>,
     pub on_click_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
     pub on_rename_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_revisit_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_pick_revisit_target: Box<dyn Fn(Vec<NodeId>, &mut Window, &mut App)>,
+    pub on_cancel_revisit_pick: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_remove_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_remove_node_in_step: Box<dyn Fn(usize, NodeId, &mut Window, &mut App)>,
     pub on_rename_chapter: Box<dyn Fn(ChapterId, &mut Window, &mut App)>,
     pub on_delete_chapter: Box<dyn Fn(ChapterId, &mut Window, &mut App)>,
-    pub on_press_step: Box<dyn Fn(usize, String, Point<Pixels>, &mut Window, &mut App)>,
-    pub on_press_node: Box<dyn Fn(NodeId, usize, String, Point<Pixels>, &mut Window, &mut App)>,
+    pub on_press_step: Box<dyn Fn(usize, String, Point<Pixels>, bool, &mut Window, &mut App)>,
+    pub on_press_node: Box<dyn Fn(NodeId, usize, String, Point<Pixels>, bool, &mut Window, &mut App)>,
     pub on_press_chapter: Box<dyn Fn(usize, String, Point<Pixels>, &mut Window, &mut App)>,
 }
 
@@ -295,6 +303,7 @@ pub fn render_order_panel(
     editor: &EditorState,
     active_drag: Option<&OrderDragState>,
     active_edit: Option<(OrderEditTarget, Entity<TextField>)>,
+    revisit_pick_after: Option<usize>,
     layout: Rc<RefCell<OrderPanelLayout>>,
     ui: &UiTheme,
     lang: Lang,
@@ -308,10 +317,16 @@ pub fn render_order_panel(
     let muted_icon = ui.drag_handle;
 
     let on_close = Rc::new(cb.on_close);
+    let on_commit_edit = Rc::new(cb.on_commit_edit);
     let on_add_chapter = Rc::new(cb.on_add_chapter);
     let on_toggle_progress = Rc::new(cb.on_toggle_progress);
     let on_click_step = Rc::new(cb.on_click_step);
     let on_rename_step = Rc::new(cb.on_rename_step);
+    let on_revisit_step = Rc::new(cb.on_revisit_step);
+    let on_pick_revisit_target = Rc::new(cb.on_pick_revisit_target);
+    let on_cancel_revisit_pick = Rc::new(cb.on_cancel_revisit_pick);
+    let on_remove_step = Rc::new(cb.on_remove_step);
+    let on_remove_node_in_step = Rc::new(cb.on_remove_node_in_step);
     let on_rename_chapter = Rc::new(cb.on_rename_chapter);
     let on_delete_chapter = Rc::new(cb.on_delete_chapter);
     let on_press_step = Rc::new(cb.on_press_step);
@@ -319,13 +334,17 @@ pub fn render_order_panel(
     let on_press_chapter = Rc::new(cb.on_press_chapter);
 
     let active_target = active_drag.filter(|d| d.started).and_then(|d| d.target);
-    let dragging_step = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
-        OrderDragKind::Step { from_step } => Some(from_step),
-        _ => None,
+    let dragging_step = active_drag.filter(|d| d.started && !d.copy_revisit).and_then(|d| {
+        match d.kind {
+            OrderDragKind::Step { from_step } => Some(from_step),
+            _ => None,
+        }
     });
-    let dragging_node = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
-        OrderDragKind::Node { node_id, .. } => Some(node_id),
-        _ => None,
+    let dragging_node = active_drag.filter(|d| d.started && !d.copy_revisit).and_then(|d| {
+        match d.kind {
+            OrderDragKind::Node { node_id, from_step } => Some((from_step, node_id)),
+            _ => None,
+        }
     });
     let dragging_chapter = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
         OrderDragKind::Chapter { from_chapter } => Some(from_chapter),
@@ -421,8 +440,16 @@ pub fn render_order_panel(
 
         let custom_step_name = board.step_custom_name(step_idx).to_string();
         let step_label = build_step_drag_label(board, step_idx, group, lang);
+        let is_revisit_row = board.is_revisit_step(step_idx);
+        let can_remove_row = board.can_remove_step(step_idx);
+        let is_pick_source = revisit_pick_after == Some(step_idx);
+        let is_pick_candidate = revisit_pick_after.is_some_and(|after| step_idx < after);
+        let is_pick_disabled = revisit_pick_after.is_some_and(|after| step_idx > after);
         let cb_click_step = on_click_step.clone();
         let cb_rename_step = on_rename_step.clone();
+        let cb_revisit_step = on_revisit_step.clone();
+        let cb_pick_target = on_pick_revisit_target.clone();
+        let cb_remove_step = on_remove_step.clone();
         let cb_press_step = on_press_step.clone();
         let step_layout = layout.clone();
         let step_group: SharedString = format!("order-step-grp-{step_idx}").into();
@@ -453,7 +480,9 @@ pub fn render_order_panel(
                 continue;
             };
             let is_sel = editor.is_node_selected(nid);
-            let is_chip_dragged = dragging_node == Some(nid);
+            let is_revisit_chip = board.is_revisit_occurrence(step_idx, nid);
+            let can_remove_chip = group.len() > 1 && board.node_step_count(nid) > 1;
+            let is_chip_dragged = dragging_node == Some((step_idx, nid));
             let label = if group.len() == 1 && !custom_step_name.is_empty() {
                 custom_step_name.clone()
             } else {
@@ -462,11 +491,13 @@ pub fn render_order_panel(
 
             let cb_press_n = on_press_node.clone();
             let cb_rename_n = on_rename_step.clone();
+            let cb_pick_n = on_pick_revisit_target.clone();
+            let cb_remove_n = on_remove_node_in_step.clone();
             let chip_layout = layout.clone();
             let drag_label = label.clone();
 
             let chip = div()
-                .id(("order-chip", nid.0.as_u128() as usize))
+                .id(("order-chip", step_idx * 100_003 + chip_idx))
                 .relative()
                 .max_w_full()
                 .min_h(px(24.0))
@@ -479,14 +510,34 @@ pub fn render_order_panel(
                 .flex()
                 .flex_row()
                 .items_center()
-                .cursor(CursorStyle::PointingHand)
+                .gap(px(4.0))
+                .cursor(if is_pick_candidate {
+                    CursorStyle::Crosshair
+                } else {
+                    CursorStyle::PointingHand
+                })
+                .when(is_pick_candidate, |el| {
+                    el.hover(move |s| s.border_color(accent).bg(panel_bg))
+                })
                 .when(is_chip_dragged, |el| el.opacity(0.35))
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     cx.stop_propagation();
-                    if ev.click_count >= 2 {
+                    if is_pick_candidate {
+                        cb_pick_n(vec![nid], window, cx);
+                    } else if revisit_pick_after.is_some() {
+                        // Ignore clicks on non-earlier chips during revisit pick mode.
+                    } else if ev.click_count >= 2 {
                         cb_rename_n(step_idx, window, cx);
                     } else {
-                        cb_press_n(nid, step_idx, drag_label.clone(), ev.position, window, cx);
+                        cb_press_n(
+                            nid,
+                            step_idx,
+                            drag_label.clone(),
+                            ev.position,
+                            ev.modifiers.alt,
+                            window,
+                            cx,
+                        );
                     }
                 })
                 .child(
@@ -502,6 +553,15 @@ pub fn render_order_panel(
                     .absolute()
                     .inset_0(),
                 )
+                .when(is_revisit_chip, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .child(icon_undo(10.5, if is_sel { accent } else { ui.text_3 })),
+                    )
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -514,9 +574,34 @@ pub fn render_order_panel(
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(ui.text)
+                        .text_color(if is_revisit_chip && !is_sel {
+                            ui.text_2
+                        } else {
+                            ui.text
+                        })
                         .child(label),
-                );
+                )
+                .when(can_remove_chip, |el| {
+                    let cb_rm = cb_remove_n.clone();
+                    el.child(
+                        div()
+                            .id(("order-chip-rm", step_idx * 100_003 + chip_idx))
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded(px(4.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(panel_bg))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                cb_rm(step_idx, nid, window, cx);
+                            })
+                            .child(icon_close(9.0, ui.text_3)),
+                    )
+                });
 
             chips_wrap = chips_wrap.child(chip);
         }
@@ -568,6 +653,10 @@ pub fn render_order_panel(
         };
 
         let multi_layout = group.len() > 1 && !is_step_editing;
+        let group_for_pick = group.clone();
+        let group_for_badge_pick = group.clone();
+        let cb_pick_row = cb_pick_target.clone();
+        let cb_pick_badge = cb_pick_target;
         let step_row = div()
             .id(("order-step-row", step_idx))
             .group(step_group.clone())
@@ -576,28 +665,52 @@ pub fn render_order_panel(
             .px(px(5.0))
             .py(px(3.5))
             .rounded(px(8.0))
-            .bg(row_bg)
+            .bg(if is_pick_source { accent_soft } else { row_bg })
             .border_1()
-            .border_color(row_border)
+            .border_color(if is_pick_source {
+                accent.opacity(0.55)
+            } else {
+                row_border
+            })
             .flex()
             .flex_row()
             .when(multi_layout, |el| el.items_start())
             .when(!multi_layout, |el| el.items_center())
             .gap(px(6.0))
             .when(is_row_dragged, |el| el.opacity(0.4))
-            .when(!step_has_selected && !is_merge_target && !is_step_editing, |el| {
-                el.hover(move |s| s.bg(hover_bg))
+            .when(is_pick_disabled, |el| el.opacity(0.42))
+            .when(is_pick_candidate, |el| {
+                el.cursor(CursorStyle::Crosshair)
+                    .hover(move |s| s.bg(accent_soft).border_color(accent.opacity(0.55)))
             })
+            .when(
+                revisit_pick_after.is_none()
+                    && !step_has_selected
+                    && !is_merge_target
+                    && !is_step_editing,
+                |el| el.hover(move |s| s.bg(hover_bg)),
+            )
             .when(!is_step_editing, |el| {
                 let cb_press = cb_press_step.clone();
                 let cb_rename = cb_rename_step.clone();
                 let lbl = step_label.clone();
                 el.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     cx.stop_propagation();
-                    if ev.click_count >= 2 {
+                    if is_pick_candidate {
+                        cb_pick_row(group_for_pick.clone(), window, cx);
+                    } else if revisit_pick_after.is_some() {
+                        // Clicking non-earlier rows during pick mode does nothing.
+                    } else if ev.click_count >= 2 {
                         cb_rename(step_idx, window, cx);
                     } else {
-                        cb_press(step_idx, lbl.clone(), ev.position, window, cx);
+                        cb_press(
+                            step_idx,
+                            lbl.clone(),
+                            ev.position,
+                            ev.modifiers.alt,
+                            window,
+                            cx,
+                        );
                     }
                 })
             })
@@ -611,7 +724,7 @@ pub fn render_order_panel(
                 .absolute()
                 .inset_0(),
             )
-            // Step number badge
+            // Step number badge (solid pill for first reveal; light ring for pure revisit step)
             .child(
                 div()
                     .id(("order-step-badge", step_idx))
@@ -620,22 +733,43 @@ pub fn render_order_panel(
                     .h(px(20.0))
                     .rounded_full()
                     .flex_shrink_0()
-                    .bg(if step_has_selected { accent } else { ui.badge })
+                    .bg(if step_has_selected || is_pick_source {
+                        accent
+                    } else if is_revisit_row {
+                        ui.hover
+                    } else {
+                        ui.badge
+                    })
+                    .when(is_revisit_row && !step_has_selected && !is_pick_source, |el| {
+                        el.border_1().border_color(ui.text_3.opacity(0.45))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(gpui::white())
-                    .cursor(CursorStyle::PointingHand)
+                    .text_color(if is_revisit_row && !step_has_selected && !is_pick_source {
+                        ui.text_2
+                    } else {
+                        gpui::white()
+                    })
+                    .cursor(if is_pick_candidate {
+                        CursorStyle::Crosshair
+                    } else {
+                        CursorStyle::PointingHand
+                    })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        cb_click_step(step_idx, window, cx);
+                        if is_pick_candidate {
+                            cb_pick_badge(group_for_badge_pick.clone(), window, cx);
+                        } else if revisit_pick_after.is_none() {
+                            cb_click_step(step_idx, window, cx);
+                        }
                     })
                     .child(format!("{}", step_idx + 1)),
             )
             .child(center_el)
-            // Unified muted action cluster: rename pencil appears gently on row hover
+            // Unified muted action cluster: revisit ↩ (steps 2+), rename ✎, remove × (when redundant), and grip
             .child(
                 div()
                     .when(multi_layout, |el| el.mt(px(2.0)))
@@ -645,33 +779,96 @@ pub fn render_order_panel(
                     .gap(px(1.0))
                     .flex_shrink_0()
                     .when(!is_step_editing, |el| {
+                        let cb_revisit = cb_revisit_step.clone();
                         let cb_rename = cb_rename_step.clone();
-                        let grp = step_group.clone();
+                        let cb_remove = cb_remove_step.clone();
+                        let grp_revisit = step_group.clone();
+                        let grp_rename = step_group.clone();
+                        let grp_remove = step_group.clone();
+                        el.when(step_idx > 0, |el| {
+                            let always_show_revisit = is_pick_source || step_has_selected;
+                            el.child(
+                                div()
+                                    .id(("order-step-revisit", step_idx))
+                                    .w(px(19.0))
+                                    .h(px(19.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(is_pick_source, |el| el.bg(accent))
+                                    .when(!always_show_revisit, |el| {
+                                        el.opacity(0.0)
+                                            .group_hover(grp_revisit, |s| s.opacity(1.0))
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .when(!is_pick_source, |el| el.hover(move |s| s.bg(panel_bg)))
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cb_revisit(step_idx, window, cx);
+                                    })
+                                    .child(icon_undo(
+                                        11.0,
+                                        if is_pick_source {
+                                            gpui::white()
+                                        } else if step_has_selected {
+                                            accent
+                                        } else {
+                                            muted_icon
+                                        },
+                                    )),
+                            )
+                        })
+                        .when(revisit_pick_after.is_none(), |el| {
+                            el.child(
+                                div()
+                                    .id(("order-step-rename", step_idx))
+                                    .w(px(19.0))
+                                    .h(px(19.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(0.0)
+                                    .group_hover(grp_rename, |s| s.opacity(1.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(panel_bg))
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cb_rename(step_idx, window, cx);
+                                    })
+                                    .child(icon_pencil(11.0, muted_icon)),
+                            )
+                            .when(can_remove_row, |el| {
+                                el.child(
+                                    div()
+                                        .id(("order-step-remove", step_idx))
+                                        .w(px(19.0))
+                                        .h(px(19.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(0.0)
+                                        .group_hover(grp_remove, |s| s.opacity(1.0))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(panel_bg))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            cb_remove(step_idx, window, cx);
+                                        })
+                                        .child(icon_close(10.5, muted_icon)),
+                                )
+                            })
+                        })
+                    })
+                    .when(revisit_pick_after.is_none(), |el| {
                         el.child(
                             div()
-                                .id(("order-step-rename", step_idx))
-                                .w(px(19.0))
-                                .h(px(19.0))
-                                .rounded(px(5.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(0.0)
-                                .group_hover(grp, |s| s.opacity(1.0))
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(panel_bg))
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    cb_rename(step_idx, window, cx);
-                                })
-                                .child(icon_pencil(11.0, muted_icon)),
+                                .cursor(CursorStyle::OpenHand)
+                                .child(icon_grip(12.5, muted_icon)),
                         )
-                    })
-                    .child(
-                        div()
-                            .cursor(CursorStyle::OpenHand)
-                            .child(icon_grip(12.5, muted_icon)),
-                    ),
+                    }),
             );
 
         step_row.into_any_element()
@@ -1181,11 +1378,19 @@ pub fn render_order_panel(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
-            cx.stop_propagation();
+        .on_mouse_down(MouseButton::Left, {
+            let cb_commit = on_commit_edit.clone();
+            move |_: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                cb_commit(window, cx);
+            }
         })
-        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
-            cx.stop_propagation();
+        .on_mouse_down(MouseButton::Right, {
+            let cb_commit = on_commit_edit;
+            move |_: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                cb_commit(window, cx);
+            }
         })
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
@@ -1201,8 +1406,115 @@ pub fn render_order_panel(
             .inset_0(),
         )
         .child(header)
+        .when_some(revisit_pick_after, |el, after| {
+            let cb_cancel = on_cancel_revisit_pick.clone();
+            el.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.5))
+                    .bg(accent_soft)
+                    .border_b_1()
+                    .border_color(accent.opacity(0.22))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(icon_undo(11.5, accent))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.0))
+                                    .line_height(px(15.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text)
+                                    .child(lang.order_pick_revisit_banner(after + 1)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("order-pick-revisit-cancel")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(panel_bg)
+                            .border_1()
+                            .border_color(border_col)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text_2)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                cb_cancel(window, cx);
+                            })
+                            .child(lang.order_pick_revisit_cancel()),
+                    ),
+            )
+        })
         .child(body)
         .when_some(progress_footer, |el, footer| el.child(footer))
+        .into_any_element()
+}
+
+/// Render the compact floating pill that follows the crosshair cursor while picking a revisit target.
+pub fn render_revisit_pick_cursor(
+    pos: Point<Pixels>,
+    target_name: Option<&str>,
+    ui: &UiTheme,
+    lang: Lang,
+) -> AnyElement {
+    let x = f32::from(pos.x) + 14.0;
+    let y = f32::from(pos.y) - 14.0;
+    let shadow = vec![BoxShadow {
+        color: gpui::black().opacity(0.14),
+        offset: point(px(0.0), px(6.0)),
+        blur_radius: px(18.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
+    let label = match target_name {
+        Some(name) if !name.is_empty() => lang.order_pick_revisit_cursor_target(name),
+        _ => lang.order_pick_revisit_cursor().to_string(),
+    };
+
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .max_w(px(240.0))
+        .px(px(9.0))
+        .py(px(4.5))
+        .rounded(px(8.0))
+        .bg(ui.panel.opacity(0.98))
+        .border_1()
+        .border_color(ui.accent)
+        .shadow(shadow)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .child(icon_undo(11.5, ui.accent))
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui.text)
+                .child(label),
+        )
         .into_any_element()
 }
 
@@ -1230,12 +1542,22 @@ pub fn render_order_drag_ghost(drag: &OrderDragState, ui: &UiTheme) -> AnyElemen
         .border_1()
         .border_color(ui.accent)
         .shadow(shadow)
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.text)
-        .child(drag.label.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .when(drag.copy_revisit, |el| {
+            el.child(icon_undo(11.5, ui.accent))
+        })
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui.text)
+                .child(drag.label.clone()),
+        )
         .into_any_element()
 }
 
