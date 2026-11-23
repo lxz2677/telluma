@@ -629,7 +629,7 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
     for block in blocks {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_)
+            MarkdownBlock::BulletItem { .. }
                 | MarkdownBlock::OrderedItem { .. }
                 | MarkdownBlock::ChecklistItem { .. }
         );
@@ -650,6 +650,9 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
             }
             MarkdownBlock::Heading2(h2) => {
                 let _ = write!(out, "<div class=\"md-h2{gap_cls}\">{}</div>", escape_html(h2));
+            }
+            MarkdownBlock::Heading3(h3) => {
+                let _ = write!(out, "<div class=\"md-h3{gap_cls}\">{}</div>", escape_html(h3));
             }
             MarkdownBlock::Divider => {
                 let _ = write!(out, "<div class=\"md-hr{gap_cls}\"></div>");
@@ -693,28 +696,40 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
                 append_inline_markup_html(out, body);
                 out.push_str("</div>");
             }
-            MarkdownBlock::BulletItem(text) => {
+            MarkdownBlock::BulletItem { indent, text } => {
+                let sub_cls = if *indent > 0 { " md-li-sub" } else { "" };
+                let bullet = if *indent > 0 { "◦" } else { "•" };
                 let _ = write!(
                     out,
-                    "<div class=\"md-li{gap_cls}\"><span class=\"md-bullet\">•</span><span class=\"md-li-body\">"
+                    "<div class=\"md-li{sub_cls}{gap_cls}\"><span class=\"md-bullet\">{bullet}</span><span class=\"md-li-body\">"
                 );
                 append_inline_markup_html(out, text);
                 out.push_str("</span></div>");
             }
-            MarkdownBlock::OrderedItem { number, text } => {
+            MarkdownBlock::OrderedItem {
+                indent,
+                number,
+                text,
+            } => {
+                let sub_cls = if *indent > 0 { " md-li-sub" } else { "" };
                 let _ = write!(
                     out,
-                    "<div class=\"md-li{gap_cls}\"><span class=\"md-num\">{number}</span><span class=\"md-li-body\">"
+                    "<div class=\"md-li{sub_cls}{gap_cls}\"><span class=\"md-num\">{number}</span><span class=\"md-li-body\">"
                 );
                 append_inline_markup_html(out, text);
                 out.push_str("</span></div>");
             }
-            MarkdownBlock::ChecklistItem { checked, text } => {
+            MarkdownBlock::ChecklistItem {
+                indent,
+                checked,
+                text,
+            } => {
+                let sub_cls = if *indent > 0 { " md-li-sub" } else { "" };
                 let checked_cls = if *checked { " is-checked" } else { "" };
                 let mark = if *checked { "✓" } else { "" };
                 let _ = write!(
                     out,
-                    "<div class=\"md-li md-check{checked_cls}{gap_cls}\"><span class=\"md-cb{checked_cls}\">{mark}</span><span class=\"md-li-body\">"
+                    "<div class=\"md-li md-check{sub_cls}{checked_cls}{gap_cls}\"><span class=\"md-cb{checked_cls}\">{mark}</span><span class=\"md-li-body\">"
                 );
                 append_inline_markup_html(out, text);
                 out.push_str("</span></div>");
@@ -1443,6 +1458,7 @@ html, body {
   --t-ls: -0.5px;
   --b-size: 15px;
   --h2-size: 18.72px;
+  --h3-size: 16px;
 }
 .card-text.size-m {
   padding: 32px;
@@ -1450,6 +1466,7 @@ html, body {
   --t-ls: -0.5px;
   --b-size: 18px;
   --h2-size: 24.96px;
+  --h3-size: 20.48px;
 }
 .card-text.size-l {
   padding: 40px;
@@ -1457,6 +1474,7 @@ html, body {
   --t-ls: -1px;
   --b-size: 20px;
   --h2-size: 40.56px;
+  --h3-size: 33.28px;
 }
 .card-text {
   --t-weight: 600;
@@ -1479,6 +1497,7 @@ html, body {
   --t-weight: 600;
   --t-lh: 1.4;
   --h2-size: 20.28px;
+  --h3-size: 17px;
   --b-size: 16px;
   --b-lh: 1.5;
   --l-lh: 1.45;
@@ -1500,6 +1519,7 @@ html, body {
   --t-weight: 600;
   --t-lh: 1.35;
   --h2-size: 15.5px;
+  --h3-size: 15px;
   --b-size: 14px;
   --b-lh: 1.4;
   --l-lh: 1.4;
@@ -1541,7 +1561,7 @@ html, body {
 }
 
 /* 共享 Markdown 块样式 */
-.md-tag, .md-h1, .md-h2, .md-p, .md-li, .md-table {
+.md-tag, .md-h1, .md-h2, .md-h3, .md-p, .md-li, .md-table {
   margin-top: var(--blk-gap);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1600,6 +1620,12 @@ html, body {
   line-height: var(--t-lh);
   color: var(--c-text);
 }
+.md-h3 {
+  font-size: var(--h3-size);
+  font-weight: var(--t-weight);
+  line-height: var(--t-lh);
+  color: var(--c-text);
+}
 .md-p {
   font-size: var(--b-size);
   font-weight: 500;
@@ -1613,6 +1639,9 @@ html, body {
   font-weight: 500;
   line-height: var(--l-lh);
   color: var(--c-body);
+}
+.md-li-sub {
+  padding-left: calc(var(--num-w) + var(--num-gap));
 }
 .md-bullet {
   width: var(--num-w);
@@ -2363,7 +2392,7 @@ const PLAYER_JS: &str = r##"
 
   const MOTION = {
     cameraPlay: 1.25,
-    stepStagger: 0.15,
+    stepStagger: 0.0,
     nodeFade: 0.50,
     nodeFadeDelay: 0.58,
     nodeScale: 0.60,
@@ -2377,7 +2406,7 @@ const PLAYER_JS: &str = r##"
     freeFade: 0.48,
     freeFadeDelay: 0.46,
     hudFade: 0.30,
-    hudInitialShow: 2.5,
+    hudInitialShow: 0.0,
     fHoldThreshold: 0.45,
     highlightFade: 0.40,
     ghostFadeDelay: 0.20,
@@ -2616,7 +2645,7 @@ const PLAYER_JS: &str = r##"
   function rectsIntersect(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
-  function isSideBlocked(ownerId, rect, side, otherId) {
+  function isSideBlocked(ownerId, ownerGid, rect, side, otherId, otherGid, nodeGroupMap) {
     const PROBE = 84.0, GAP = 2.0;
     let probe;
     if (side === 'bottom') probe = { x: rect.x + rect.w * 0.1, y: rect.y + rect.h + GAP, w: rect.w * 0.8, h: PROBE };
@@ -2624,7 +2653,10 @@ const PLAYER_JS: &str = r##"
     else if (side === 'right') probe = { x: rect.x + rect.w + GAP, y: rect.y + rect.h * 0.1, w: PROBE, h: rect.h * 0.8 };
     else probe = { x: rect.x - GAP - PROBE, y: rect.y + rect.h * 0.1, w: PROBE, h: rect.h * 0.8 };
     for (const [id, other] of nodeRects.entries()) {
-      if (id !== ownerId && id !== otherId && rectsIntersect(probe, other)) return true;
+      if (id === ownerId || id === otherId) continue;
+      const gid = nodeGroupMap.get(id) || null;
+      if ((ownerGid && gid === ownerGid) || (otherGid && gid === otherGid)) continue;
+      if (rectsIntersect(probe, other)) return true;
     }
     return false;
   }
@@ -2632,7 +2664,7 @@ const PLAYER_JS: &str = r##"
     if (primary === 'top' || primary === 'bottom') return dx >= 0 ? ['right', 'left'] : ['left', 'right'];
     return dy >= 0 ? ['bottom', 'top'] : ['top', 'bottom'];
   }
-  function resolveSides(fromId, a, toId, b, fromPref, toPref) {
+  function resolveSides(fromId, fromGid, a, toId, toGid, b, fromPref, toPref, nodeGroupMap) {
     const dx = (b.x + b.w * 0.5) - (a.x + a.w * 0.5);
     const dy = (b.y + b.h * 0.5) - (a.y + a.h * 0.5);
     const horiz = Math.abs(dx) / Math.max(a.w + b.w, 1) >= Math.abs(dy) / Math.max(a.h + b.h, 1);
@@ -2642,14 +2674,14 @@ const PLAYER_JS: &str = r##"
     } else {
       if (dy >= 0) { af = 'bottom'; at = 'top'; } else { af = 'top'; at = 'bottom'; }
     }
-    if (fromPref === 'auto' && isSideBlocked(fromId, a, af, toId)) {
+    if (fromPref === 'auto' && isSideBlocked(fromId, fromGid, a, af, toId, toGid, nodeGroupMap)) {
       for (const alt of orthoAlts(af, dx, dy)) {
-        if (!isSideBlocked(fromId, a, alt, toId)) { af = alt; break; }
+        if (!isSideBlocked(fromId, fromGid, a, alt, toId, toGid, nodeGroupMap)) { af = alt; break; }
       }
     }
-    if (toPref === 'auto' && isSideBlocked(toId, b, at, fromId)) {
+    if (toPref === 'auto' && isSideBlocked(toId, toGid, b, at, fromId, fromGid, nodeGroupMap)) {
       for (const alt of orthoAlts(at, -dx, -dy)) {
-        if (!isSideBlocked(toId, b, alt, fromId)) { at = alt; break; }
+        if (!isSideBlocked(toId, toGid, b, alt, fromId, fromGid, nodeGroupMap)) { at = alt; break; }
       }
     }
     return [fromPref === 'auto' ? af : fromPref, toPref === 'auto' ? at : toPref];
@@ -2709,14 +2741,50 @@ const PLAYER_JS: &str = r##"
       if (bestId) freeNearestMap.set(f.id, bestId);
     }
 
-    // 3. 解析所有连线端口、弧长与 SVG 路径
+    // 3. 解析所有连线端口、弧长与 SVG 路径（锁定组对外连线锚定到整组外框）
+    const nodeGroupMap = new Map();
+    const groupBounds = new Map();
+    function expandGroupRect(gid, r) {
+      if (!gid || !r) return;
+      const cur = groupBounds.get(gid);
+      if (!cur) {
+        groupBounds.set(gid, { x: r.x, y: r.y, w: r.w, h: r.h });
+      } else {
+        const minX = Math.min(cur.x, r.x);
+        const minY = Math.min(cur.y, r.y);
+        const maxX = Math.max(cur.x + cur.w, r.x + r.w);
+        const maxY = Math.max(cur.y + cur.h, r.y + r.h);
+        groupBounds.set(gid, { x: minX, y: minY, w: maxX - minX, h: maxY - minY });
+      }
+    }
+    for (const n of DATA.nodes) {
+      if (n.group_id) {
+        nodeGroupMap.set(n.id, n.group_id);
+        expandGroupRect(n.group_id, nodeRects.get(n.id));
+      }
+    }
+    for (const f of DATA.frees) {
+      if (f.group_id) expandGroupRect(f.group_id, freeRects.get(f.id));
+    }
+
     const resolved = [];
     DATA.edges.forEach((edge, edgeIndex) => {
-      const a = nodeRects.get(edge.from);
-      const b = nodeRects.get(edge.to);
-      if (!a || !b) return;
-      const [fromSide, toSide] = resolveSides(edge.from, a, edge.to, b, edge.from_side, edge.to_side);
-      resolved.push({ edgeIndex, edge, fromSide, toSide });
+      const rawA = nodeRects.get(edge.from);
+      const rawB = nodeRects.get(edge.to);
+      if (!rawA || !rawB) return;
+      const fromGid = nodeGroupMap.get(edge.from) || null;
+      const toGid = nodeGroupMap.get(edge.to) || null;
+      const sameGroup = Boolean(fromGid && fromGid === toGid);
+      const a = (!sameGroup && fromGid && groupBounds.get(fromGid)) || rawA;
+      const b = (!sameGroup && toGid && groupBounds.get(toGid)) || rawB;
+      const fromKey = (!sameGroup && fromGid) ? ('g:' + fromGid) : ('n:' + edge.from);
+      const toKey = (!sameGroup && toGid) ? ('g:' + toGid) : ('n:' + edge.to);
+      const [fromSide, toSide] = resolveSides(
+        edge.from, sameGroup ? null : fromGid, a,
+        edge.to, sameGroup ? null : toGid, b,
+        edge.from_side, edge.to_side, nodeGroupMap
+      );
+      resolved.push({ edgeIndex, edge, a, b, fromKey, toKey, fromSide, toSide });
     });
 
     const sideGroups = new Map();
@@ -2726,14 +2794,12 @@ const PLAYER_JS: &str = r##"
       arr.push(item);
     }
     resolved.forEach((r, idx) => {
-      const a = nodeRects.get(r.edge.from);
-      const b = nodeRects.get(r.edge.to);
-      const pa = anchorPoint(r.fromSide, a, 0.5);
-      const pb = anchorPoint(r.toSide, b, 0.5);
-      pushSlot(r.edge.from + '|' + r.fromSide, {
+      const pa = anchorPoint(r.fromSide, r.a, 0.5);
+      const pb = anchorPoint(r.toSide, r.b, 0.5);
+      pushSlot(r.fromKey + '|' + r.fromSide, {
         idx, isTo: false, sortCoord: sidePolarAngle(r.fromSide, pa, pb), edgeIndex: r.edgeIndex
       });
-      pushSlot(r.edge.to + '|' + r.toSide, {
+      pushSlot(r.toKey + '|' + r.toSide, {
         idx, isTo: true, sortCoord: sidePolarAngle(r.toSide, pb, pa), edgeIndex: r.edgeIndex
       });
     });
@@ -2759,8 +2825,8 @@ const PLAYER_JS: &str = r##"
 
     edgeGeos.clear();
     resolved.forEach((r, idx) => {
-      const a = nodeRects.get(r.edge.from);
-      const b = nodeRects.get(r.edge.to);
+      const a = r.a;
+      const b = r.b;
       const p = anchorPoint(r.fromSide, a, fromRatios[idx]);
       const q = anchorPoint(r.toSide, b, toRatios[idx]);
       const np = SIDE_NORMAL[r.fromSide];
@@ -2857,11 +2923,14 @@ const PLAYER_JS: &str = r##"
   }
   function focusBoundsCamera(vp, b, multiNode) {
     const top = topProgressInset();
-    const s = multiNode
-      ? Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.75 / b.w, Math.max(1, vp.h - 140 - top) * 0.88 / b.h)))
-      : Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.45 / b.w, Math.max(1, vp.h - 60 - top) * 0.84 / b.h)));
+    const safeTop = top > 0 ? top + 20 : 32;
+    const safeBottom = 32;
+    const availH = Math.max(1, vp.h - safeTop - safeBottom);
+    const availW = multiNode ? vp.w * 0.86 : vp.w * 0.60;
+    const s = Math.max(MIN_ZOOM, Math.min(1.6, Math.min(availW / b.w, availH / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
-    return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
+    const targetCy = safeTop + availH * 0.5;
+    return { s, tx: vp.w * 0.5 - cx * s, ty: targetCy - cy * s };
   }
   function overviewBoundsCamera(vp, b) {
     const top = topProgressInset();
@@ -3073,7 +3142,7 @@ const PLAYER_JS: &str = r##"
       anim.frees.set(f.id, settledTrack(isFreeRevealed(f.id)));
     }
     anim.ghostPreview = settledTrack(false);
-    anim.hud = { targetVisible: true, startedAt: now, stagger: 0, fromValue: 0 };
+    anim.hud = settledTrack(isEmbeddedPassive());
   }
 
   function snapAnimToState() {
@@ -3671,8 +3740,8 @@ const PLAYER_JS: &str = r##"
     }
   }
 
-  // 鼠标空闲/键盘翻页隐藏光标 + 底部 HUD 触发（兼容桌面与触屏）
-  let hudInitialLocked = true;
+  // 鼠标空闲/键盘翻页隐藏光标 + 底部边缘 HUD 触发（兼容桌面与触屏）
+  let hudInitialLocked = false;
   let hudHovered = false;
   let pointerNearBottom = false;
   let touchHudActive = false;
@@ -3756,7 +3825,7 @@ const PLAYER_JS: &str = r##"
         panCameraBy(dx, dy);
       }
     }
-    const near = (window.innerHeight - ev.clientY) <= 90;
+    const near = (window.innerHeight - ev.clientY) <= 54;
     if (near !== pointerNearBottom) {
       pointerNearBottom = near;
       refreshHud();
@@ -4543,5 +4612,34 @@ mod tests {
         assert!(disabled_html.contains("id=\"chapter-progress\" aria-label=\"Chapter progress\" style=\"display:none\""));
         assert!(disabled_html.contains("id=\"hud-progress\""));
         assert!(disabled_html.contains("\"show_progress\":false"));
+    }
+
+    #[test]
+    fn exports_heading3_and_two_level_nested_lists() {
+        let mut board = Board::empty(crate::model::TemplateId::default());
+        let node = crate::model::Node {
+            id: crate::model::NodeId::from_u128(42),
+            x: 0.0,
+            y: 0.0,
+            w: 420.0,
+            min_h: 280.0,
+            style: StyleId::default_slot(),
+            rotation: 0.0,
+            group_id: None,
+            content: NodeContent::Text {
+                markdown: "# H1\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
+                    .into(),
+                size: TextSize::M,
+            },
+        };
+        let id = node.id;
+        board.nodes.push(node);
+        board.steps.push(vec![id]);
+        let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(html.contains(r#"<div class=\"md-h3\">三级标题<\/div>"#));
+        assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-bullet\">◦<\/span><span class=\"md-li-body\">二级项<\/span><\/div>"#));
+        assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-num\">1<\/span><span class=\"md-li-body\">有序二<\/span><\/div>"#));
+        assert!(html.contains(".md-li-sub {"));
+        assert!(html.contains("--h3-size: 20.48px;"));
     }
 }

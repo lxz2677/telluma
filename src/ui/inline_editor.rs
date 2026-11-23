@@ -158,6 +158,7 @@ pub fn markdown_card_metrics(
             let preset = tm.preset(*size);
             let inner_w = (node.w - preset.padding * 2.0).max(20.0);
             let h2_size = (preset.title_size * 0.78).max(preset.body_size + 1.5);
+            let h3_size = (preset.title_size * 0.64).max(preset.body_size + 1.0);
             Some((
                 inner_w,
                 MarkdownLiveTheme {
@@ -165,6 +166,7 @@ pub fn markdown_card_metrics(
                     title_size_px: preset.title_size * scale,
                     title_weight: FontWeight::SEMIBOLD,
                     h2_size_px: h2_size * scale,
+                    h3_size_px: h3_size * scale,
                     body_size_px: preset.body_size * scale,
                     title_line_height: tm.title_line_height,
                     body_line_height: tm.body_line_height,
@@ -176,6 +178,7 @@ pub fn markdown_card_metrics(
                     list_marker_color,
                     block_gap_px: tm.block_gap * scale,
                     list_item_gap_px: tm.list_item_gap * scale,
+                    list_sub_indent_px: (tm.list_number_width + tm.list_number_gap) * scale,
                 },
             ))
         }
@@ -183,6 +186,7 @@ pub fn markdown_card_metrics(
             let m = &template.sticky_metrics;
             let inner_w = (node.w - m.padding * 2.0).max(20.0);
             let h2_size = (m.title_size * 0.78).max(17.5);
+            let h3_size = (m.title_size * 0.64).max(17.0);
             Some((
                 inner_w,
                 MarkdownLiveTheme {
@@ -190,6 +194,7 @@ pub fn markdown_card_metrics(
                     title_size_px: m.title_size * scale,
                     title_weight: FontWeight::SEMIBOLD,
                     h2_size_px: h2_size * scale,
+                    h3_size_px: h3_size * scale,
                     body_size_px: 16.0 * scale,
                     title_line_height: m.title_line_height,
                     body_line_height: 1.5,
@@ -201,13 +206,15 @@ pub fn markdown_card_metrics(
                     list_marker_color,
                     block_gap_px: m.block_gap * scale,
                     list_item_gap_px: 6.0 * scale,
+                    list_sub_indent_px: (tm.list_number_width + tm.list_number_gap) * scale,
                 },
             ))
         }
         NodeContent::Image { .. } => {
             let m = &template.image_metrics;
             let inner_w = (node.w - m.padding * 2.0 - 12.0).max(20.0);
-            let h2_size = (m.caption_size * 0.88).max(m.sub_size + 1.0);
+            let h2_size = (m.caption_size * 0.78).max(m.sub_size + 1.5);
+            let h3_size = (m.caption_size * 0.64).max(m.sub_size + 1.0);
             Some((
                 inner_w,
                 MarkdownLiveTheme {
@@ -215,6 +222,7 @@ pub fn markdown_card_metrics(
                     title_size_px: m.caption_size * scale,
                     title_weight: FontWeight::SEMIBOLD,
                     h2_size_px: h2_size * scale,
+                    h3_size_px: h3_size * scale,
                     body_size_px: m.sub_size * scale,
                     title_line_height: 1.35,
                     body_line_height: 1.4,
@@ -226,6 +234,7 @@ pub fn markdown_card_metrics(
                     list_marker_color,
                     block_gap_px: 5.0 * scale,
                     list_item_gap_px: 4.0 * scale,
+                    list_sub_indent_px: 22.0 * scale,
                 },
             ))
         }

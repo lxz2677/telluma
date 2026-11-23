@@ -262,12 +262,10 @@ impl Camera {
 
     /// Compute the play-mode focus camera framing `bounds` (`docs/play-mode.md`).
     ///
-    /// Single-node steps frame cleanly at 45% width / 84% of the HUD-safe vertical band
-    /// (`vh - 60 - top`, capped at `1.6x`), keeping normal landscape cards calm while allowing
-    /// tall portrait images or long code blocks to stay comfortably readable.
-    /// Multi-node steps expand horizontally to 75% width and vertically to 88% of the HUD-safe
-    /// band (`vh - 140px`), keeping tall card stacks and enclosing frame titles clear of both
-    /// the top window edge and the bottom playback HUD.
+    /// Fits cleanly inside the full visible safe viewport (`safe_top = top + 20` when the chapter
+    /// progress bar is shown, otherwise `32px`; `safe_bottom = 32px` since the playback HUD
+    /// auto-hides during presentation), using `60%` width for single-card steps and `86%` width
+    /// for multi-card steps (capped at `1.6x`).
     pub fn focus_bounds(viewport: Size2, bounds: Rect, multi_node: bool) -> Self {
         Self::focus_bounds_with_top_inset(viewport, bounds, multi_node, 0.0)
     }
@@ -286,23 +284,19 @@ impl Camera {
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
 
-        let s = if multi_node {
-            (vw * 0.75 / bw)
-                .min((vh - 140.0 - top).max(1.0) * 0.88 / bh)
-                .min(1.6)
-                .max(MIN_ZOOM)
-        } else {
-            (vw * 0.45 / bw)
-                .min((vh - 60.0 - top).max(1.0) * 0.84 / bh)
-                .min(1.6)
-                .max(MIN_ZOOM)
-        };
+        let safe_top = if top > 0.0 { top + 20.0 } else { 32.0 };
+        let safe_bottom = 32.0;
+        let avail_h = (vh - safe_top - safe_bottom).max(1.0);
+        let avail_w = if multi_node { vw * 0.86 } else { vw * 0.60 };
+
+        let s = (avail_w / bw).min(avail_h / bh).min(1.6).max(MIN_ZOOM);
 
         let center = bounds.center();
+        let target_cy = safe_top + avail_h * 0.5;
         Self {
             s,
             tx: vw * 0.5 - center.x * s,
-            ty: (vh * 0.5 + top * 0.5 - 10.0) - center.y * s,
+            ty: target_cy - center.y * s,
         }
     }
 
@@ -604,36 +598,36 @@ mod tests {
         let viewport = Size2::new(1440.0, 900.0);
         let single = Rect::new(0.0, 0.0, 400.0, 250.0);
 
-        // Single-node focus: min(1440*0.45/400, (900-60)*0.84/250, 1.6) = 1.6.
+        // Single-node focus: min(1440*0.60/400, (900-64)/250, 1.6) = 1.6, vertically centered.
         let cam_single = Camera::focus_bounds(viewport, single, false);
         assert!(approx_eq(cam_single.s, 1.6));
         let center_screen = cam_single.world_to_screen(single.center());
         assert!(approx_eq(center_screen.x, 720.0));
-        assert!(approx_eq(center_screen.y, 440.0));
+        assert!(approx_eq(center_screen.y, 450.0));
 
-        // Tall portrait single-node focus uses 84% of `(vh - 60 - top)` without clipping HUD/top bar.
+        // Tall portrait single-node focus fills the full safe vertical band (`vh - (top+20) - 32`).
         let tall = Rect::new(0.0, 0.0, 420.0, 680.0);
         let cam_tall = Camera::focus_bounds_with_top_inset(viewport, tall, false, PLAY_PROGRESS_TOP_INSET);
-        let expected_tall_s = (1440.0 * 0.45 / 420.0_f32)
-            .min((900.0 - 60.0 - PLAY_PROGRESS_TOP_INSET) * 0.84 / 680.0)
+        let expected_tall_s = (1440.0 * 0.60 / 420.0_f32)
+            .min((900.0 - (PLAY_PROGRESS_TOP_INSET + 20.0) - 32.0) / 680.0)
             .min(1.6);
         assert!(approx_eq(cam_tall.s, expected_tall_s));
         let tall_screen = cam_tall.world_rect_to_screen(tall);
-        assert!(tall_screen.y >= PLAY_PROGRESS_TOP_INSET + 40.0);
-        assert!(tall_screen.bottom() <= viewport.h - 70.0);
+        assert!(tall_screen.y >= PLAY_PROGRESS_TOP_INSET + 19.5);
+        assert!(tall_screen.bottom() <= viewport.h - 31.5);
 
-        // Multi-node focus frames 75% width and 88% of the HUD-safe vertical band (`vh - 140`).
+        // Multi-node focus frames 86% width and full safe vertical band (`vh - 64` when no top bar).
         let group = Rect::new(500.0, 60.0, 440.0, 830.0);
         let cam_multi = Camera::focus_bounds(viewport, group, true);
-        let expected_s = (1440.0 * 0.75 / 440.0_f32)
-            .min((900.0 - 140.0) * 0.88 / 830.0)
+        let expected_s = (1440.0 * 0.86 / 440.0_f32)
+            .min((900.0 - 64.0) / 830.0)
             .min(1.6);
         assert!(approx_eq(cam_multi.s, expected_s));
         let group_screen = cam_multi.world_rect_to_screen(group);
-        assert!(group_screen.y >= 60.0, "top edge must have clear margin");
+        assert!(group_screen.y >= 31.5, "top edge must have clear margin");
         assert!(
-            group_screen.bottom() <= viewport.h - 70.0,
-            "bottom edge must stay clear of playback HUD"
+            group_screen.bottom() <= viewport.h - 31.5,
+            "bottom edge must have clear margin"
         );
 
         // Overview caps scale at 1.2 and reserves 140px vertical space.

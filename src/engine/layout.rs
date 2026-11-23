@@ -52,8 +52,12 @@ impl LayoutMode {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::FlowHorizontal => "从左到右叙事流（默认，适合教程、流程、因果推进）",
-            Self::FlowVertical => "从上到下分层流（适合架构分层、自顶向下拆解）",
+            Self::FlowHorizontal => {
+                "从左到右叙事流（适合单卡推进、时间线与因果流；合步多卡竖叠，卡片宜精短）"
+            }
+            Self::FlowVertical => {
+                "从上到下分层流（适合架构分层与含多卡合步对比的 16:9 演示，同一步内多卡左右并排、铺满宽屏）"
+            }
             Self::Radial => "360° 中心放射扩散（第 1 步居中，适合概念总览、多维特性、对比发散）",
             Self::Manual => "手动坐标（完全保留节点自定义 x/y）",
         }
@@ -173,7 +177,7 @@ fn estimate_markdown_height(
     for block in blocks {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_)
+            MarkdownBlock::BulletItem { .. }
                 | MarkdownBlock::OrderedItem { .. }
                 | MarkdownBlock::ChecklistItem { .. }
         );
@@ -192,6 +196,10 @@ fn estimate_markdown_height(
             }
             MarkdownBlock::Heading2(t) => {
                 let sz = (title_sz * 0.78).max(body_sz + 1.5);
+                estimate_wrapped_lines(&t, inner_w, sz) * (sz * title_lh)
+            }
+            MarkdownBlock::Heading3(t) => {
+                let sz = (title_sz * 0.64).max(body_sz + 1.0);
                 estimate_wrapped_lines(&t, inner_w, sz) * (sz * title_lh)
             }
             MarkdownBlock::Divider => 8.0,
@@ -220,10 +228,15 @@ fn estimate_markdown_height(
             MarkdownBlock::Paragraph(t) => {
                 estimate_wrapped_lines(&t, inner_w, body_sz) * (body_sz * body_lh)
             }
-            MarkdownBlock::BulletItem(t)
-            | MarkdownBlock::OrderedItem { text: t, .. }
-            | MarkdownBlock::ChecklistItem { text: t, .. } => {
-                let item_w = (inner_w - 26.0).max(40.0);
+            MarkdownBlock::BulletItem { indent, text: t }
+            | MarkdownBlock::OrderedItem {
+                indent, text: t, ..
+            }
+            | MarkdownBlock::ChecklistItem {
+                indent, text: t, ..
+            } => {
+                let sub_indent = if indent > 0 { 26.0 } else { 0.0 };
+                let item_w = (inner_w - sub_indent - 26.0).max(40.0);
                 estimate_wrapped_lines(&t, item_w, body_sz) * (body_sz * 1.5)
             }
         };
@@ -365,7 +378,8 @@ fn layout_flow_horizontal(
 ) {
     const BASE_COL_GAP: f32 = 175.0;
     const FRAME_BOUNDARY_EXTRA: f32 = 55.0;
-    const ITEM_GAP_Y: f32 = 52.0;
+    const ITEM_GAP_Y: f32 = 32.0;
+    const GRID_GAP_X: f32 = 44.0;
 
     let widths: HashMap<NodeId, f32> = board.nodes.iter().map(|n| (n.id, n.w)).collect();
     let mut pos: HashMap<NodeId, (f32, f32)> = HashMap::with_capacity(board.nodes.len());
@@ -385,26 +399,36 @@ fn layout_flow_horizontal(
             cur_x += BASE_COL_GAP + extra;
         }
 
-        let col_w = group
-            .iter()
-            .filter_map(|id| widths.get(id).copied())
-            .fold(0.0_f32, f32::max);
-        let total_h: f32 = group
-            .iter()
-            .filter_map(|id| heights.get(id).copied())
-            .sum::<f32>()
-            + group.len().saturating_sub(1) as f32 * ITEM_GAP_Y;
+        if group.len() >= 4 {
+            // Pack 4+ card steps into a compact 2-column grid instead of an unreadable vertical tower.
+            let (offsets, bw, _) = pack_two_column_grid(group, &widths, heights, GRID_GAP_X, ITEM_GAP_Y);
+            let center_x = cur_x + bw * 0.5;
+            for (nid, ox, oy) in offsets {
+                pos.insert(nid, ((center_x + ox).round(), oy.round()));
+            }
+            cur_x += bw;
+        } else {
+            let col_w = group
+                .iter()
+                .filter_map(|id| widths.get(id).copied())
+                .fold(0.0_f32, f32::max);
+            let total_h: f32 = group
+                .iter()
+                .filter_map(|id| heights.get(id).copied())
+                .sum::<f32>()
+                + group.len().saturating_sub(1) as f32 * ITEM_GAP_Y;
 
-        let mut cur_y = -total_h * 0.5;
-        for &nid in group {
-            let nw = widths.get(&nid).copied().unwrap_or(400.0);
-            let nh = heights.get(&nid).copied().unwrap_or(180.0);
-            let nx = cur_x + (col_w - nw) * 0.5;
-            pos.insert(nid, (nx.round(), cur_y.round()));
-            cur_y += nh + ITEM_GAP_Y;
+            let mut cur_y = -total_h * 0.5;
+            for &nid in group {
+                let nw = widths.get(&nid).copied().unwrap_or(400.0);
+                let nh = heights.get(&nid).copied().unwrap_or(180.0);
+                let nx = cur_x + (col_w - nw) * 0.5;
+                pos.insert(nid, (nx.round(), cur_y.round()));
+                cur_y += nh + ITEM_GAP_Y;
+            }
+
+            cur_x += col_w;
         }
-
-        cur_x += col_w;
         prev_frame = cur_frame;
     }
 
@@ -524,10 +548,9 @@ fn layout_radial(
     let mut sectors: Vec<SectorCluster> = Vec::with_capacity(k);
     for (idx, group) in outer.iter().enumerate() {
         let angle = radial_sector_angle(idx, k);
-        // 上/下方向的多卡步骤优先横向展开，左/右方向优先纵向堆叠，贴合 16:9 画面
-        let horizontal_cluster = angle.sin().abs() > angle.cos().abs();
-        let (offsets, bw, bh) =
-            pack_local_cluster(group, &widths, heights, horizontal_cluster, CLUSTER_GAP);
+        // Pick whichever local cluster shape (horizontal row / vertical stack / 2-col grid)
+        // maximizes readable scale inside a 16:9 focus viewport.
+        let (offsets, bw, bh) = pack_best_16_9_cluster(group, &widths, heights, CLUSTER_GAP);
         sectors.push(SectorCluster {
             angle,
             w: bw,
@@ -608,6 +631,77 @@ fn radial_sector_angle(idx: usize, total: usize) -> f32 {
         4 => -FRAC_PI_4 + (idx as f32) * FRAC_PI_2,
         n => -FRAC_PI_2 + (2.0 * PI) * (idx as f32) / (n as f32),
     }
+}
+
+/// Pack a multi-card step into a compact 2-column grid centered at `(0, 0)`.
+fn pack_two_column_grid(
+    group: &[NodeId],
+    widths: &HashMap<NodeId, f32>,
+    heights: &HashMap<NodeId, f32>,
+    gap_x: f32,
+    gap_y: f32,
+) -> (Vec<(NodeId, f32, f32)>, f32, f32) {
+    let rows = group.len().div_ceil(2);
+    let mut col_w = [0.0_f32; 2];
+    let mut row_h = vec![0.0_f32; rows];
+    for (i, &nid) in group.iter().enumerate() {
+        let r = i / 2;
+        let c = i % 2;
+        col_w[c] = col_w[c].max(widths.get(&nid).copied().unwrap_or(400.0));
+        row_h[r] = row_h[r].max(heights.get(&nid).copied().unwrap_or(180.0));
+    }
+    let total_w = col_w[0] + col_w[1] + gap_x;
+    let total_h: f32 = row_h.iter().sum::<f32>() + rows.saturating_sub(1) as f32 * gap_y;
+
+    let mut out = Vec::with_capacity(group.len());
+    let mut y = -total_h * 0.5;
+    for (r, &rh) in row_h.iter().enumerate() {
+        for c in 0..2 {
+            let idx = r * 2 + c;
+            if let Some(&nid) = group.get(idx) {
+                let w = widths.get(&nid).copied().unwrap_or(400.0);
+                let h = heights.get(&nid).copied().unwrap_or(180.0);
+                let col_x = if c == 0 {
+                    -total_w * 0.5
+                } else {
+                    -total_w * 0.5 + col_w[0] + gap_x
+                };
+                out.push((nid, col_x + (col_w[c] - w) * 0.5, y + (rh - h) * 0.5));
+            }
+        }
+        y += rh + gap_y;
+    }
+    (out, total_w, total_h)
+}
+
+/// Choose the local cluster shape (horizontal row, vertical column, or 2-col grid for 4+ cards)
+/// that yields the largest readable focus scale on a standard 16:9 presentation viewport.
+fn pack_best_16_9_cluster(
+    group: &[NodeId],
+    widths: &HashMap<NodeId, f32>,
+    heights: &HashMap<NodeId, f32>,
+    gap: f32,
+) -> (Vec<(NodeId, f32, f32)>, f32, f32) {
+    if group.len() <= 1 {
+        return pack_local_cluster(group, widths, heights, true, gap);
+    }
+    // Reference 16:9 safe focus band (matching `Camera::focus_bounds_with_top_inset` at 1440×810).
+    let score = |w: f32, h: f32| (1238.0 / w.max(1.0)).min(716.0 / h.max(1.0));
+
+    let horiz = pack_local_cluster(group, widths, heights, true, gap);
+    let vert = pack_local_cluster(group, widths, heights, false, gap);
+    let mut best = if score(horiz.1, horiz.2) >= score(vert.1, vert.2) {
+        horiz
+    } else {
+        vert
+    };
+    if group.len() >= 4 {
+        let grid = pack_two_column_grid(group, widths, heights, gap, gap);
+        if score(grid.1, grid.2) > score(best.1, best.2) {
+            best = grid;
+        }
+    }
+    best
 }
 
 /// 将单步内的一组卡片紧凑排成以 `(0, 0)` 为中心的局部包围盒，返回每个节点的左上角偏移 `(id, ox, oy)` 与总宽高。

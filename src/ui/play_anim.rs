@@ -167,13 +167,8 @@ impl PlayAnimState {
             }
         }
 
-        // HUD starts visible on entering playback (auto-hides after 2.5s via timer).
-        let hud = Track {
-            target_visible: true,
-            started_at: now,
-            stagger: 0.0,
-            from_value: 0.0,
-        };
+        // HUD starts hidden on entering playback; appears only when the pointer dips to the bottom edge.
+        let hud = Track::settled(false);
 
         Self {
             nodes,

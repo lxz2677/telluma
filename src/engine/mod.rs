@@ -20,7 +20,7 @@ pub use editor::{
     EditTool, EditorState, FRAME_BORDER_HIT_SCREEN_PX, HitTarget, PORT_DRAG_THRESHOLD_SCREEN_PX,
     PastedTextKind, RESIZE_CORNER_INWARD_SCREEN_PX, RESIZE_CORNER_OUTWARD_SCREEN_PX,
     RESIZE_EDGE_INWARD_SCREEN_PX, ResizeHandle, SNAP_GUIDE_EXTEND_PX, SNAP_THRESHOLD_SCREEN_PX,
-    Selectable, SnapGuide, SnapResult, aspect_fit_rect, classify_pasted_text,
+    Selectable, SnapGuide, SnapResult, active_port_source, aspect_fit_rect, classify_pasted_text,
     compute_align_deltas, compute_distribute_deltas, compute_resize_snap, compute_resized_rect,
     compute_snap, default_free_for_tool, default_node_for_tool, expand_item_group,
     frame_title_pill_rect, hit_test, hit_test_edge, hit_test_frame, hit_test_port, hit_test_resize,
@@ -33,8 +33,8 @@ pub use export_html::{
     suggested_html_filename_for, write_board_html,
 };
 pub use geometry::{
-    EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, nearest_node_for_free,
-    node_rects_from_min_h,
+    EDGE_SAMPLES, EdgeGeometry, ResolvedSide, compute_edges, lock_group_anchor_node,
+    lock_group_bounds, nearest_node_for_free, node_rects_from_min_h,
 };
 pub use highlight::{
     CodeSpan, CodeTokenKind, InlineSpan, InlineStyle, InlineText, highlight_code,

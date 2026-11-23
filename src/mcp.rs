@@ -1137,7 +1137,17 @@ fn tool_list_templates() -> Result<Value, String> {
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
         "markdown_syntax": {
-            "blocks": ["> 眉标", "# 一级标题", "## 二级标题", "--- 分割线", "| 列一 | 列二 | + | --- | ---: | 轻量表格", "- 无序列表", "1. 有序列表", "- [ ] / - [x] 任务清单"],
+            "blocks": [
+                "> 眉标",
+                "# 一级标题",
+                "## 二级标题",
+                "### 三级标题",
+                "--- 分割线",
+                "| 列一 | 列二 | + | --- | ---: | 轻量表格",
+                "- 无序列表（支持行首 2 空格或 Tab 二级缩进，可与有序/待办混搭）",
+                "1. 有序列表（支持二级缩进）",
+                "- [ ] / - [x] 任务清单（支持二级缩进）"
+            ],
             "inline": ["**加粗**", "*斜体*", "~~删除线~~", "==荧光高亮==", "`行内代码`", "[显示文字](https://...) 链接", "裸 https:// 网址自动识别"]
         }
     }))
@@ -2281,7 +2291,6 @@ fn measure_markdown_coretext(
     let mut y = 0.0_f32;
     let mut prev_is_list = false;
     let mut has_prev = false;
-    let item_w = (inner_w - item_x_off).max(20.0);
     let list_line_px = body_size * list_lh;
 
     let measure = |text: &str, size: f32, weight: f32, lh: f32, max_w: f32| -> f32 {
@@ -2302,7 +2311,7 @@ fn measure_markdown_coretext(
     for block in parse_card_markdown(markdown) {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_)
+            MarkdownBlock::BulletItem { .. }
                 | MarkdownBlock::OrderedItem { .. }
                 | MarkdownBlock::ChecklistItem { .. }
         );
@@ -2320,6 +2329,10 @@ fn measure_markdown_coretext(
             }
             MarkdownBlock::Heading2(t) => {
                 let sz = (title_size * 0.78).max(body_size + 1.5);
+                y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
+            }
+            MarkdownBlock::Heading3(t) => {
+                let sz = (title_size * 0.64).max(body_size + 1.0);
                 y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
             }
             MarkdownBlock::Divider => y += 8.0,
@@ -2356,11 +2369,17 @@ fn measure_markdown_coretext(
                 let plain = crate::engine::parse_inline_markup(&t).text;
                 y += measure(&plain, body_size, 500.0, body_size * body_lh, inner_w);
             }
-            MarkdownBlock::BulletItem(t)
-            | MarkdownBlock::OrderedItem { text: t, .. }
-            | MarkdownBlock::ChecklistItem { text: t, .. } => {
+            MarkdownBlock::BulletItem { indent, text: t }
+            | MarkdownBlock::OrderedItem {
+                indent, text: t, ..
+            }
+            | MarkdownBlock::ChecklistItem {
+                indent, text: t, ..
+            } => {
+                let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
+                let row_item_w = (inner_w - sub_indent - item_x_off).max(20.0);
                 let plain = crate::engine::parse_inline_markup(&t).text;
-                let h = measure(&plain, body_size, 500.0, list_line_px, item_w);
+                let h = measure(&plain, body_size, 500.0, list_line_px, row_item_w);
                 y += h.max(list_line_px);
             }
         }

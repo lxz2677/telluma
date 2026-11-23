@@ -23,13 +23,14 @@ use crate::engine::{
     DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, DocumentSession, EditTool, EdgeGeometry,
     EdgePlayVisual, EditorState, EscapeOutcome, HitTarget, HtmlExportOptions,
     PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
-    Selectable, Size2, SnapGuide, classify_pasted_text, compute_align_deltas,
+    Selectable, Size2, SnapGuide, active_port_source, classify_pasted_text, compute_align_deltas,
     compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
     compute_snap, default_documents_dir, default_free_for_tool, default_node_for_tool,
     display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
     highlight_code_lines, hit_test, is_draft_path, is_supported_image_extension, load_archive,
-    node_port_world_pos, point_in_rotated_rect, rename_board_file_for, save_archive,
-    selection_shared_group, suggested_html_filename_for, write_board_html,
+    lock_group_anchor_node, lock_group_bounds, node_port_world_pos, point_in_rotated_rect,
+    rename_board_file_for, save_archive, selection_shared_group, suggested_html_filename_for,
+    write_board_html,
 };
 use crate::i18n::Lang;
 use crate::model::{
@@ -83,7 +84,7 @@ const TILE_CELL_PX: u32 = 64;
 /// Above this screen-space dot spacing, draw crisp vector quads instead of upscaling the tile.
 const VECTOR_DOT_SPACING_THRESHOLD: f32 = 36.0;
 /// Bottom trigger zone height (px) that reveals the playback HUD when the pointer enters.
-const HUD_TRIGGER_BOTTOM_PX: f32 = 90.0;
+const HUD_TRIGGER_BOTTOM_PX: f32 = 54.0;
 /// Duration (seconds) a lightweight bottom status toast stays visible.
 const TOAST_DURATION_SECS: f64 = 1.6;
 /// Debounce delay (seconds) after the last edit before autosaving to disk (`docs/app-shell.md`).
@@ -245,8 +246,6 @@ struct PlayRuntime {
     saved_edit_camera: Camera,
     hud_hovered: bool,
     pointer_near_bottom: bool,
-    hud_initial_locked: bool,
-    _hud_timer: Option<Task<()>>,
     f_down: bool,
     f_hold_triggered: bool,
     f_hold_task: Option<Task<()>>,
@@ -2592,38 +2591,25 @@ impl CanvasView {
             Self::viewport_size2(window)
         };
         let target = player.target_camera(self.store.board(), &self.node_rects_cache, viewport);
-        let anim = PlayAnimState::new(self.store.board(), &self.node_rects_cache, &player, now);
+        let mut anim = PlayAnimState::new(self.store.board(), &self.node_rects_cache, &player, now);
 
         window.set_native_titlebar_visibility(false);
         if self.playback_always_hide_cursor(cx) && window.is_window_active() {
             platform::set_cursor_always_hidden(true);
         }
 
-        let initial_secs = self.template.motion.hud_initial_show_secs;
-        let hud_timer = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs_f64(initial_secs))
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                let now = view.now_secs();
-                let motion = view.template.motion;
-                if let Some(play) = &mut view.play {
-                    play.hud_initial_locked = false;
-                    let should_show = play.hud_hovered || play.pointer_near_bottom;
-                    play.anim.set_hud_visible(should_show, now, &motion);
-                    cx.notify();
-                }
-            });
-        });
+        let pointer_near_bottom =
+            f32::from(window.mouse_position().y) >= (viewport.h - HUD_TRIGGER_BOTTOM_PX);
+        if pointer_near_bottom {
+            anim.set_hud_visible(true, now, &self.template.motion);
+        }
 
         self.play = Some(PlayRuntime {
             player,
             anim,
             saved_edit_camera,
             hud_hovered: false,
-            pointer_near_bottom: false,
-            hud_initial_locked: true,
-            _hud_timer: Some(hud_timer),
+            pointer_near_bottom,
             f_down: false,
             f_hold_triggered: false,
             f_hold_task: None,
@@ -2713,8 +2699,7 @@ impl CanvasView {
         let now = self.now_secs();
         let motion = self.template.motion;
         if let Some(play) = &mut self.play {
-            let should_show =
-                play.hud_initial_locked || play.hud_hovered || play.pointer_near_bottom;
+            let should_show = play.hud_hovered || play.pointer_near_bottom;
             if play.anim.hud_visible() != should_show {
                 play.anim.set_hud_visible(should_show, now, &motion);
                 cx.notify();
@@ -3176,7 +3161,32 @@ impl CanvasView {
     fn connect_selected_nodes(&mut self, cx: &mut Context<Self>) {
         let lang = current_lang(cx);
         self.active_menu = None;
-        let nodes = self.editor.selected_nodes();
+        let raw_nodes = self.editor.selected_nodes();
+        if raw_nodes.len() < 2 {
+            self.show_toast(lang.toast_connect_need_two(), cx);
+            return;
+        }
+        // When selecting a locked group alongside other card(s)/group(s), collapse each locked
+        // group to one canonical anchor card so `L` connects whole groups instead of wiring
+        // members inside the group to one another.
+        let board = self.store.board();
+        let all_one_group = selection_shared_group(board, &self.editor.selected).is_some();
+        let nodes = if all_one_group {
+            raw_nodes
+        } else {
+            let mut seen_groups = std::collections::HashSet::new();
+            let mut collapsed = Vec::with_capacity(raw_nodes.len());
+            for nid in raw_nodes {
+                if let Some(gid) = board.node(nid).and_then(|n| n.group_id) {
+                    if seen_groups.insert(gid) {
+                        collapsed.push(lock_group_anchor_node(board, gid).unwrap_or(nid));
+                    }
+                } else {
+                    collapsed.push(nid);
+                }
+            }
+            collapsed
+        };
         if nodes.len() < 2 {
             self.show_toast(lang.toast_connect_need_two(), cx);
             return;
@@ -4438,20 +4448,63 @@ impl CanvasView {
                             f32::from(event.position.x),
                             f32::from(event.position.y),
                         ));
+                        let board = self.store.board();
                         let src = *from_node;
-                        *hover_target = self
-                            .store
-                            .board()
+                        let src_gid = board.node(src).and_then(|n| n.group_id);
+                        let node_hit = board
                             .nodes
                             .iter()
                             .rev()
                             .find(|n| {
                                 n.id != src
+                                    && !(src_gid.is_some() && n.group_id == src_gid)
                                     && self.node_rects_cache.get(&n.id).is_some_and(|&r| {
                                         point_in_rotated_rect(world_pt, r, n.rotation)
                                     })
                             })
-                            .map(|n| n.id);
+                            .map(|n| {
+                                n.group_id
+                                    .and_then(|gid| lock_group_anchor_node(board, gid))
+                                    .unwrap_or(n.id)
+                            });
+                        // Also allow dropping anywhere inside a locked group's union box or Frame title pill.
+                        *hover_target = node_hit.or_else(|| {
+                            let mut seen_groups = std::collections::HashSet::new();
+                            for f in board.frees.iter().rev() {
+                                let Some(gid) = f.group_id else {
+                                    continue;
+                                };
+                                if Some(gid) == src_gid {
+                                    continue;
+                                }
+                                if matches!(f.content, FreeContent::Frame { .. })
+                                    && crate::engine::frame_title_pill_rect(f)
+                                        .is_some_and(|p| p.contains(world_pt))
+                                {
+                                    return lock_group_anchor_node(board, gid);
+                                }
+                                if seen_groups.insert(gid)
+                                    && lock_group_bounds(board, &self.node_rects_cache, gid)
+                                        .is_some_and(|gb| gb.contains(world_pt))
+                                {
+                                    return lock_group_anchor_node(board, gid);
+                                }
+                            }
+                            for n in board.nodes.iter().rev() {
+                                let Some(gid) = n.group_id else {
+                                    continue;
+                                };
+                                if Some(gid) == src_gid || !seen_groups.insert(gid) {
+                                    continue;
+                                }
+                                if lock_group_bounds(board, &self.node_rects_cache, gid)
+                                    .is_some_and(|gb| gb.contains(world_pt))
+                                {
+                                    return lock_group_anchor_node(board, gid);
+                                }
+                            }
+                            None
+                        });
                     }
                     cx.notify();
                 }
@@ -4781,8 +4834,9 @@ impl CanvasView {
                 ..
             } => {
                 if !started {
-                    // Pure click on a port without dragging selects the node.
-                    self.editor.select_only(Selectable::Node(from_node));
+                    // Pure click on a port without dragging keeps the node (or its locked group) selected.
+                    let grp = expand_item_group(self.store.board(), Selectable::Node(from_node));
+                    self.editor.select_many(grp);
                 } else if let Some(target_id) = hover_target {
                     if self
                         .store
@@ -5351,14 +5405,16 @@ impl CanvasView {
         };
 
         let target_screen = cam.world_rect_to_screen(world_bounds);
-        // Only single-selected cards show floating connection ports; multi-select and edges sit snugly closer.
-        let port_clearance = if self.editor.single_selected_node().is_some() {
-            crate::engine::port_outset_screen_px(cam.s)
-                + crate::engine::port_diameter_screen_px(cam.s) * 0.5
-                + 6.0
-        } else {
-            10.0
-        };
+        // Leave clearance above the top floating connection port whenever ports are visible
+        // (single selected card or single selected lock-group).
+        let port_clearance =
+            if active_port_source(board, &self.node_rects_cache, &self.editor).is_some() {
+                crate::engine::port_outset_screen_px(cam.s)
+                    + crate::engine::port_diameter_screen_px(cam.s) * 0.5
+                    + 6.0
+            } else {
+                10.0
+            };
         let entity = cx.entity().downgrade();
         let e_style = entity.clone();
         let e_size = entity.clone();
@@ -5821,15 +5877,13 @@ impl Render for CanvasView {
             && self.editor.tool == EditTool::Select
         {
             let mut ports = Vec::new();
-            for node in &board.nodes {
-                if self.editor.ports_visible_for_node(node.id)
-                    && let Some(&rect) = self.node_rects_cache.get(&node.id)
-                {
-                    for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
-                        let pos = node_port_world_pos(rect, node.rotation, side, cam.s);
-                        let hovered = self.editor.hovered_port == Some((node.id, side));
-                        ports.push((pos, hovered));
-                    }
+            if let Some((anchor_id, rect, rotation)) =
+                active_port_source(board, &self.node_rects_cache, &self.editor)
+            {
+                for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+                    let pos = node_port_world_pos(rect, rotation, side, cam.s);
+                    let hovered = self.editor.hovered_port == Some((anchor_id, side));
+                    ports.push((pos, hovered));
                 }
             }
             (!ports.is_empty()).then(|| render_ports_layer(ports, cam, accent))
@@ -5847,12 +5901,22 @@ impl Render for CanvasView {
                 ..
             }) = self.drag
             && let Some(src_node) = board.node(from_node)
-            && let Some(&src_rect) = self.node_rects_cache.get(&from_node)
+            && let Some(&raw_src_rect) = self.node_rects_cache.get(&from_node)
         {
-            let from_world = node_port_world_pos(src_rect, src_node.rotation, from_side, cam.s);
+            let (src_rect, src_rot) = src_node
+                .group_id
+                .and_then(|gid| lock_group_bounds(board, &self.node_rects_cache, gid))
+                .map_or((raw_src_rect, src_node.rotation), |gb| (gb, 0.0));
+            let from_world = node_port_world_pos(src_rect, src_rot, from_side, cam.s);
             let to_screen = Point2::new(f32::from(current_screen.x), f32::from(current_screen.y));
             let target_info = hover_target.and_then(|tid| {
                 let tnode = board.node(tid)?;
+                if let Some(tgid) = tnode.group_id
+                    && tnode.group_id != src_node.group_id
+                    && let Some(gb) = lock_group_bounds(board, &self.node_rects_cache, tgid)
+                {
+                    return Some((gb, 0.0, 12.0));
+                }
                 let trect = *self.node_rects_cache.get(&tid)?;
                 let radius = match tnode.content {
                     NodeContent::Code { .. } => self.template.code_theme.outer_radius,

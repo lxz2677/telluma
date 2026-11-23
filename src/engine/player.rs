@@ -612,13 +612,13 @@ mod tests {
             .expect("guide frame");
         let frame_screen = cam2.world_rect_to_screen(free_visual_rect(frame));
         assert!(
-            frame_screen.y >= 40.0,
+            frame_screen.y >= 31.5,
             "frame title pill must not clip at top: y={}",
             frame_screen.y
         );
         assert!(
-            frame_screen.bottom() <= viewport.h - 70.0,
-            "frame bottom must clear HUD: bottom={}",
+            frame_screen.bottom() <= viewport.h - 31.5,
+            "frame bottom must stay inside safe vertical band: bottom={}",
             frame_screen.bottom()
         );
 

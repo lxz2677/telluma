@@ -147,11 +147,15 @@ pub enum HitTarget {
     Empty,
 }
 
-/// One alignment snap guide line (`#FF2D55`, 1 screen px) in world coordinates.
+/// One alignment or equal-spacing snap guide (`#FF2D55`, 1 screen px) in world coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SnapGuide {
     Vertical { x: f32, y1: f32, y2: f32 },
     Horizontal { y: f32, x1: f32, x2: f32 },
+    /// Equal horizontal gap ruler (`|———|`) spanning `x1..x2` at vertical position `y`.
+    SpacingX { x1: f32, x2: f32, y: f32 },
+    /// Equal vertical gap ruler (`|———|`) spanning `y1..y2` at horizontal position `x`.
+    SpacingY { y1: f32, y2: f32, x: f32 },
 }
 
 /// Outcome of [`compute_snap`]: adjusted world delta and visible alignment guides.
@@ -446,7 +450,32 @@ pub fn hit_test_frame(free: &FreeElement, world_pt: Point2, cam_s: f32) -> bool 
     !inner.contains(world_pt)
 }
 
-/// Hit-test visible connection ports on hovered / single-selected nodes (`13` screen px radius).
+/// If the current selection exposes 4 outer floating connection ports, return
+/// `(anchor_node_id, anchor_rect, rotation_deg)`:
+/// - Single selected card -> `(node.id, node_rect, node.rotation)`.
+/// - Single selected lock-group containing at least one card -> `(group_anchor_node, group_union_rect, 0.0)`.
+pub fn active_port_source(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    editor: &EditorState,
+) -> Option<(NodeId, Rect, f32)> {
+    if editor.selected_edge.is_some() {
+        return None;
+    }
+    if let Some(nid) = editor.single_selected_node() {
+        let node = board.node(nid)?;
+        let rect = *node_rects.get(&nid)?;
+        return Some((nid, rect, node.rotation));
+    }
+    if let Some(gid) = selection_shared_group(board, &editor.selected) {
+        let anchor_id = super::geometry::lock_group_anchor_node(board, gid)?;
+        let rect = super::geometry::lock_group_bounds(board, node_rects, gid)?;
+        return Some((anchor_id, rect, 0.0));
+    }
+    None
+}
+
+/// Hit-test visible connection ports on single-selected card or locked group (`13` screen px radius).
 pub fn hit_test_port(
     board: &Board,
     node_rects: &HashMap<NodeId, Rect>,
@@ -454,26 +483,19 @@ pub fn hit_test_port(
     world_pt: Point2,
     cam_s: f32,
 ) -> Option<(NodeId, Side)> {
+    let (anchor_id, rect, rotation) = active_port_source(board, node_rects, editor)?;
     let radius_sq = (port_hit_radius_screen_px(cam_s) / cam_s.max(0.05)).powi(2);
-    let mut best: Option<(f32, NodeId, Side)> = None;
+    let mut best: Option<(f32, Side)> = None;
 
-    for node in board.nodes.iter().rev() {
-        if !editor.ports_visible_for_node(node.id) {
-            continue;
-        }
-        let Some(&rect) = node_rects.get(&node.id) else {
-            continue;
-        };
-        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
-            let p = node_port_world_pos(rect, node.rotation, side, cam_s);
-            let d2 = (world_pt.x - p.x).powi(2) + (world_pt.y - p.y).powi(2);
-            if d2 <= radius_sq && best.is_none_or(|(bd, _, _)| d2 < bd) {
-                best = Some((d2, node.id, side));
-            }
+    for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+        let p = node_port_world_pos(rect, rotation, side, cam_s);
+        let d2 = (world_pt.x - p.x).powi(2) + (world_pt.y - p.y).powi(2);
+        if d2 <= radius_sq && best.is_none_or(|(bd, _)| d2 < bd) {
+            best = Some((d2, side));
         }
     }
 
-    best.map(|(_, nid, side)| (nid, side))
+    best.map(|(_, side)| (anchor_id, side))
 }
 
 /// Hit-test all edge curves (and their label pills) within `9` screen px (`docs/edit-mode.md`).
@@ -731,12 +753,16 @@ pub fn compute_snap(
     let dragged_set: HashSet<Selectable> = dragged_items.iter().copied().collect();
 
     // Collect candidate snap target rectangles (exclude dragged items and Shape elements).
+    // Equal-spacing snapping only considers unselected cards (`Node`s) so enclosing `Frame`s
+    // or free `Label`s never introduce spurious gap matches.
     let mut targets: Vec<Rect> = Vec::with_capacity(board.nodes.len() + board.frees.len());
+    let mut card_targets: Vec<Rect> = Vec::with_capacity(board.nodes.len());
     for node in &board.nodes {
         if !dragged_set.contains(&Selectable::Node(node.id))
             && let Some(&r) = node_rects.get(&node.id)
         {
             targets.push(r);
+            card_targets.push(r);
         }
     }
     for free in &board.frees {
@@ -785,8 +811,59 @@ pub fn compute_snap(
         }
     }
 
-    let dx = best_x.map_or(0.0, |(_, d, _, _)| d);
-    let dy = best_y.map_or(0.0, |(_, d, _, _)| d);
+    let edge_dx = best_x.map_or(0.0, |(_, d, _, _)| d);
+    let edge_dy = best_y.map_or(0.0, |(_, d, _, _)| d);
+
+    // Check equal-spacing snapping along X and Y (extend left/right, extend up/down, center between).
+    let spacing_x = find_equal_spacing_snap(
+        &card_targets,
+        Rect::new(
+            dragged_rect.x,
+            dragged_rect.y + edge_dy,
+            dragged_rect.w,
+            dragged_rect.h,
+        ),
+        threshold,
+        true,
+    );
+    let spacing_y = find_equal_spacing_snap(
+        &card_targets,
+        Rect::new(
+            dragged_rect.x + edge_dx,
+            dragged_rect.y,
+            dragged_rect.w,
+            dragged_rect.h,
+        ),
+        threshold,
+        false,
+    );
+
+    // Resolve each axis independently: pick whichever snap (edge or spacing) has smaller error.
+    let dx = match (best_x, &spacing_x) {
+        (Some((e_err, e_dx, _, _)), Some(sp)) => {
+            if sp.err < e_err {
+                sp.delta
+            } else {
+                e_dx
+            }
+        }
+        (Some((_, e_dx, _, _)), None) => e_dx,
+        (None, Some(sp)) => sp.delta,
+        (None, None) => 0.0,
+    };
+    let dy = match (best_y, &spacing_y) {
+        (Some((e_err, e_dy, _, _)), Some(sp)) => {
+            if sp.err < e_err {
+                sp.delta
+            } else {
+                e_dy
+            }
+        }
+        (Some((_, e_dy, _, _)), None) => e_dy,
+        (None, Some(sp)) => sp.delta,
+        (None, None) => 0.0,
+    };
+
     let snapped_rect = Rect::new(
         dragged_rect.x + dx,
         dragged_rect.y + dy,
@@ -794,19 +871,225 @@ pub fn compute_snap(
         dragged_rect.h,
     );
 
-    let mut guides = Vec::with_capacity(2);
-    if let Some((_, _, snap_x, target)) = best_x {
+    let mut guides = Vec::with_capacity(4);
+    if let Some((_, e_dx, snap_x, target)) = best_x
+        && (e_dx - dx).abs() <= 0.5
+    {
         let y1 = snapped_rect.y.min(target.y) - SNAP_GUIDE_EXTEND_PX;
         let y2 = snapped_rect.bottom().max(target.bottom()) + SNAP_GUIDE_EXTEND_PX;
         guides.push(SnapGuide::Vertical { x: snap_x, y1, y2 });
     }
-    if let Some((_, _, snap_y, target)) = best_y {
+    if let Some((_, e_dy, snap_y, target)) = best_y
+        && (e_dy - dy).abs() <= 0.5
+    {
         let x1 = snapped_rect.x.min(target.x) - SNAP_GUIDE_EXTEND_PX;
         let x2 = snapped_rect.right().max(target.right()) + SNAP_GUIDE_EXTEND_PX;
         guides.push(SnapGuide::Horizontal { y: snap_y, x1, x2 });
     }
+    if let Some(sp) = spacing_x
+        && (sp.delta - dx).abs() <= 0.5
+    {
+        emit_spacing_guides(&sp.chain, snapped_rect, true, &mut guides);
+    }
+    if let Some(sp) = spacing_y
+        && (sp.delta - dy).abs() <= 0.5
+    {
+        emit_spacing_guides(&sp.chain, snapped_rect, false, &mut guides);
+    }
 
     SnapResult { dx, dy, guides }
+}
+
+/// Candidate equal-spacing snap along one axis.
+///
+/// `chain` lists the ordered rectangles participating in the equal-gap run; `None` marks the
+/// dragged rectangle placeholder so guide coordinates can be finalized after both axes snap.
+struct SpacingSnap {
+    err: f32,
+    delta: f32,
+    chain: Vec<Option<Rect>>,
+}
+
+fn find_equal_spacing_snap(
+    targets: &[Rect],
+    dragged: Rect,
+    threshold: f32,
+    horizontal: bool,
+) -> Option<SpacingSnap> {
+    let start = |r: Rect| if horizontal { r.x } else { r.y };
+    let end = |r: Rect| if horizontal { r.right() } else { r.bottom() };
+    let len = |r: Rect| if horizontal { r.w } else { r.h };
+    let cross_overlaps = |a: Rect, b: Rect| {
+        if horizontal {
+            a.y < b.bottom() && a.bottom() > b.y
+        } else {
+            a.x < b.right() && a.right() > b.x
+        }
+    };
+
+    let band: Vec<Rect> = targets
+        .iter()
+        .copied()
+        .filter(|&r| cross_overlaps(r, dragged))
+        .collect();
+    if band.len() < 2 {
+        return None;
+    }
+
+    let nearest_before = |limit: f32, ref_rect: Rect| -> Option<Rect> {
+        band.iter()
+            .copied()
+            .filter(|&r| end(r) <= limit && cross_overlaps(r, ref_rect))
+            .max_by(|a, b| end(*a).total_cmp(&end(*b)))
+    };
+    let nearest_after = |limit: f32, ref_rect: Rect| -> Option<Rect> {
+        band.iter()
+            .copied()
+            .filter(|&r| start(r) >= limit && cross_overlaps(r, ref_rect))
+            .min_by(|a, b| start(*a).total_cmp(&start(*b)))
+    };
+
+    let extend_left = |mut rect: Rect, gap: f32| -> Vec<Option<Rect>> {
+        let mut prefix = Vec::new();
+        while let Some(prev) = nearest_before(start(rect) - 0.5, rect) {
+            let g = start(rect) - end(prev);
+            if (g - gap).abs() <= 0.5 {
+                prefix.push(Some(prev));
+                rect = prev;
+            } else {
+                break;
+            }
+        }
+        prefix.reverse();
+        prefix
+    };
+    let extend_right = |mut rect: Rect, gap: f32| -> Vec<Option<Rect>> {
+        let mut suffix = Vec::new();
+        while let Some(next) = nearest_after(end(rect) + 0.5, rect) {
+            let g = start(next) - end(rect);
+            if (g - gap).abs() <= 0.5 {
+                suffix.push(Some(next));
+                rect = next;
+            } else {
+                break;
+            }
+        }
+        suffix
+    };
+
+    let mut best: Option<SpacingSnap> = None;
+    let mut consider = |delta: f32, chain: Vec<Option<Rect>>| {
+        let err = delta.abs();
+        if err <= threshold && best.as_ref().is_none_or(|b| err < b.err) {
+            best = Some(SpacingSnap { err, delta, chain });
+        }
+    };
+
+    // Case 1: Extend right/down (`... — A — B — [D]`).
+    if let Some(b) = nearest_before(start(dragged) + threshold, dragged)
+        && let Some(a) = nearest_before(start(b) - 0.5, b)
+    {
+        let gap = start(b) - end(a);
+        if gap > 0.5 {
+            let delta = (end(b) + gap) - start(dragged);
+            if delta.abs() <= threshold {
+                let mut chain = extend_left(a, gap);
+                chain.push(Some(a));
+                chain.push(Some(b));
+                chain.push(None);
+                consider(delta, chain);
+            }
+        }
+    }
+
+    // Case 2: Extend left/up (`[D] — B — C — ...`).
+    if let Some(b) = nearest_after(end(dragged) - threshold, dragged)
+        && let Some(c) = nearest_after(end(b) + 0.5, b)
+    {
+        let gap = start(c) - end(b);
+        if gap > 0.5 {
+            let delta = (start(b) - gap - len(dragged)) - start(dragged);
+            if delta.abs() <= threshold {
+                let mut chain = vec![None, Some(b), Some(c)];
+                chain.extend(extend_right(c, gap));
+                consider(delta, chain);
+            }
+        }
+    }
+
+    // Case 3: Center between two neighbors (`... — A — [D] — C — ...`).
+    if let Some(a) = nearest_before(start(dragged) + threshold, dragged)
+        && let Some(c) = nearest_after(end(dragged) - threshold, dragged)
+    {
+        let total_space = start(c) - end(a);
+        let gap = (total_space - len(dragged)) * 0.5;
+        if gap > 0.5 {
+            let delta = (end(a) + gap) - start(dragged);
+            if delta.abs() <= threshold {
+                let mut chain = extend_left(a, gap);
+                chain.push(Some(a));
+                chain.push(None);
+                chain.push(Some(c));
+                chain.extend(extend_right(c, gap));
+                consider(delta, chain);
+            }
+        }
+    }
+
+    best
+}
+
+fn emit_spacing_guides(
+    chain: &[Option<Rect>],
+    snapped_dragged: Rect,
+    horizontal: bool,
+    guides: &mut Vec<SnapGuide>,
+) {
+    let resolved: Vec<Rect> = chain
+        .iter()
+        .map(|slot| slot.unwrap_or(snapped_dragged))
+        .collect();
+    if resolved.len() < 2 {
+        return;
+    }
+
+    // Prefer one unified cross-axis line across all participating cards when their bands overlap.
+    let shared_cross = if horizontal {
+        let top = resolved.iter().map(|r| r.y).fold(f32::NEG_INFINITY, f32::max);
+        let bot = resolved.iter().map(|r| r.bottom()).fold(f32::INFINITY, f32::min);
+        (top < bot).then_some((top + bot) * 0.5)
+    } else {
+        let left = resolved.iter().map(|r| r.x).fold(f32::NEG_INFINITY, f32::max);
+        let right = resolved.iter().map(|r| r.right()).fold(f32::INFINITY, f32::min);
+        (left < right).then_some((left + right) * 0.5)
+    };
+
+    for pair in resolved.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if horizontal {
+            let x1 = a.right();
+            let x2 = b.x;
+            if x2 - x1 > 0.5 {
+                let y = shared_cross.unwrap_or_else(|| {
+                    let top = a.y.max(b.y);
+                    let bot = a.bottom().min(b.bottom());
+                    (top + bot) * 0.5
+                });
+                guides.push(SnapGuide::SpacingX { x1, x2, y });
+            }
+        } else {
+            let y1 = a.bottom();
+            let y2 = b.y;
+            if y2 - y1 > 0.5 {
+                let x = shared_cross.unwrap_or_else(|| {
+                    let left = a.x.max(b.x);
+                    let right = a.right().min(b.right());
+                    (left + right) * 0.5
+                });
+                guides.push(SnapGuide::SpacingY { y1, y2, x });
+            }
+        }
+    }
 }
 
 /// Compute a resized rectangle from `initial` given pointer delta `(dx, dy)` on `handle`.
@@ -1560,6 +1843,28 @@ mod tests {
             HitTarget::Port(n0, Side::Right)
         );
 
+        // Locking a Frame + 2 cards exposes 4 floating ports on the outer union bounds of the group.
+        let gid = uuid::Uuid::from_u128(999);
+        let mut locked_board = board.clone();
+        for n in &mut locked_board.nodes {
+            if n.id == n0 || n.id == n1 {
+                n.group_id = Some(gid);
+            }
+        }
+        if let Some(f) = locked_board.frees.first_mut() {
+            f.group_id = Some(gid);
+        }
+        let mut locked_ed = EditorState::new();
+        locked_ed.select_many(expand_item_group(&locked_board, Selectable::Node(n0)));
+        let (anchor, grp_rect, rot) =
+            active_port_source(&locked_board, &rects, &locked_ed).expect("locked group ports");
+        assert_eq!(rot, 0.0);
+        let grp_right = node_port_world_pos(grp_rect, 0.0, Side::Right, cam.s);
+        assert_eq!(
+            hit_test(&locked_board, &rects, &edges, &locked_ed, cam, grp_right),
+            HitTarget::Port(anchor, Side::Right)
+        );
+
         // Clicking center of rotated sticky note hits n1.
         let sticky_center = rects[&n1].center();
         assert_eq!(
@@ -1671,6 +1976,137 @@ mod tests {
             false,
         );
         assert_eq!(near_shape, SnapResult::default());
+    }
+
+    #[test]
+    fn equal_spacing_snaps_horizontal_vertical_and_centered_with_guides() {
+        let make_node = |idx: u128, x: f32, y: f32, w: f32, h: f32| Node {
+            id: sample_node_id(idx),
+            x,
+            y,
+            w,
+            min_h: h,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Sticky {
+                markdown: format!("# N{idx}"),
+            },
+        };
+        let mut board = Board::empty(crate::model::TemplateId::Beige);
+        // Three cards in a row with different widths: A=[0..100], B=[140..280] (gap AB=40), C dragged.
+        let a = make_node(1, 0.0, 100.0, 100.0, 120.0);
+        let b = make_node(2, 140.0, 100.0, 140.0, 120.0);
+        let c = make_node(3, 500.0, 100.0, 110.0, 120.0);
+        // Enclosing Frame should be ignored by equal-spacing calculations.
+        let frame = FreeElement {
+            id: sample_free_id(9),
+            x: -40.0,
+            y: 60.0,
+            w: 700.0,
+            h: 200.0,
+            group_id: None,
+            content: FreeContent::Frame {
+                title: "Group".into(),
+            },
+        };
+        board.nodes = vec![a.clone(), b.clone(), c.clone()];
+        board.frees = vec![frame];
+        let rects = sample_rects(&board);
+
+        // 1) Extend right (`A — B — [C]`): B.right=280, desired C.x=320; drag C to (323, 102).
+        // Y also snaps top edge to 100 (dy=-2) while X snaps equal spacing (dx=-3).
+        let res_right = compute_snap(
+            &board,
+            &rects,
+            &[Selectable::Node(c.id)],
+            Rect::new(323.0, 102.0, 110.0, 120.0),
+            1.0,
+            false,
+        );
+        assert!((res_right.dx - (-3.0)).abs() < 1e-4);
+        assert!((res_right.dy - (-2.0)).abs() < 1e-4);
+        assert!(res_right.guides.contains(&SnapGuide::SpacingX {
+            x1: 100.0,
+            x2: 140.0,
+            y: 160.0,
+        }));
+        assert!(res_right.guides.contains(&SnapGuide::SpacingX {
+            x1: 280.0,
+            x2: 320.0,
+            y: 160.0,
+        }));
+
+        // 2) Extend left (`[C] — A — B`): A.x=0, gap AB=40, C.w=110 -> desired C.x=-150.
+        let res_left = compute_snap(
+            &board,
+            &rects,
+            &[Selectable::Node(c.id)],
+            Rect::new(-147.0, 100.0, 110.0, 120.0),
+            1.0,
+            false,
+        );
+        assert!((res_left.dx - (-3.0)).abs() < 1e-4);
+        assert!(res_left.guides.contains(&SnapGuide::SpacingX {
+            x1: -40.0,
+            x2: 0.0,
+            y: 160.0,
+        }));
+        assert!(res_left.guides.contains(&SnapGuide::SpacingX {
+            x1: 100.0,
+            x2: 140.0,
+            y: 160.0,
+        }));
+
+        // 3) Center between (`A — [B] — C`): A=[0..100], C=[300..410], B.w=120 -> space=200, gap=40 -> B.x=140.
+        let c_fixed = make_node(3, 300.0, 100.0, 110.0, 120.0);
+        board.nodes = vec![a.clone(), make_node(2, 144.0, 100.0, 120.0, 120.0), c_fixed];
+        let rects_mid = sample_rects(&board);
+        let res_mid = compute_snap(
+            &board,
+            &rects_mid,
+            &[Selectable::Node(b.id)],
+            Rect::new(144.0, 100.0, 120.0, 120.0),
+            1.0,
+            false,
+        );
+        assert!((res_mid.dx - (-4.0)).abs() < 1e-4);
+        assert!(res_mid.guides.contains(&SnapGuide::SpacingX {
+            x1: 100.0,
+            x2: 140.0,
+            y: 160.0,
+        }));
+        assert!(res_mid.guides.contains(&SnapGuide::SpacingX {
+            x1: 260.0,
+            x2: 300.0,
+            y: 160.0,
+        }));
+
+        // 4) Vertical extend down (`A / B / [C]`): A.y=0..100, B.y=130..230 (gap=30), C dragged to y=264 -> snaps to 260.
+        let va = make_node(1, 100.0, 0.0, 200.0, 100.0);
+        let vb = make_node(2, 100.0, 130.0, 200.0, 100.0);
+        let vc = make_node(3, 100.0, 264.0, 200.0, 100.0);
+        board.nodes = vec![va, vb, vc.clone()];
+        let vrects = sample_rects(&board);
+        let res_v = compute_snap(
+            &board,
+            &vrects,
+            &[Selectable::Node(vc.id)],
+            Rect::new(100.0, 264.0, 200.0, 100.0),
+            1.0,
+            false,
+        );
+        assert!((res_v.dy - (-4.0)).abs() < 1e-4);
+        assert!(res_v.guides.contains(&SnapGuide::SpacingY {
+            y1: 100.0,
+            y2: 130.0,
+            x: 200.0,
+        }));
+        assert!(res_v.guides.contains(&SnapGuide::SpacingY {
+            y1: 230.0,
+            y2: 260.0,
+            x: 200.0,
+        }));
     }
 
     #[test]

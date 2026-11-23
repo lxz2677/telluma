@@ -379,13 +379,12 @@ fn layout_markdown_blocks(
     let mut has_prev_block = false;
 
     let item_x_off = m.list_number_width + m.list_number_gap;
-    let item_w = (m.inner_w - item_x_off).max(20.0);
     let list_lh = m.body_size * m.list_line_height;
 
     for block in parse_card_markdown(markdown) {
         let is_list = matches!(
             block,
-            MarkdownBlock::BulletItem(_)
+            MarkdownBlock::BulletItem { .. }
                 | MarkdownBlock::OrderedItem { .. }
                 | MarkdownBlock::ChecklistItem { .. }
         );
@@ -479,6 +478,36 @@ fn layout_markdown_blocks(
                     text: sub,
                     mono: false,
                     font_size: h2_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    spans: Vec::new(),
+                });
+                y += h;
+            }
+            MarkdownBlock::Heading3(h3) => {
+                let h3_size = (m.title_size * 0.64).max(m.body_size + 1.0);
+                let lh = h3_size * m.title_line_height;
+                let (_, h) = measure_text_block(&TextRasterSpec {
+                    text: &h3,
+                    mono: false,
+                    font_size: h3_size,
+                    font_weight: m.title_weight.0,
+                    line_height: lh,
+                    color: m.title_color,
+                    max_width: Some(m.inner_w),
+                    spans: &[],
+                    scale: STANDARD_RASTER_SCALE,
+                });
+                base_ops.push(DrawOp::Text {
+                    x: m.x,
+                    y,
+                    max_width: Some(m.inner_w),
+                    clip_width: None,
+                    align: DrawTextAlign::Left,
+                    text: h3,
+                    mono: false,
+                    font_size: h3_size,
                     font_weight: m.title_weight.0,
                     line_height: lh,
                     color: m.title_color,
@@ -704,7 +733,9 @@ fn layout_markdown_blocks(
                 });
                 y += h;
             }
-            MarkdownBlock::BulletItem(text) => {
+            MarkdownBlock::BulletItem { indent, text } => {
+                let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
+                let row_item_w = (m.inner_w - sub_indent - item_x_off).max(20.0);
                 let (plain, spans, raw_links) =
                     build_inline_spans(&text, m.body_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
@@ -716,7 +747,7 @@ fn layout_markdown_blocks(
                         font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: m.body_color,
-                        max_width: Some(item_w),
+                        max_width: Some(row_item_w),
                         spans: &spans,
                         scale: STANDARD_RASTER_SCALE,
                     },
@@ -727,18 +758,18 @@ fn layout_markdown_blocks(
                 for (q_idx, r) in hit_rects {
                     if let Some((_, url)) = raw_links.get(q_idx) {
                         links.push((
-                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            Rect::new(m.x + sub_indent + item_x_off + r.x, y + r.y, r.w, r.h),
                             url.clone(),
                         ));
                     }
                 }
                 base_ops.push(DrawOp::Text {
-                    x: m.x + 2.0,
+                    x: m.x + sub_indent + 2.0,
                     y,
                     max_width: None,
                     clip_width: Some(m.list_number_width),
                     align: DrawTextAlign::Left,
-                    text: "•".into(),
+                    text: if indent > 0 { "◦" } else { "•" }.into(),
                     mono: false,
                     font_size: m.body_size,
                     font_weight: FontWeight::SEMIBOLD.0,
@@ -747,9 +778,9 @@ fn layout_markdown_blocks(
                     spans: Vec::new(),
                 });
                 base_ops.push(DrawOp::Text {
-                    x: m.x + item_x_off,
+                    x: m.x + sub_indent + item_x_off,
                     y,
-                    max_width: Some(item_w),
+                    max_width: Some(row_item_w),
                     clip_width: None,
                     align: DrawTextAlign::Left,
                     text: plain,
@@ -762,7 +793,13 @@ fn layout_markdown_blocks(
                 });
                 y += row_h;
             }
-            MarkdownBlock::OrderedItem { number, text } => {
+            MarkdownBlock::OrderedItem {
+                indent,
+                number,
+                text,
+            } => {
+                let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
+                let row_item_w = (m.inner_w - sub_indent - item_x_off).max(20.0);
                 let (plain, spans, raw_links) =
                     build_inline_spans(&text, m.body_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
@@ -774,7 +811,7 @@ fn layout_markdown_blocks(
                         font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: m.body_color,
-                        max_width: Some(item_w),
+                        max_width: Some(row_item_w),
                         spans: &spans,
                         scale: STANDARD_RASTER_SCALE,
                     },
@@ -785,13 +822,13 @@ fn layout_markdown_blocks(
                 for (q_idx, r) in hit_rects {
                     if let Some((_, url)) = raw_links.get(q_idx) {
                         links.push((
-                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            Rect::new(m.x + sub_indent + item_x_off + r.x, y + r.y, r.w, r.h),
                             url.clone(),
                         ));
                     }
                 }
                 base_ops.push(DrawOp::Text {
-                    x: m.x,
+                    x: m.x + sub_indent,
                     y: y + 0.5,
                     max_width: None,
                     clip_width: Some(m.list_number_width),
@@ -805,9 +842,9 @@ fn layout_markdown_blocks(
                     spans: Vec::new(),
                 });
                 base_ops.push(DrawOp::Text {
-                    x: m.x + item_x_off,
+                    x: m.x + sub_indent + item_x_off,
                     y,
-                    max_width: Some(item_w),
+                    max_width: Some(row_item_w),
                     clip_width: None,
                     align: DrawTextAlign::Left,
                     text: plain,
@@ -820,7 +857,13 @@ fn layout_markdown_blocks(
                 });
                 y += row_h;
             }
-            MarkdownBlock::ChecklistItem { checked, text } => {
+            MarkdownBlock::ChecklistItem {
+                indent,
+                checked,
+                text,
+            } => {
+                let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
+                let row_item_w = (m.inner_w - sub_indent - item_x_off).max(20.0);
                 let text_color = if checked {
                     [
                         m.body_color[0],
@@ -842,7 +885,7 @@ fn layout_markdown_blocks(
                         font_weight: FontWeight::MEDIUM.0,
                         line_height: list_lh,
                         color: text_color,
-                        max_width: Some(item_w),
+                        max_width: Some(row_item_w),
                         spans: &spans,
                         scale: STANDARD_RASTER_SCALE,
                     },
@@ -853,7 +896,7 @@ fn layout_markdown_blocks(
                 for (q_idx, r) in hit_rects {
                     if let Some((_, url)) = raw_links.get(q_idx) {
                         links.push((
-                            Rect::new(m.x + item_x_off + r.x, y + r.y, r.w, r.h),
+                            Rect::new(m.x + sub_indent + item_x_off + r.x, y + r.y, r.w, r.h),
                             url.clone(),
                         ));
                     }
@@ -863,7 +906,7 @@ fn layout_markdown_blocks(
                 let box_y = y + (list_lh - box_sz) * 0.5;
                 if checked {
                     base_ops.push(DrawOp::RoundedRect {
-                        x: m.x,
+                        x: m.x + sub_indent,
                         y: box_y,
                         w: box_sz,
                         h: box_sz,
@@ -880,7 +923,7 @@ fn layout_markdown_blocks(
                     };
                     let check_size = (box_sz * 0.72).max(9.0);
                     base_ops.push(DrawOp::Text {
-                        x: m.x + (box_sz - check_size * 0.72) * 0.5,
+                        x: m.x + sub_indent + (box_sz - check_size * 0.72) * 0.5,
                         y: box_y + (box_sz - check_size) * 0.5 - 0.5,
                         max_width: None,
                         clip_width: Some(box_sz),
@@ -901,7 +944,7 @@ fn layout_markdown_blocks(
                         (m.tag_color[3] * 0.65).max(0.4),
                     ];
                     base_ops.push(DrawOp::RoundedRect {
-                        x: m.x,
+                        x: m.x + sub_indent,
                         y: box_y,
                         w: box_sz,
                         h: box_sz,
@@ -912,9 +955,9 @@ fn layout_markdown_blocks(
                 }
 
                 base_ops.push(DrawOp::Text {
-                    x: m.x + item_x_off,
+                    x: m.x + sub_indent + item_x_off,
                     y,
-                    max_width: Some(item_w),
+                    max_width: Some(row_item_w),
                     clip_width: None,
                     align: DrawTextAlign::Left,
                     text: plain,

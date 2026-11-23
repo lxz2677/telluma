@@ -25,10 +25,10 @@ Always call `list_templates` before creating your first board in a session. Read
 ### 2. Plan the Narrative Arc, Layout, and Pacing
 - Classic 5-beat teaching arc:
   **Opening Hook (`size: "l"`) → Core Problem / Tension → Structured Breakdown (parallel cards grouped into one step + optional `frame`) → Core Mechanism / Short Code Example → Summary & Takeaway**.
-- Choose `layout` intentionally to match the content shape:
-  - `flow_horizontal` *(default)*: Left-to-right progression—best for workflows, tutorials, timelines, and causal chains.
-  - `flow_vertical`: Top-to-bottom progression—best for layered architectures, system stacks, and top-down decompositions.
-  - `radial`: **360° center-outward diffusion**—Step 0 sits dead-center at `(0, 0)` and subsequent steps radiate clockwise around an ellipse with automatic collision avoidance. Best for "one core concept with N pillars / perspectives / comparisons / feature overview".
+- Choose `layout` intentionally to match both the content shape and Telluma's **16:9 widescreen** playback viewport:
+  - `flow_vertical`: Top-to-bottom progression where cards inside a multi-card step sit **side-by-side horizontally**—strongly recommended whenever the deck has multi-card comparison/branch/parallel-module steps (2–3 rich cards revealed together), as well as layered architectures and top-down decompositions, because side-by-side cards fill the 16:9 screen much larger and keep arrows non-crossing.
+  - `flow_horizontal` *(default)*: Left-to-right progression—best for workflows, tutorials, timelines, and causal chains made mostly of single-card steps (or very compact 2-card steps). Avoid stacking tall 4+ bullet cards vertically in one step under `flow_horizontal`, or split them into sequential steps / switch to `flow_vertical`.
+  - `radial`: **360° center-outward diffusion**—Step 0 sits dead-center at `(0, 0)` and subsequent steps radiate clockwise around an ellipse with automatic collision avoidance and 16:9-optimal multi-card packing. Best for "one core concept with N pillars / perspectives / comparisons / feature overview".
   - `manual`: Only when the user explicitly requests exact coordinates or fine-grained manual positioning.
 
 ### 3. Choose the Save Path Deliberately (`create_board`)
@@ -61,7 +61,7 @@ When calling `create_board`:
 - Aim for **6–12 cards across 5–9 playback steps** for a typical explanation (scale proportionally for deeper topics).
 
 ### 2. Use Card Types & Extended Markdown Purposefully
-- `text` cards support: `> eyebrow tag`, `# H1`, `## H2`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, `- ` bullet list, `1. ` ordered list, `- [ ]` / `- [x]` checklist, `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
+- `text` cards support: `> eyebrow tag`, `# H1`, `## H2`, `### H3`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, 2-level lists (`- ` / `  - ` bullet list, `1. ` / `  1. ` ordered list, `- [ ]` / `  - [x]` checklist—nested items indented by 2 spaces or a Tab, freely mixable across levels), `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
   - Use `> eyebrow` to signal role or phase (e.g., `> Problem`, `> Step 1`, `> Architecture`).
   - Use `==highlight==` sparingly on the single most important phrase (3–5 words).
   - Use `~~old approach~~` beside the new approach for instant contrast.

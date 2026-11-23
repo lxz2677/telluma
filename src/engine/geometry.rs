@@ -133,30 +133,136 @@ pub fn node_rects_from_min_h(board: &Board) -> HashMap<NodeId, Rect> {
         .collect()
 }
 
+/// Compute the union bounding box of all members (cards + free elements) in lock-group `group_id`.
+pub fn lock_group_bounds(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    group_id: uuid::Uuid,
+) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    let mut expand = |r: Rect| {
+        bounds = Some(match bounds {
+            None => r,
+            Some(acc) => acc.union(r),
+        });
+    };
+    for node in &board.nodes {
+        if node.group_id == Some(group_id)
+            && let Some(&r) = node_rects.get(&node.id)
+        {
+            expand(r);
+        }
+    }
+    for free in &board.frees {
+        if free.group_id == Some(group_id) {
+            expand(Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0)));
+        }
+    }
+    bounds
+}
+
+/// Return the canonical representative card for lock-group `group_id`.
+///
+/// Prefers the member card appearing earliest in `board.steps` so edges pointing to the locked
+/// group reveal as soon as the group first enters playback; falls back to the first member card.
+pub fn lock_group_anchor_node(board: &Board, group_id: uuid::Uuid) -> Option<NodeId> {
+    for step in &board.steps {
+        for &nid in step {
+            if board.node(nid).is_some_and(|n| n.group_id == Some(group_id)) {
+                return Some(nid);
+            }
+        }
+    }
+    board
+        .nodes
+        .iter()
+        .find(|n| n.group_id == Some(group_id))
+        .map(|n| n.id)
+}
+
 /// Compute world-space geometry for all edges in `board` using the current `node_rects`.
 ///
-/// Endpoints sharing the same `(NodeId, ResolvedSide)` are evenly spread across `0.25..=0.75`
-/// ordered by the opposite node's center coordinate (`docs/play-mode.md`).
+/// Endpoints sharing the same `(endpoint, ResolvedSide)` are evenly spread across `0.25..=0.75`
+/// ordered by the opposite endpoint's center coordinate (`docs/play-mode.md`).
+/// When an edge connects a card inside a lock-group to a card outside that lock-group, the locked
+/// endpoint anchors cleanly to the outer union bounding box of the entire lock-group.
 pub fn compute_edges(board: &Board, node_rects: &HashMap<NodeId, Rect>) -> Vec<EdgeGeometry> {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum EndpointKey {
+        Node(NodeId),
+        Group(uuid::Uuid),
+    }
+
+    // Precompute union bounds for every lock-group present on the board.
+    let mut group_bounds: HashMap<uuid::Uuid, Rect> = HashMap::new();
+    for node in &board.nodes {
+        if let Some(gid) = node.group_id
+            && let Some(&r) = node_rects.get(&node.id)
+        {
+            group_bounds
+                .entry(gid)
+                .and_modify(|acc| *acc = acc.union(r))
+                .or_insert(r);
+        }
+    }
+    for free in &board.frees {
+        if let Some(gid) = free.group_id {
+            let r = Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0));
+            group_bounds
+                .entry(gid)
+                .and_modify(|acc| *acc = acc.union(r))
+                .or_insert(r);
+        }
+    }
+
+    let node_group = |nid: NodeId| board.node(nid).and_then(|n| n.group_id);
+
     // 1. Resolve concrete sides for every edge whose endpoints exist in `node_rects`.
     struct ResolvedEdge {
         edge_index: usize,
         edge_id: EdgeId,
-        from: NodeId,
-        to: NodeId,
+        from_key: EndpointKey,
+        to_key: EndpointKey,
+        from_rect: Rect,
+        to_rect: Rect,
         from_side: ResolvedSide,
         to_side: ResolvedSide,
     }
 
     let mut resolved = Vec::with_capacity(board.edges.len());
     for (edge_index, edge) in board.edges.iter().enumerate() {
-        let (Some(&a), Some(&b)) = (node_rects.get(&edge.from), node_rects.get(&edge.to)) else {
+        let (Some(&raw_a), Some(&raw_b)) = (node_rects.get(&edge.from), node_rects.get(&edge.to))
+        else {
             continue;
         };
+        let from_gid = node_group(edge.from);
+        let to_gid = node_group(edge.to);
+        let same_group = from_gid.is_some() && from_gid == to_gid;
+
+        let (from_key, a) = if !same_group
+            && let Some(gid) = from_gid
+            && let Some(&gb) = group_bounds.get(&gid)
+        {
+            (EndpointKey::Group(gid), gb)
+        } else {
+            (EndpointKey::Node(edge.from), raw_a)
+        };
+        let (to_key, b) = if !same_group
+            && let Some(gid) = to_gid
+            && let Some(&gb) = group_bounds.get(&gid)
+        {
+            (EndpointKey::Group(gid), gb)
+        } else {
+            (EndpointKey::Node(edge.to), raw_b)
+        };
+
         let (from_side, to_side) = resolve_sides(
+            board,
             edge.from,
+            if same_group { None } else { from_gid },
             a,
             edge.to,
+            if same_group { None } else { to_gid },
             b,
             edge.from_side,
             edge.to_side,
@@ -165,14 +271,16 @@ pub fn compute_edges(board: &Board, node_rects: &HashMap<NodeId, Rect>) -> Vec<E
         resolved.push(ResolvedEdge {
             edge_index,
             edge_id: edge.id,
-            from: edge.from,
-            to: edge.to,
+            from_key,
+            to_key,
+            from_rect: a,
+            to_rect: b,
             from_side,
             to_side,
         });
     }
 
-    // 2. Group all endpoints (both outgoing and incoming) by `(node_id, side)`.
+    // 2. Group all endpoints (both outgoing and incoming) by `(endpoint_key, side)`.
     #[derive(Clone, Copy)]
     struct SideSlotRef {
         resolved_idx: usize,
@@ -181,18 +289,16 @@ pub fn compute_edges(board: &Board, node_rects: &HashMap<NodeId, Rect>) -> Vec<E
         edge_index: usize,
     }
 
-    let mut side_groups: HashMap<(NodeId, ResolvedSide), Vec<SideSlotRef>> = HashMap::new();
+    let mut side_groups: HashMap<(EndpointKey, ResolvedSide), Vec<SideSlotRef>> = HashMap::new();
     for (resolved_idx, r) in resolved.iter().enumerate() {
-        let a = node_rects[&r.from];
-        let b = node_rects[&r.to];
-        let pa = r.from_side.anchor_point(a, 0.5);
-        let pb = r.to_side.anchor_point(b, 0.5);
+        let pa = r.from_side.anchor_point(r.from_rect, 0.5);
+        let pb = r.to_side.anchor_point(r.to_rect, 0.5);
 
         // Sort slots on each side by outward polar angle `atan2(dot(v, tangent), dot(v, normal))`
         // toward the opposite endpoint's side anchor. This planar circular ordering minimizes edge
         // crossings uniformly across all 4 sides and all 360-degree relative positions.
         side_groups
-            .entry((r.from, r.from_side))
+            .entry((r.from_key, r.from_side))
             .or_default()
             .push(SideSlotRef {
                 resolved_idx,
@@ -202,7 +308,7 @@ pub fn compute_edges(board: &Board, node_rects: &HashMap<NodeId, Rect>) -> Vec<E
             });
 
         side_groups
-            .entry((r.to, r.to_side))
+            .entry((r.to_key, r.to_side))
             .or_default()
             .push(SideSlotRef {
                 resolved_idx,
@@ -244,8 +350,8 @@ pub fn compute_edges(board: &Board, node_rects: &HashMap<NodeId, Rect>) -> Vec<E
         .iter()
         .enumerate()
         .map(|(idx, r)| {
-            let a = node_rects[&r.from];
-            let b = node_rects[&r.to];
+            let a = r.from_rect;
+            let b = r.to_rect;
             let p = r.from_side.anchor_point(a, from_ratios[idx]);
             let q = r.to_side.anchor_point(b, to_ratios[idx]);
             let np = r.from_side.normal();
@@ -326,10 +432,14 @@ pub fn nearest_node_for_free(
     best.map(|(id, _)| id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_sides(
+    board: &Board,
     from_id: NodeId,
+    from_gid: Option<uuid::Uuid>,
     a: Rect,
     to_id: NodeId,
+    to_gid: Option<uuid::Uuid>,
     b: Rect,
     from_pref: Side,
     to_pref: Side,
@@ -356,17 +466,21 @@ fn resolve_sides(
     // Obstacle-aware auto side selection: if a third card directly blocks the natural exit or
     // entry face (e.g., dragging a target below a vertical stack), reroute to an open orthogonal
     // face so the curve arches cleanly around the stack instead of plunging through neighbors.
-    if from_pref == Side::Auto && is_side_blocked(from_id, a, auto_from, to_id, node_rects) {
+    if from_pref == Side::Auto
+        && is_side_blocked(board, from_id, from_gid, a, auto_from, to_id, to_gid, node_rects)
+    {
         for alt in orthogonal_alternatives(auto_from, dx, dy) {
-            if !is_side_blocked(from_id, a, alt, to_id, node_rects) {
+            if !is_side_blocked(board, from_id, from_gid, a, alt, to_id, to_gid, node_rects) {
                 auto_from = alt;
                 break;
             }
         }
     }
-    if to_pref == Side::Auto && is_side_blocked(to_id, b, auto_to, from_id, node_rects) {
+    if to_pref == Side::Auto
+        && is_side_blocked(board, to_id, to_gid, b, auto_to, from_id, from_gid, node_rects)
+    {
         for alt in orthogonal_alternatives(auto_to, -dx, -dy) {
-            if !is_side_blocked(to_id, b, alt, from_id, node_rects) {
+            if !is_side_blocked(board, to_id, to_gid, b, alt, from_id, from_gid, node_rects) {
                 auto_to = alt;
                 break;
             }
@@ -416,11 +530,15 @@ fn orthogonal_alternatives(
 }
 
 /// Check whether any third node sits directly in front of `rect`'s `side` exit/entry corridor.
+#[allow(clippy::too_many_arguments)]
 fn is_side_blocked(
+    board: &Board,
     owner_id: NodeId,
+    owner_gid: Option<uuid::Uuid>,
     rect: Rect,
     side: ResolvedSide,
     other_endpoint_id: NodeId,
+    other_gid: Option<uuid::Uuid>,
     node_rects: &HashMap<NodeId, Rect>,
 ) -> bool {
     const PROBE_DEPTH: f32 = 84.0;
@@ -454,7 +572,16 @@ fn is_side_blocked(
     };
 
     node_rects.iter().any(|(&id, &other)| {
-        id != owner_id && id != other_endpoint_id && rects_intersect(probe, other)
+        if id == owner_id || id == other_endpoint_id {
+            return false;
+        }
+        let nid_gid = board.node(id).and_then(|n| n.group_id);
+        if (owner_gid.is_some() && nid_gid == owner_gid)
+            || (other_gid.is_some() && nid_gid == other_gid)
+        {
+            return false;
+        }
+        rects_intersect(probe, other)
     })
 }
 
@@ -636,5 +763,104 @@ mod tests {
             from_brain.arrow[0].x,
             from_tools.arrow[0].x
         );
+    }
+
+    #[test]
+    fn locked_group_edges_anchor_to_outer_group_bounds_while_internal_edges_stay_per_card() {
+        use crate::model::{Edge, EdgeId, FreeContent, FreeElement, Node, NodeContent, StyleId, TemplateId};
+
+        let gid = uuid::Uuid::from_u128(777);
+        let mut board = Board::empty(TemplateId::Beige);
+        let img1 = Node {
+            id: sample_node_id(1),
+            x: 100.0,
+            y: 100.0,
+            w: 200.0,
+            min_h: 120.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: Some(gid),
+            content: NodeContent::Sticky {
+                markdown: "Img 1".into(),
+            },
+        };
+        let img2 = Node {
+            id: sample_node_id(2),
+            x: 100.0,
+            y: 260.0,
+            w: 200.0,
+            min_h: 120.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: Some(gid),
+            content: NodeContent::Sticky {
+                markdown: "Img 2".into(),
+            },
+        };
+        let frame = FreeElement {
+            id: sample_free_id(1),
+            x: 80.0,
+            y: 80.0,
+            w: 240.0,
+            h: 320.0, // union rect: x=80..320, y=80..400 (mid y = 240)
+            group_id: Some(gid),
+            content: FreeContent::Frame {
+                title: "分组".into(),
+            },
+        };
+        let outside = Node {
+            id: sample_node_id(3),
+            x: 520.0,
+            y: 180.0,
+            w: 200.0,
+            min_h: 120.0, // mid y = 240
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Sticky {
+                markdown: "Next".into(),
+            },
+        };
+        board.nodes = vec![img1, img2, outside];
+        board.frees = vec![frame];
+        board.steps = vec![vec![sample_node_id(1), sample_node_id(2)], vec![sample_node_id(3)]];
+        let ext_edge_id = EdgeId::from_u128(10);
+        let int_edge_id = EdgeId::from_u128(11);
+        board.edges = vec![
+            Edge {
+                id: ext_edge_id,
+                from: sample_node_id(1),
+                to: sample_node_id(3),
+                label: String::new(),
+                from_side: Side::Auto,
+                to_side: Side::Auto,
+            },
+            Edge {
+                id: int_edge_id,
+                from: sample_node_id(1),
+                to: sample_node_id(2),
+                label: String::new(),
+                from_side: Side::Auto,
+                to_side: Side::Auto,
+            },
+        ];
+
+        let rects = node_rects_from_min_h(&board);
+        let gb = lock_group_bounds(&board, &rects, gid).expect("group bounds");
+        assert_eq!(gb, Rect::new(80.0, 80.0, 240.0, 320.0));
+        assert_eq!(lock_group_anchor_node(&board, gid), Some(sample_node_id(1)));
+
+        let geos = compute_edges(&board, &rects);
+        let ext = geos.iter().find(|g| g.edge_id == ext_edge_id).unwrap();
+        // External edge starts at group's outer right edge (320 + 10 = 330) and vertical midpoint (240)!
+        assert_eq!(ext.from_side, ResolvedSide::Right);
+        assert!((ext.start.x - 330.0).abs() < 1e-3);
+        assert!((ext.start.y - 240.0).abs() < 1e-3);
+
+        // Internal edge between img1 and img2 still uses individual card bounds (Bottom -> Top).
+        let internal = geos.iter().find(|g| g.edge_id == int_edge_id).unwrap();
+        assert_eq!(internal.from_side, ResolvedSide::Bottom);
+        assert_eq!(internal.to_side, ResolvedSide::Top);
+        assert!((internal.start.y - 230.0).abs() < 1e-3);
     }
 }

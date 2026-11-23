@@ -450,7 +450,7 @@ pub fn render_fg_frees_layer(
     container.into_any_element()
 }
 
-/// Render `#FF2D55` 1 screen px alignment snap guide lines during edit-mode drag (`docs/edit-mode.md`).
+/// Render `#FF2D55` 1 screen px alignment and equal-spacing snap guides during edit-mode drag.
 pub fn render_snap_guides_layer(guides: Vec<SnapGuide>, cam: Camera, color: Hsla) -> AnyElement {
     if guides.is_empty() {
         return div().absolute().inset_0().into_any_element();
@@ -461,28 +461,94 @@ pub fn render_snap_guides_layer(guides: Vec<SnapGuide>, cam: Camera, color: Hsla
             let ox = f32::from(bounds.origin.x);
             let oy = f32::from(bounds.origin.y);
             let s = cam.s;
+            let cap_len = 10.0_f32;
+            let cap_half = cap_len * 0.5;
+
             for guide in &guides {
-                let rect = match *guide {
+                match *guide {
                     SnapGuide::Vertical { x, y1, y2 } => {
                         let sx = ox + x * s + cam.tx;
                         let sy1 = oy + y1 * s + cam.ty;
                         let sy2 = oy + y2 * s + cam.ty;
-                        Bounds::new(
-                            point(px(sx - 0.5), px(sy1.min(sy2))),
-                            size(px(1.0), px((sy2 - sy1).abs().max(1.0))),
-                        )
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(sx - 0.5), px(sy1.min(sy2))),
+                                size(px(1.0), px((sy2 - sy1).abs().max(1.0))),
+                            ),
+                            color,
+                        ));
                     }
                     SnapGuide::Horizontal { y, x1, x2 } => {
                         let sy = oy + y * s + cam.ty;
                         let sx1 = ox + x1 * s + cam.tx;
                         let sx2 = ox + x2 * s + cam.tx;
-                        Bounds::new(
-                            point(px(sx1.min(sx2)), px(sy - 0.5)),
-                            size(px((sx2 - sx1).abs().max(1.0)), px(1.0)),
-                        )
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(sx1.min(sx2)), px(sy - 0.5)),
+                                size(px((sx2 - sx1).abs().max(1.0)), px(1.0)),
+                            ),
+                            color,
+                        ));
                     }
-                };
-                window.paint_quad(fill(rect, color));
+                    SnapGuide::SpacingX { x1, x2, y } => {
+                        let sx1 = ox + x1 * s + cam.tx;
+                        let sx2 = ox + x2 * s + cam.tx;
+                        let left = sx1.min(sx2);
+                        let right = sx1.max(sx2);
+                        let sy = oy + y * s + cam.ty;
+                        // Horizontal span line + crisp left/right end-caps (`|———|`).
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(left), px(sy - 0.5)),
+                                size(px((right - left).max(1.0)), px(1.0)),
+                            ),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(left - 0.5), px(sy - cap_half)),
+                                size(px(1.0), px(cap_len)),
+                            ),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(right - 0.5), px(sy - cap_half)),
+                                size(px(1.0), px(cap_len)),
+                            ),
+                            color,
+                        ));
+                    }
+                    SnapGuide::SpacingY { y1, y2, x } => {
+                        let sy1 = oy + y1 * s + cam.ty;
+                        let sy2 = oy + y2 * s + cam.ty;
+                        let top = sy1.min(sy2);
+                        let bot = sy1.max(sy2);
+                        let sx = ox + x * s + cam.tx;
+                        // Vertical span line + crisp top/bottom end-caps.
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(sx - 0.5), px(top)),
+                                size(px(1.0), px((bot - top).max(1.0))),
+                            ),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(sx - cap_half), px(top - 0.5)),
+                                size(px(cap_len), px(1.0)),
+                            ),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(sx - cap_half), px(bot - 0.5)),
+                                size(px(cap_len), px(1.0)),
+                            ),
+                            color,
+                        ));
+                    }
+                }
             }
         },
     )

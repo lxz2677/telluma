@@ -15,7 +15,10 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
-use crate::model::{MarkdownLineKind, apply_markdown_smart_enter, classify_markdown_line};
+use crate::model::{
+    MarkdownLineKind, apply_markdown_list_indent, apply_markdown_smart_enter,
+    classify_markdown_line,
+};
 
 actions!(
     text_field,
@@ -35,6 +38,7 @@ actions!(
         TfEnd,
         TfEnter,
         TfTab,
+        TfShiftTab,
         TfPaste,
         TfCopy,
         TfCut,
@@ -63,6 +67,7 @@ pub fn register_text_field_keybindings(cx: &mut App) {
         KeyBinding::new("end", TfEnd, Some("TextField")),
         KeyBinding::new("enter", TfEnter, Some("TextField")),
         KeyBinding::new("tab", TfTab, Some("TextField")),
+        KeyBinding::new("shift-tab", TfShiftTab, Some("TextField")),
         KeyBinding::new("cmd-v", TfPaste, Some("TextField")),
         KeyBinding::new("cmd-c", TfCopy, Some("TextField")),
         KeyBinding::new("cmd-x", TfCut, Some("TextField")),
@@ -95,6 +100,7 @@ pub struct MarkdownLiveTheme {
     pub title_size_px: f32,
     pub title_weight: FontWeight,
     pub h2_size_px: f32,
+    pub h3_size_px: f32,
     pub body_size_px: f32,
     pub title_line_height: f32,
     pub body_line_height: f32,
@@ -106,6 +112,7 @@ pub struct MarkdownLiveTheme {
     pub list_marker_color: Hsla,
     pub block_gap_px: f32,
     pub list_item_gap_px: f32,
+    pub list_sub_indent_px: f32,
 }
 
 /// Visual & behavioral configuration for a [`TextField`].
@@ -134,6 +141,7 @@ pub struct TextFieldConfig {
 /// Shaped layout for one `\n`-delimited logical paragraph inside a [`TextField`].
 struct ParagraphLayout {
     byte_range: Range<usize>,
+    x_offset: Pixels,
     y_offset: Pixels,
     height: Pixels,
     line_height: Pixels,
@@ -311,7 +319,7 @@ impl TextField {
                     .position_for_index(local_idx, para.line_height)
                     .unwrap_or_else(|| point(px(0.0), px(0.0)));
                 return (
-                    point(local_pt.x, para.y_offset + local_pt.y),
+                    point(para.x_offset + local_pt.x, para.y_offset + local_pt.y),
                     para.line_height,
                 );
             }
@@ -322,7 +330,7 @@ impl TextField {
                 .position_for_index(last.line.len(), last.line_height)
                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
             return (
-                point(local_pt.x, last.y_offset + local_pt.y),
+                point(last.x_offset + local_pt.x, last.y_offset + local_pt.y),
                 last.line_height,
             );
         }
@@ -338,7 +346,7 @@ impl TextField {
             let idx = first
                 .line
                 .closest_index_for_position(
-                    point(local_pos.x.max(px(0.0)), px(0.0)),
+                    point((local_pos.x - first.x_offset).max(px(0.0)), px(0.0)),
                     first.line_height,
                 )
                 .unwrap_or_else(|i| i);
@@ -362,7 +370,7 @@ impl TextField {
                 let idx = para
                     .line
                     .closest_index_for_position(
-                        point(local_pos.x.max(px(0.0)), local_y),
+                        point((local_pos.x - para.x_offset).max(px(0.0)), local_y),
                         para.line_height,
                     )
                     .unwrap_or_else(|i| i);
@@ -565,9 +573,40 @@ impl TextField {
         if self.marked_range.is_some() {
             return;
         }
+        if self.cfg.markdown_theme.is_some()
+            && let Some(edit) =
+                apply_markdown_list_indent(&self.content, self.selected_range.clone(), false)
+        {
+            self.content = edit.content;
+            self.selected_range = edit.cursor..edit.cursor;
+            self.selection_reversed = false;
+            self.marked_range = None;
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.emit(TextFieldEvent::Changed(self.content.clone()));
+            cx.notify();
+            return;
+        }
         if let Some(spaces) = self.cfg.tab_spaces {
             let indent = " ".repeat(spaces);
             self.replace_text_in_range(None, &indent, window, cx);
+        }
+    }
+
+    fn on_shift_tab(&mut self, _: &TfShiftTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        if self.cfg.markdown_theme.is_some()
+            && let Some(edit) =
+                apply_markdown_list_indent(&self.content, self.selected_range.clone(), true)
+        {
+            self.content = edit.content;
+            self.selected_range = edit.cursor..edit.cursor;
+            self.selection_reversed = false;
+            self.marked_range = None;
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.emit(TextFieldEvent::Changed(self.content.clone()));
+            cx.notify();
         }
     }
 
@@ -847,6 +886,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::on_end))
             .on_action(cx.listener(Self::on_enter))
             .on_action(cx.listener(Self::on_tab))
+            .on_action(cx.listener(Self::on_shift_tab))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
@@ -932,6 +972,7 @@ impl Element for TextFieldElement {
                 let h = line.size(default_lh).height.max(default_lh);
                 paragraphs.push(ParagraphLayout {
                     byte_range: 0..0,
+                    x_offset: px(0.0),
                     y_offset: px(0.0),
                     height: h,
                     line_height: default_lh,
@@ -951,7 +992,7 @@ impl Element for TextFieldElement {
                 let seg_end = seg_start + segment.len();
                 let seg_str: SharedString = segment.to_string().into();
 
-                let (font_size, line_height, font, text_color, prefix_style) =
+                let (font_size, line_height, font, text_color, prefix_style, x_offset) =
                     if let Some(md) = field.cfg.markdown_theme {
                         let kind = classify_markdown_line(segment);
                         if idx > 0 {
@@ -959,14 +1000,35 @@ impl Element for TextFieldElement {
                             y_cursor += px(gap);
                         }
                         prev_kind = Some(kind);
-                        markdown_line_typography(kind, field.cfg.font_family, md)
+                        let (fs, lh, font, color, pfx) =
+                            markdown_line_typography(kind, field.cfg.font_family, md);
+                        let is_sub_list = matches!(
+                            kind,
+                            MarkdownLineKind::Bullet { indent, .. }
+                                | MarkdownLineKind::Ordered { indent, .. }
+                                | MarkdownLineKind::Checklist { indent, .. }
+                                if indent > 0
+                        );
+                        let x_off = if is_sub_list {
+                            px(md.list_sub_indent_px)
+                        } else {
+                            px(0.0)
+                        };
+                        (fs, lh, font, color, pfx, x_off)
                     } else {
                         let font = Font {
                             family: field.cfg.font_family.into(),
                             weight: field.cfg.font_weight,
                             ..Default::default()
                         };
-                        (default_font_size, default_lh, font, field.cfg.text_color, None)
+                        (
+                            default_font_size,
+                            default_lh,
+                            font,
+                            field.cfg.text_color,
+                            None,
+                            px(0.0),
+                        )
                     };
 
                 let runs = build_segment_runs(
@@ -977,14 +1039,16 @@ impl Element for TextFieldElement {
                     text_color,
                     prefix_style,
                 );
+                let para_wrap = wrap_width.map(|w| (w - x_offset).max(px(8.0)));
                 let shaped = window
                     .text_system()
-                    .shape_text(seg_str, font_size, &runs, wrap_width, None)
+                    .shape_text(seg_str, font_size, &runs, para_wrap, None)
                     .unwrap_or_default();
                 let line = shaped.into_iter().next().unwrap_or_else(WrappedLine::default);
                 let h = line.size(line_height).height.max(line_height);
                 paragraphs.push(ParagraphLayout {
                     byte_range: seg_start..seg_end,
+                    x_offset,
                     y_offset: y_cursor,
                     height: h,
                     line_height,
@@ -1063,12 +1127,12 @@ impl Element for TextFieldElement {
                     let row0 = (f32::from(p0.y) / f32::from(lh).max(1.0)).round() as usize;
                     let row1 = (f32::from(p1.y) / f32::from(lh).max(1.0)).round() as usize;
                     for row in row0..=row1 {
-                        let rx0 = if row == row0 { p0.x } else { px(0.0) };
+                        let rx0 = para.x_offset + if row == row0 { p0.x } else { px(0.0) };
                         let rx1 = if row == row1 {
                             if sel_range.end > para.byte_range.end {
-                                (p1.x + px(6.0)).min(bounds.size.width)
+                                (para.x_offset + p1.x + px(6.0)).min(bounds.size.width)
                             } else {
-                                p1.x
+                                (para.x_offset + p1.x).min(bounds.size.width)
                             }
                         } else {
                             bounds.size.width
@@ -1117,7 +1181,10 @@ impl Element for TextFieldElement {
         }
 
         for para in &prepaint.paragraphs {
-            let origin = point(bounds.origin.x, bounds.origin.y + para.y_offset);
+            let origin = point(
+                bounds.origin.x + para.x_offset,
+                bounds.origin.y + para.y_offset,
+            );
             let _ = para.line.paint(
                 origin,
                 para.line_height,
@@ -1181,6 +1248,16 @@ fn markdown_line_typography(
                 Some((prefix_len, md.syntax_color)),
             )
         }
+        MarkdownLineKind::Heading3 { prefix_len } => {
+            let sz = md.h3_size_px.max(1.0);
+            (
+                px(sz),
+                px((sz * md.title_line_height).max(1.0)),
+                make_font(md.title_weight),
+                md.title_color,
+                Some((prefix_len, md.syntax_color)),
+            )
+        }
         MarkdownLineKind::Divider => {
             let sz = md.body_size_px.max(1.0);
             (
@@ -1201,7 +1278,7 @@ fn markdown_line_typography(
                 None,
             )
         }
-        MarkdownLineKind::Bullet { prefix_len }
+        MarkdownLineKind::Bullet { prefix_len, .. }
         | MarkdownLineKind::Ordered { prefix_len, .. }
         | MarkdownLineKind::Checklist { prefix_len, .. } => {
             let sz = md.body_size_px.max(1.0);
@@ -1253,6 +1330,9 @@ fn inter_line_markdown_gap(
         ) | (
             MarkdownLineKind::Heading2 { .. },
             MarkdownLineKind::Heading2 { .. }
+        ) | (
+            MarkdownLineKind::Heading3 { .. },
+            MarkdownLineKind::Heading3 { .. }
         ) | (MarkdownLineKind::TableRow, MarkdownLineKind::TableRow)
             | (MarkdownLineKind::Body, MarkdownLineKind::Body)
     );
@@ -1344,7 +1424,7 @@ fn position_and_lh_in_paragraphs(
                 .position_for_index(offset - para.byte_range.start, para.line_height)
                 .unwrap_or_else(|| point(px(0.0), px(0.0)));
             return (
-                point(local_pt.x, para.y_offset + local_pt.y),
+                point(para.x_offset + local_pt.x, para.y_offset + local_pt.y),
                 para.line_height,
             );
         }
