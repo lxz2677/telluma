@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::model::{Board, Edge, FreeContent, FreeElement, FreeId, NodeId};
 
-use super::camera::{Camera, Rect, Size2};
+use super::camera::{Camera, PLAY_PROGRESS_TOP_INSET, Rect, Size2};
 use super::geometry::nearest_node_for_free;
 
 /// Result of pressing `Esc` in playback mode.
@@ -355,6 +355,12 @@ impl PlayerState {
         node_rects: &HashMap<NodeId, Rect>,
         viewport: Size2,
     ) -> Camera {
+        let top_inset = if board.has_visible_progress() {
+            PLAY_PROGRESS_TOP_INSET
+        } else {
+            0.0
+        };
+
         if self.overview {
             let mut rects = Vec::new();
             for node in &board.nodes {
@@ -370,7 +376,7 @@ impl PlayerState {
                 }
             }
             match Rect::union_all(rects) {
-                Some(bounds) => Camera::overview_bounds(viewport, bounds),
+                Some(bounds) => Camera::overview_bounds_with_top_inset(viewport, bounds, top_inset),
                 None => Camera::centered_origin(viewport),
             }
         } else {
@@ -431,7 +437,12 @@ impl PlayerState {
             }
 
             match Rect::union_all(rects) {
-                Some(bounds) => Camera::focus_bounds(viewport, bounds, focus.len() > 1),
+                Some(bounds) => Camera::focus_bounds_with_top_inset(
+                    viewport,
+                    bounds,
+                    focus.len() > 1,
+                    top_inset,
+                ),
                 None => Camera::centered_origin(viewport),
             }
         }

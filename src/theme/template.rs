@@ -154,6 +154,19 @@ pub struct FontStack {
     pub mono: &'static str,
 }
 
+/// Template-driven visual tokens for the play-mode top chapter progress bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressBarTheme {
+    /// Background track color of unplayed chapter segments.
+    pub track: Hsla,
+    /// Fill color of the currently active chapter segment and indicator dot.
+    pub fill_active: Hsla,
+    /// Fill color of completed chapter segments.
+    pub fill_done: Hsla,
+    /// Understated text color of the active chapter label.
+    pub text: Hsla,
+}
+
 /// Animation durations, delays, and easing curves (seconds).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionTokens {
@@ -292,6 +305,9 @@ pub struct Template {
     pub signature_icon_fg: Hsla,
     pub signature_text: Hsla,
     pub signature_text_2: Hsla,
+
+    // Play-mode top chapter progress bar colors tuned for this template's background.
+    pub progress_bar: ProgressBarTheme,
 
     pub fonts: FontStack,
     pub motion: MotionTokens,
@@ -528,6 +544,12 @@ impl Template {
             signature_icon_fg: hex(0xfaf9f5),
             signature_text: hex(0x141413),
             signature_text_2: hex(0x6c6a64),
+            progress_bar: ProgressBarTheme {
+                track: hex_alpha(0x141413, 0.09),
+                fill_active: hex_alpha(0xcc785c, 0.92),
+                fill_done: hex_alpha(0xcc785c, 0.40),
+                text: hex(0x6c6a64),
+            },
             fonts: FontStack {
                 sans: ".SystemUIFont",
                 // CoreText exposes Menlo publicly on all macOS versions; "SF Mono" is hidden
@@ -681,6 +703,12 @@ impl Template {
             signature_icon_fg: hex(0x171614),
             signature_text: hex(0xf5f3ee),
             signature_text_2: hex(0x9e9a90),
+            progress_bar: ProgressBarTheme {
+                track: hex_alpha(0xfaf9f5, 0.12),
+                fill_active: hex_alpha(0xd98468, 0.94),
+                fill_done: hex_alpha(0xd98468, 0.44),
+                text: hex(0x9b968d),
+            },
             fonts: base.fonts,
             motion: base.motion,
         }

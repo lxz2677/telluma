@@ -12,7 +12,8 @@ pub mod player;
 pub mod storage;
 
 pub use camera::{
-    Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM, Point2, Rect, Size2,
+    Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM,
+    PLAY_PROGRESS_TOP_INSET, Point2, Rect, Size2,
 };
 pub use editor::{
     AlignAxis, DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, EDGE_HIT_DISTANCE_SCREEN_PX,

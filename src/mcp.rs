@@ -30,9 +30,9 @@ use crate::engine::{
     save_archive, settings_file_path, write_board_html,
 };
 use crate::model::{
-    AppSettings, BOARD_VERSION, Board, CanvasSignature, CodeLang, Edge, EdgeId, FreeContent,
-    FreeElement, FreeId, MarkdownBlock, Node, NodeContent, NodeId, ShapeKind, Side, StyleId,
-    TemplateId, TextSize, parse_card_markdown,
+    AppSettings, BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, CodeLang, Edge, EdgeId,
+    FreeContent, FreeElement, FreeId, MarkdownBlock, Node, NodeContent, NodeId, ShapeKind, Side,
+    StyleId, TemplateId, TextSize, parse_card_markdown,
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
@@ -742,6 +742,27 @@ fn build_tools_schema() -> Value {
                         "type": "array",
                         "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示。省略时按节点顺序一人一步。",
                         "items": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "step_names": {
+                        "type": "array",
+                        "description": "可选：与 steps 对齐的自定义步骤可读名称（仅显示在编辑态播放顺序面板，空字符串回退到卡片自动提炼名）。",
+                        "items": { "type": "string" }
+                    },
+                    "chapters": {
+                        "type": "array",
+                        "description": "可选：播放顺序父级章节分段列表（按 start_step 划分，配合 show_progress 在播放态顶部显示分段进度条）。",
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "start_step"],
+                            "properties": {
+                                "title": { "type": "string", "description": "章节名称（简短 2–8 字为佳）" },
+                                "start_step": { "type": "integer", "minimum": 0, "description": "该章节起始的 0-based 步骤索引" }
+                            }
+                        }
+                    },
+                    "show_progress": {
+                        "type": "boolean",
+                        "description": "可选：是否在播放态顶部显示按章节分段的极简进度条（默认 false；严格要求存在有效章节时才显示）。"
                     }
                 }
             }
@@ -797,6 +818,27 @@ fn build_tools_schema() -> Value {
                         "type": "array",
                         "description": "可选：重新指定完整播放顺序（元素为节点 UUID 或本次 add_nodes 的 key）",
                         "items": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "set_step_names": {
+                        "type": "array",
+                        "description": "可选：替换与步骤对齐的自定义步骤可读名称列表（传 [] 清空）",
+                        "items": { "type": "string" }
+                    },
+                    "set_chapters": {
+                        "type": "array",
+                        "description": "可选：替换播放顺序父级章节分段列表（传 [] 清空全部章节）",
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "start_step"],
+                            "properties": {
+                                "title": { "type": "string" },
+                                "start_step": { "type": "integer", "minimum": 0 }
+                            }
+                        }
+                    },
+                    "show_progress": {
+                        "type": "boolean",
+                        "description": "可选：开关播放态顶部章节进度条"
                     },
                     "relayout": { "type": "string", "enum": layout_enum, "description": "可选：修改完成后重新运行自动布局" }
                 }
@@ -1102,6 +1144,12 @@ fn tool_list_templates() -> Result<Value, String> {
 }
 
 #[derive(Deserialize)]
+struct ChapterInput {
+    title: String,
+    start_step: usize,
+}
+
+#[derive(Deserialize)]
 struct CreateBoardInput {
     path: String,
     #[serde(default)]
@@ -1115,6 +1163,12 @@ struct CreateBoardInput {
     frees: Vec<FreeInput>,
     #[serde(default)]
     steps: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    step_names: Vec<String>,
+    #[serde(default)]
+    chapters: Vec<ChapterInput>,
+    #[serde(default)]
+    show_progress: bool,
 }
 
 #[derive(Deserialize)]
@@ -1245,6 +1299,8 @@ fn tool_create_board(args: Value) -> Result<Value, String> {
     }
 
     let steps = build_steps_from_keys(input.steps, &ordered_keys, &key_to_id)?;
+    let step_names = normalize_step_names(input.step_names, steps.len());
+    let chapters = build_chapters_from_input(input.chapters, steps.len());
 
     let mut board = Board {
         version: BOARD_VERSION,
@@ -1253,6 +1309,9 @@ fn tool_create_board(args: Value) -> Result<Value, String> {
         frees,
         edges,
         steps,
+        step_names,
+        chapters,
+        show_progress: input.show_progress,
         signature: CanvasSignature::default(),
     };
 
@@ -1384,16 +1443,31 @@ fn tool_inspect_board(args: Value) -> Result<Value, String> {
         .map(|g| g.iter().map(|id| id.to_string()).collect())
         .collect();
 
+    let chapters: Vec<Value> = board
+        .chapters
+        .iter()
+        .map(|ch| {
+            json!({
+                "id": ch.id.to_string(),
+                "title": ch.title,
+                "start_step": ch.start_step
+            })
+        })
+        .collect();
+
     Ok(json!({
         "path": path.to_string_lossy(),
         "template": "beige",
         "node_count": board.nodes.len(),
         "edge_count": board.edges.len(),
         "step_count": board.steps.len(),
+        "show_progress": board.show_progress,
         "nodes": nodes,
         "edges": edges,
         "frees": frees,
-        "steps": steps
+        "steps": steps,
+        "step_names": board.step_names,
+        "chapters": chapters
     }))
 }
 
@@ -1416,6 +1490,12 @@ struct EditBoardInput {
     delete_frees: Vec<String>,
     #[serde(default)]
     set_steps: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    set_step_names: Option<Vec<String>>,
+    #[serde(default)]
+    set_chapters: Option<Vec<ChapterInput>>,
+    #[serde(default)]
+    show_progress: Option<bool>,
     #[serde(default)]
     relayout: Option<LayoutMode>,
 }
@@ -1470,7 +1550,21 @@ fn tool_edit_board(args: Value) -> Result<Value, String> {
         for step in &mut archive.board.steps {
             step.retain(|id| !del.contains(id));
         }
-        archive.board.steps.retain(|g| !g.is_empty());
+        for idx in (0..archive.board.steps.len()).rev() {
+            if archive.board.steps[idx].is_empty() {
+                archive.board.steps.remove(idx);
+                if idx < archive.board.step_names.len() {
+                    archive.board.step_names.remove(idx);
+                }
+                for ch in &mut archive.board.chapters {
+                    if ch.start_step > idx {
+                        ch.start_step -= 1;
+                    }
+                }
+            }
+        }
+        archive.board.step_names =
+            normalize_step_names(archive.board.step_names.clone(), archive.board.steps.len());
     }
     if !input.delete_edges.is_empty() {
         let del: HashSet<EdgeId> = input
@@ -1630,6 +1724,22 @@ fn tool_edit_board(args: Value) -> Result<Value, String> {
             }
         }
         archive.board.steps = steps;
+        archive.board.step_names =
+            normalize_step_names(archive.board.step_names.clone(), archive.board.steps.len());
+        let step_len = archive.board.steps.len();
+        for ch in &mut archive.board.chapters {
+            ch.start_step = ch.start_step.min(step_len);
+        }
+    }
+
+    if let Some(names) = input.set_step_names {
+        archive.board.step_names = normalize_step_names(names, archive.board.steps.len());
+    }
+    if let Some(chapters) = input.set_chapters {
+        archive.board.chapters = build_chapters_from_input(chapters, archive.board.steps.len());
+    }
+    if let Some(show) = input.show_progress {
+        archive.board.show_progress = show;
     }
 
     // 6. 可选重排或应用新自由元素锚定
@@ -1957,6 +2067,30 @@ fn build_free_from_input(
         group_id: None,
         content,
     })
+}
+
+fn normalize_step_names(mut names: Vec<String>, step_count: usize) -> Vec<String> {
+    names.truncate(step_count);
+    for name in &mut names {
+        *name = name.trim().to_string();
+    }
+    while names.last().is_some_and(|s| s.is_empty()) {
+        names.pop();
+    }
+    names
+}
+
+fn build_chapters_from_input(input: Vec<ChapterInput>, step_count: usize) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = input
+        .into_iter()
+        .map(|c| Chapter {
+            id: ChapterId::new(),
+            title: c.title.trim().to_string(),
+            start_step: c.start_step.min(step_count),
+        })
+        .collect();
+    chapters.sort_by_key(|c| c.start_step);
+    chapters
 }
 
 fn build_steps_from_keys(
@@ -2300,7 +2434,13 @@ mod tests {
                 "frees": [
                     { "kind": "frame", "title": "代码区", "wrap_nodes": ["d"] }
                 ],
-                "steps": [["core"], ["a"], ["b"], ["c"], ["d"]]
+                "steps": [["core"], ["a"], ["b"], ["c"], ["d"]],
+                "step_names": ["核心开场", "优势拆解", "架构分层", "风险提示", "代码实战"],
+                "chapters": [
+                    { "title": "总览", "start_step": 0 },
+                    { "title": "拆解与代码", "start_step": 1 }
+                ],
+                "show_progress": true
             }),
         );
         assert_eq!(created["node_count"], 5);
@@ -2310,8 +2450,11 @@ mod tests {
         // 4. inspect_board
         let inspected = call_tool_json("inspect_board", json!({ "path": board_path.to_string_lossy() }));
         assert_eq!(inspected["node_count"], 5);
+        assert_eq!(inspected["show_progress"], true);
+        assert_eq!(inspected["chapters"].as_array().unwrap().len(), 2);
+        assert_eq!(inspected["step_names"][0], "核心开场");
 
-        // 5. edit_board (update text + add sticky + relayout horizontal)
+        // 5. edit_board (update text + add sticky + update chapters + relayout horizontal)
         let core_id = created["key_to_id"]["core"].as_str().unwrap().to_string();
         let edited = call_tool_json(
             "edit_board",
@@ -2320,6 +2463,11 @@ mod tests {
                 "update_nodes": [{ "id": core_id, "markdown": "# 核心主题（已更新）" }],
                 "add_nodes": [{ "key": "note", "kind": "sticky", "markdown": "# 补充思考" }],
                 "add_edges": [{ "from": core_id, "to": "note", "label": "延伸" }],
+                "set_chapters": [
+                    { "title": "背景", "start_step": 0 },
+                    { "title": "实战", "start_step": 3 }
+                ],
+                "show_progress": true,
                 "relayout": "flow_horizontal"
             }),
         );
@@ -2347,6 +2495,8 @@ mod tests {
         let html = fs::read_to_string(&html_path).unwrap();
         assert!(html.contains("style-sage"));
         assert!(html.contains("核心主题（已更新）"));
+        assert!(html.contains("id=\"chapter-progress\""));
+        assert!(html.contains("实战"));
 
         // 8. Antigravity config merge preserves unrelated servers & skill install writes SKILL.md
         let cfg_path = tmp_dir.join("mcp_config.json");

@@ -64,11 +64,12 @@ use super::node::{
 };
 use super::order_panel::{
     ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
-    OrderDropTarget, OrderPanelCallbacks, OrderPanelLayout, TOOL_STRIP_LEFT_CLOSED,
-    TOOL_STRIP_LEFT_OPEN, render_order_drag_ghost, render_order_panel, render_order_toggle_pill,
+    OrderDropTarget, OrderEditTarget, OrderPanelCallbacks, OrderPanelLayout,
+    TOOL_STRIP_LEFT_CLOSED, TOOL_STRIP_LEFT_OPEN, render_order_drag_ghost, render_order_panel,
+    render_order_toggle_pill,
 };
 use super::play_anim::PlayAnimState;
-use super::play_hud::{HudCallbacks, render_play_hud};
+use super::play_hud::{HudCallbacks, render_play_chapter_progress, render_play_hud};
 use super::settings_window::SettingsTab;
 use super::text_field::{
     EnterMode, TextField, TextFieldConfig, TextFieldEvent, register_text_field_keybindings,
@@ -291,6 +292,8 @@ pub struct CanvasView {
     order_panel_open: bool,
     /// Active pointer-driven drag gesture inside the playback order panel.
     order_drag: Option<OrderDragState>,
+    /// Active inline rename editor inside the playback order panel (step name or chapter title).
+    order_edit: Option<(OrderEditTarget, Entity<TextField>, Vec<Subscription>)>,
     /// Captured live screen-space bounds of rows & chips inside the playback order panel.
     order_layout: Rc<RefCell<OrderPanelLayout>>,
     /// Active alignment snap guide lines while dragging or resizing.
@@ -392,6 +395,7 @@ impl CanvasView {
             inline_edit: None,
             order_panel_open: false,
             order_drag: None,
+            order_edit: None,
             order_layout: Rc::new(RefCell::new(OrderPanelLayout::default())),
             snap_guides: Vec::new(),
             assets,
@@ -442,6 +446,18 @@ impl CanvasView {
                     this.dot_tile = build_dot_grid_tile(this.template.dot_color);
                 }
                 if let Some((field, _)) = &this.title_rename_field {
+                    field.update(cx, |f, cx| {
+                        f.update_colors(
+                            next_ui.text,
+                            next_ui.text_3,
+                            next_ui.accent,
+                            next_ui.control_bg,
+                            next_ui.accent,
+                            cx,
+                        );
+                    });
+                }
+                if let Some((_, field, _)) = &this.order_edit {
                     field.update(cx, |f, cx| {
                         f.update_colors(
                             next_ui.text,
@@ -705,7 +721,11 @@ impl CanvasView {
     }
 
     fn on_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.play.is_some() || self.inline_edit.is_some() || self.title_rename_field.is_some() {
+        if self.play.is_some()
+            || self.inline_edit.is_some()
+            || self.title_rename_field.is_some()
+            || self.order_edit.is_some()
+        {
             return;
         }
         self.active_menu = None;
@@ -2537,6 +2557,7 @@ impl CanvasView {
 
         // Commit any active inline text edit and cancel any in-progress edit drag cleanly.
         self.commit_title_rename(window, cx);
+        self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
@@ -2900,7 +2921,8 @@ impl CanvasView {
         }
     }
 
-    fn toggle_order_panel(&mut self, cx: &mut Context<Self>) {
+    fn toggle_order_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_order_edit(window, cx);
         self.active_menu = None;
         self.order_drag = None;
         self.order_panel_open = !self.order_panel_open;
@@ -2910,10 +2932,141 @@ impl CanvasView {
     fn on_toggle_order_panel(
         &mut self,
         _: &ToggleOrderPanel,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_order_panel(cx);
+        self.toggle_order_panel(window, cx);
+    }
+
+    fn start_order_edit(
+        &mut self,
+        target: OrderEditTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() {
+            return;
+        }
+        self.commit_title_rename(window, cx);
+        self.commit_inline_edit(window, cx);
+        self.commit_order_edit(window, cx);
+        self.active_menu = None;
+        self.order_drag = None;
+
+        let lang = current_lang(cx);
+        let (initial, placeholder) = match target {
+            OrderEditTarget::Step(step_idx) => {
+                if step_idx >= self.store.board().steps.len() {
+                    return;
+                }
+                (
+                    self.store.board().step_custom_name(step_idx).to_string(),
+                    lang.order_step_name_placeholder(),
+                )
+            }
+            OrderEditTarget::Chapter(ch_id) => {
+                let Some(ch) = self.store.board().chapters.iter().find(|c| c.id == ch_id) else {
+                    return;
+                };
+                (ch.title.clone(), lang.order_chapter_placeholder())
+            }
+        };
+
+        let ui = self.ui_theme;
+        let cfg = TextFieldConfig {
+            placeholder: placeholder.into(),
+            multiline: false,
+            enter_mode: EnterMode::EmitEvent,
+            tab_spaces: None,
+            font_family: ".SystemUIFont",
+            font_size_px: 12.0,
+            font_weight: match target {
+                OrderEditTarget::Chapter(_) => FontWeight::SEMIBOLD,
+                OrderEditTarget::Step(_) => FontWeight::MEDIUM,
+            },
+            line_height_ratio: 1.3,
+            text_color: ui.text,
+            placeholder_color: ui.text_3,
+            accent_color: ui.accent,
+            borderless: false,
+            field_bg: ui.control_bg,
+            field_border: ui.accent,
+            wrap_width_px: None,
+            markdown_theme: None,
+        };
+        let field = cx.new(|cx| {
+            let mut tf = TextField::new(initial, cfg, cx);
+            tf.select_all(cx);
+            tf
+        });
+        let sub = cx.subscribe_in(&field, window, |this, _tf, ev, window, cx| match ev {
+            TextFieldEvent::SubmitEnter => {
+                this.commit_order_edit(window, cx);
+            }
+            TextFieldEvent::CommitEdit => {
+                this.cancel_order_edit(window, cx);
+            }
+            TextFieldEvent::Changed(_) => {}
+        });
+        let fh = field.focus_handle(cx);
+        self.order_edit = Some((target, field, vec![sub]));
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn cancel_order_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.order_edit.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn commit_order_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((target, field, _subs)) = self.order_edit.take() else {
+            return false;
+        };
+        window.focus(&self.focus_handle, cx);
+        let text = field.read(cx).text().trim().to_string();
+        match target {
+            OrderEditTarget::Step(step_idx) => {
+                self.store.set_step_name(step_idx, text);
+            }
+            OrderEditTarget::Chapter(ch_id) => {
+                self.store.rename_chapter(ch_id, text);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn add_chapter_from_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_order_edit(window, cx);
+        let board = self.store.board();
+        if board.steps.is_empty() {
+            return;
+        }
+        // Place the new chapter above the earliest selected step; otherwise at step 0 if no
+        // chapter exists yet, else right after the last chapter's first step (or at the last step).
+        let selected_step = self
+            .editor
+            .selected
+            .iter()
+            .filter_map(|item| match *item {
+                Selectable::Node(nid) => board.rank(nid),
+                Selectable::Free(_) => None,
+            })
+            .min();
+        let start_step = if let Some(s) = selected_step {
+            s
+        } else if board.chapters.is_empty() {
+            0
+        } else {
+            let last_start = board.chapters.last().map(|c| c.start_step).unwrap_or(0);
+            (last_start + 1).min(board.steps.len().saturating_sub(1))
+        };
+        let default_title = current_lang(cx).order_default_chapter_title().to_string();
+        let ch_id = self.store.add_chapter(default_title, start_step);
+        self.start_order_edit(OrderEditTarget::Chapter(ch_id), window, cx);
     }
 
     fn set_edit_tool(&mut self, tool: EditTool, cx: &mut Context<Self>) {
@@ -3765,8 +3918,11 @@ impl CanvasView {
             return;
         }
 
-        // Clicking outside an active titlebar rename or inline editor commits cleanly.
+        // Clicking outside an active titlebar rename, order panel rename, or inline editor commits cleanly.
         if self.commit_title_rename(window, cx) {
+            return;
+        }
+        if self.commit_order_edit(window, cx) {
             return;
         }
         if self.commit_inline_edit(window, cx) {
@@ -4063,6 +4219,7 @@ impl CanvasView {
                 .iter()
                 .map(|group| group.len())
                 .collect();
+            let chapter_count = self.store.board().chapters.len();
             if let Some(drag) = &mut self.order_drag {
                 drag.current_pos = event.position;
                 if !drag.started {
@@ -4077,6 +4234,7 @@ impl CanvasView {
                         &drag.kind,
                         event.position,
                         &step_lens,
+                        chapter_count,
                     );
                 }
             }
@@ -4336,7 +4494,7 @@ impl CanvasView {
         };
 
         if !drag.started {
-            // Pure click without dragging selects the node / step and flies the camera smoothly.
+            // Pure click without dragging selects the node / step / chapter's first step.
             match drag.kind {
                 OrderDragKind::Node { node_id, .. } => {
                     self.editor.set_tool(EditTool::Select);
@@ -4345,6 +4503,13 @@ impl CanvasView {
                 }
                 OrderDragKind::Step { from_step } => {
                     self.select_and_focus_step(from_step, window, cx);
+                }
+                OrderDragKind::Chapter { from_chapter } => {
+                    if let Some((start, end)) = self.store.board().chapter_step_range(from_chapter)
+                        && start < end
+                    {
+                        self.select_and_focus_step(start, window, cx);
+                    }
                 }
             }
             return;
@@ -4358,14 +4523,21 @@ impl CanvasView {
         let rev_before = self.store.revision();
         let lang = current_lang(cx);
         match (drag.kind, target) {
-            (OrderDragKind::Node { node_id, from_step }, OrderDropTarget::NewStepAt(insert_idx)) => {
+            (
+                OrderDragKind::Node { node_id, from_step },
+                OrderDropTarget::NewStepAt(slot),
+            ) => {
                 let was_multi = self
                     .store
                     .board()
                     .steps
                     .get(from_step)
                     .is_some_and(|g| g.len() > 1);
-                self.store.move_node_to_new_step(node_id, insert_idx);
+                self.store.move_node_to_new_step_at_slot(
+                    node_id,
+                    slot.step_idx,
+                    slot.before_chapter_idx,
+                );
                 if self.store.revision() != rev_before {
                     self.show_toast(
                         if was_multi {
@@ -4393,8 +4565,18 @@ impl CanvasView {
                     );
                 }
             }
-            (OrderDragKind::Step { from_step }, OrderDropTarget::MoveStepBefore(insert_before)) => {
-                self.store.move_step(from_step, insert_before);
+            (OrderDragKind::Step { from_step }, OrderDropTarget::MoveStepTo(slot)) => {
+                self.store
+                    .move_step_to_slot(from_step, slot.step_idx, slot.before_chapter_idx);
+                if self.store.revision() != rev_before {
+                    self.show_toast(lang.toast_reordered_steps(), cx);
+                }
+            }
+            (
+                OrderDragKind::Chapter { from_chapter },
+                OrderDropTarget::MoveChapterBefore(before_ch),
+            ) => {
+                self.store.move_chapter(from_chapter, before_ch);
                 if self.store.revision() != rev_before {
                     self.show_toast(lang.toast_reordered_steps(), cx);
                 }
@@ -5195,7 +5377,9 @@ impl Render for CanvasView {
         let zoom_percent = (cam.s * 100.0).round() as i32;
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
         let is_dragging_cards = self.is_dragging_selection();
-        let is_inline_editing = self.inline_edit.is_some() || self.title_rename_field.is_some();
+        let is_inline_editing = self.inline_edit.is_some()
+            || self.title_rename_field.is_some()
+            || self.order_edit.is_some();
         let accent = self.ui_theme.accent;
 
         // Keep active inline-editing font sizes & wrap widths synced to live camera zoom.
@@ -5716,18 +5900,36 @@ impl Render for CanvasView {
 
         // 6. Mode-specific fixed screen-space chrome overlay.
         if let Some(play) = &self.play {
+            if let Some(progress_snap) = board.playback_progress(play.player.step) {
+                let anim_fills: Vec<f32> = progress_snap
+                    .segments
+                    .iter()
+                    .map(|seg| play.anim.chapter_fill(seg.id, seg.fill, now, &motion))
+                    .collect();
+                root = root.child(render_play_chapter_progress(
+                    &progress_snap,
+                    &anim_fills,
+                    &self.template,
+                ));
+            }
             let hud_op = play.anim.hud_opacity(now, &motion);
             if hud_op > 0.005 {
                 let entity = cx.entity().downgrade();
                 let entity_prev = entity.clone();
                 let entity_next = entity.clone();
                 let entity_over = entity.clone();
+                let entity_prog = entity.clone();
                 let entity_exit = entity.clone();
                 let entity_hover = entity;
+
+                let has_chapters = board.has_effective_chapters();
+                let progress_visible = board.has_visible_progress();
 
                 let hud = render_play_hud(
                     &play.player,
                     board.steps.len(),
+                    has_chapters,
+                    progress_visible,
                     zoom_percent,
                     hud_op,
                     &self.ui_theme,
@@ -5755,6 +5957,13 @@ impl Render for CanvasView {
                                     p.player.toggle_overview();
                                     view.sync_playback(window, cx);
                                 }
+                            });
+                        }),
+                        on_toggle_progress: Box::new(move |window, cx| {
+                            let _ = entity_prog.update(cx, |view, cx| {
+                                let next = !view.store.board().show_progress;
+                                view.store.set_show_progress(next);
+                                view.sync_playback(window, cx);
                             });
                         }),
                         on_exit: Box::new(move |window, cx| {
@@ -6092,32 +6301,74 @@ impl Render for CanvasView {
                 self.order_layout.borrow_mut().clear();
                 let entity = cx.entity().downgrade();
                 let e_close = entity.clone();
+                let e_add_ch = entity.clone();
+                let e_toggle_prog = entity.clone();
                 let e_click_step = entity.clone();
+                let e_rename_step = entity.clone();
+                let e_rename_ch = entity.clone();
+                let e_del_ch = entity.clone();
                 let e_press_step = entity.clone();
-                let e_press_node = entity;
+                let e_press_node = entity.clone();
+                let e_press_ch = entity;
+                let active_edit = self
+                    .order_edit
+                    .as_ref()
+                    .map(|(target, field, _)| (*target, field.clone()));
 
                 let lang = current_lang(cx);
                 root = root.child(render_order_panel(
                     board,
                     &self.editor,
                     self.order_drag.as_ref(),
+                    active_edit,
                     self.order_layout.clone(),
                     &self.ui_theme,
                     lang,
                     OrderPanelCallbacks {
-                        on_close: Box::new(move |_window, cx| {
+                        on_close: Box::new(move |window, cx| {
                             let _ = e_close.update(cx, |view, cx| {
-                                view.toggle_order_panel(cx);
+                                view.toggle_order_panel(window, cx);
+                            });
+                        }),
+                        on_add_chapter: Box::new(move |window, cx| {
+                            let _ = e_add_ch.update(cx, |view, cx| {
+                                view.add_chapter_from_panel(window, cx);
+                            });
+                        }),
+                        on_toggle_progress: Box::new(move |show, window, cx| {
+                            let _ = e_toggle_prog.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.store.set_show_progress(show);
+                                cx.notify();
                             });
                         }),
                         on_click_step: Box::new(move |step_idx, window, cx| {
                             let _ = e_click_step.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
                                 view.active_menu = None;
                                 view.select_and_focus_step(step_idx, window, cx);
                             });
                         }),
-                        on_press_step: Box::new(move |from_step, label, pos, _window, cx| {
+                        on_rename_step: Box::new(move |step_idx, window, cx| {
+                            let _ = e_rename_step.update(cx, |view, cx| {
+                                view.start_order_edit(OrderEditTarget::Step(step_idx), window, cx);
+                            });
+                        }),
+                        on_rename_chapter: Box::new(move |ch_id, window, cx| {
+                            let _ = e_rename_ch.update(cx, |view, cx| {
+                                view.start_order_edit(OrderEditTarget::Chapter(ch_id), window, cx);
+                            });
+                        }),
+                        on_delete_chapter: Box::new(move |ch_id, window, cx| {
+                            let _ = e_del_ch.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.store.delete_chapter(ch_id);
+                                cx.notify();
+                            });
+                        }),
+                        on_press_step: Box::new(move |from_step, label, pos, window, cx| {
                             let _ = e_press_step.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
                                 view.active_menu = None;
                                 view.order_drag = Some(OrderDragState {
                                     kind: OrderDragKind::Step { from_step },
@@ -6130,11 +6381,27 @@ impl Render for CanvasView {
                                 cx.notify();
                             });
                         }),
-                        on_press_node: Box::new(move |node_id, from_step, label, pos, _window, cx| {
+                        on_press_node: Box::new(move |node_id, from_step, label, pos, window, cx| {
                             let _ = e_press_node.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
                                 view.active_menu = None;
                                 view.order_drag = Some(OrderDragState {
                                     kind: OrderDragKind::Node { node_id, from_step },
+                                    label,
+                                    start_pos: pos,
+                                    current_pos: pos,
+                                    started: false,
+                                    target: None,
+                                });
+                                cx.notify();
+                            });
+                        }),
+                        on_press_chapter: Box::new(move |from_chapter, label, pos, window, cx| {
+                            let _ = e_press_ch.update(cx, |view, cx| {
+                                view.commit_order_edit(window, cx);
+                                view.active_menu = None;
+                                view.order_drag = Some(OrderDragState {
+                                    kind: OrderDragKind::Chapter { from_chapter },
                                     label,
                                     start_pos: pos,
                                     current_pos: pos,
@@ -6153,9 +6420,9 @@ impl Render for CanvasView {
                     board.steps.len(),
                     &self.ui_theme,
                     lang,
-                    move |_window, cx| {
+                    move |window, cx| {
                         let _ = weak_open.update(cx, |view, cx| {
-                            view.toggle_order_panel(cx);
+                            view.toggle_order_panel(window, cx);
                         });
                     },
                 ));

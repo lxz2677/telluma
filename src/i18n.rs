@@ -2438,6 +2438,73 @@ impl Lang {
         }
     }
 
+    pub const fn order_add_chapter(self) -> &'static str {
+        match self {
+            Self::Zh => "+ 章节",
+            Self::En => "+ Chapter",
+        }
+    }
+
+    pub const fn order_default_chapter_title(self) -> &'static str {
+        match self {
+            Self::Zh => "新章节",
+            Self::En => "New Chapter",
+        }
+    }
+
+    pub const fn order_chapter_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "输入章节名…",
+            Self::En => "Chapter name…",
+        }
+    }
+
+    pub const fn order_step_name_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "自定义步骤名…",
+            Self::En => "Custom step name…",
+        }
+    }
+
+    pub const fn order_show_progress_label(self) -> &'static str {
+        match self {
+            Self::Zh => "顶部章节进度",
+            Self::En => "Top chapter progress",
+        }
+    }
+
+    pub const fn order_show_progress_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "添加章节后生效",
+            Self::En => "Add a chapter to display",
+        }
+    }
+
+    pub const fn html_hud_toggle_progress_title(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏顶部章节进度",
+            Self::En => "Show / Hide Chapter Progress",
+        }
+    }
+
+    pub fn order_drag_chapter_label(self, title: &str, step_count: usize) -> String {
+        let name = if title.trim().is_empty() {
+            self.order_default_chapter_title()
+        } else {
+            title.trim()
+        };
+        match self {
+            Self::Zh => format!("{name}（{step_count} 步）"),
+            Self::En => {
+                if step_count == 1 {
+                    format!("{name} (1 step)")
+                } else {
+                    format!("{name} ({step_count} steps)")
+                }
+            }
+        }
+    }
+
     // --- Signature Platforms (`settings.rs`) ---
 
     pub const fn platform_youtube(self) -> &'static str {

@@ -134,6 +134,7 @@ pub fn export_board_to_html(
     let json_safe = escape_json_for_script_tag(&json_raw);
 
     let signature_html = build_signature_html(board, options);
+    let chapter_progress_html = build_chapter_progress_html(&payload.chapters, payload.show_progress);
 
     let mut out = String::with_capacity(json_safe.len() + 39_000);
     let theme_attr = match options.theme_mode {
@@ -170,11 +171,15 @@ pub fn export_board_to_html(
              <div id=\"fg-frees-layer\"></div>\n  \
            </div>\n",
     );
+    if !chapter_progress_html.is_empty() {
+        out.push_str(&chapter_progress_html);
+        out.push('\n');
+    }
     if !signature_html.is_empty() {
         out.push_str(&signature_html);
         out.push('\n');
     }
-    out.push_str(&build_hud_html(lang));
+    out.push_str(&build_hud_html(lang, !payload.chapters.is_empty()));
     out.push_str("</div>\n<script>\nwindow.__TELLUMA_DATA__ = ");
     out.push_str(&json_safe);
     out.push_str(";\n");
@@ -194,6 +199,16 @@ struct ExportPayload {
     edges: Vec<ExportEdge>,
     frees: Vec<ExportFree>,
     steps: Vec<Vec<String>>,
+    chapters: Vec<ExportChapter>,
+    show_progress: bool,
+}
+
+#[derive(Serialize)]
+struct ExportChapter {
+    title: String,
+    start_step: usize,
+    end_step: usize,
+    step_count: usize,
 }
 
 #[derive(Serialize)]
@@ -293,13 +308,58 @@ fn build_export_payload(
         Some(ThemeMode::Dark) => "dark",
     };
 
+    let chapters: Vec<ExportChapter> = board
+        .effective_progress_segments(0)
+        .segments
+        .into_iter()
+        .map(|seg| ExportChapter {
+            title: seg.title,
+            start_step: seg.start_step,
+            end_step: seg.end_step,
+            step_count: seg.step_count,
+        })
+        .collect();
+    let show_progress = board.has_visible_progress();
+
     ExportPayload {
         default_theme,
         nodes,
         edges,
         frees,
         steps,
+        chapters,
+        show_progress,
     }
+}
+
+fn build_chapter_progress_html(chapters: &[ExportChapter], initially_visible: bool) -> String {
+    if chapters.is_empty() {
+        return String::new();
+    }
+    let display_attr = if initially_visible {
+        ""
+    } else {
+        " style=\"display:none\""
+    };
+    let mut html = String::with_capacity(512);
+    let _ = writeln!(
+        html,
+        "  <div id=\"chapter-progress\" aria-label=\"Chapter progress\"{display_attr}>"
+    );
+    html.push_str("    <div class=\"cp-tracks\">\n");
+    for (idx, ch) in chapters.iter().enumerate() {
+        let weight = ch.step_count.max(1);
+        let title_esc = escape_html(&ch.title);
+        let _ = writeln!(
+            html,
+            "      <button type=\"button\" class=\"cp-seg\" data-ch-idx=\"{idx}\" data-start=\"{}\" style=\"flex:{weight} 1 0\" title=\"{title_esc}\"><span class=\"cp-track\"><span class=\"cp-fill\"></span></span><span class=\"cp-tip\">{title_esc}</span></button>",
+            ch.start_step,
+        );
+    }
+    html.push_str("    </div>\n");
+    html.push_str("    <div id=\"cp-label\" class=\"cp-label\" style=\"display:none\"><span class=\"cp-dot\"></span><span id=\"cp-title\"></span></div>\n");
+    html.push_str("  </div>");
+    html
 }
 
 fn build_export_node(
@@ -1032,7 +1092,17 @@ fn sniff_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 // 内联 HTML HUD 片段、CSS 样式表与纯原生 JS 播放引擎
 // =============================================================================
 
-fn build_hud_html(lang: Lang) -> String {
+fn build_hud_html(lang: Lang, has_chapters: bool) -> String {
+    let progress_btn = if has_chapters {
+        format!(
+            "\n      <button id=\"hud-progress\" class=\"hud-btn\" type=\"button\" title=\"{}\">\n        \
+               <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 8H8.2M10.2 8H14.4M16.4 8H20M4.3 14.5H4.5M7.6 14.5H14.6\"/></svg>\n      \
+             </button>",
+            escape_html(lang.html_hud_toggle_progress_title()),
+        )
+    } else {
+        String::new()
+    };
     format!(
         r##"  <div id="hud-wrap">
     <div id="hud-bar">
@@ -1047,7 +1117,7 @@ fn build_hud_html(lang: Lang) -> String {
       <div class="hud-sep"></div>
       <button id="hud-overview" class="hud-btn" type="button" title="{overview}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V4.5H9M15 4.5H19.5V9M19.5 15V19.5H15M9 19.5H4.5V15"/></svg>
-      </button>
+      </button>{progress_btn}
       <button id="hud-theme" class="hud-btn" type="button" title="{theme}">
         <svg id="theme-moon-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.3A8.5 8.5 0 0 1 9.7 3.8a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
         <svg id="theme-sun-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.8 12H5M19 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
@@ -1064,6 +1134,7 @@ fn build_hud_html(lang: Lang) -> String {
         prev = escape_html(lang.html_hud_prev_title()),
         next = escape_html(lang.html_hud_next_title()),
         overview = escape_html(lang.html_hud_overview_title()),
+        progress_btn = progress_btn,
         theme = escape_html(lang.html_hud_theme_title()),
         fullscreen = escape_html(lang.html_hud_fullscreen_title()),
         empty = escape_html(lang.html_empty_hint()),
@@ -1744,6 +1815,109 @@ html, body {
   white-space: nowrap;
 }
 
+/* 顶部极简章节进度条（严格跟随模板色值，支持悬停提示与点击跳章） */
+#chapter-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) 0 calc(24px + env(safe-area-inset-left, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: none;
+}
+.cp-tracks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.cp-seg {
+  position: relative;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 8px 0;
+  margin: -8px 0;
+  cursor: pointer;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.cp-track {
+  display: block;
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(20, 20, 19, 0.09);
+  overflow: hidden;
+  transition: height 220ms ease;
+}
+.cp-seg.active .cp-track,
+.cp-seg:hover .cp-track {
+  height: 2.5px;
+}
+.cp-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: rgba(204, 120, 92, 0.40);
+  transition: width 450ms cubic-bezier(0.25, 0.1, 0.25, 1), background-color 240ms ease;
+}
+.cp-seg.active .cp-fill {
+  background: rgba(204, 120, 92, 0.92);
+}
+.cp-tip {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-2px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  color: #141413;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.cp-seg:hover .cp-tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.cp-tip:empty {
+  display: none;
+}
+.cp-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.cp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(204, 120, 92, 0.92);
+  flex-shrink: 0;
+}
+#cp-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: #6c6a64;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 底部悬浮播放控制栏（与 play_hud.rs 1:1 对齐） */
 #hud-wrap {
   position: fixed;
@@ -2006,6 +2180,17 @@ html[data-theme="dark"] .code-header { border-bottom-color: #33312c; }
 html[data-theme="dark"] .code-surface { background: #131210; }
 html[data-theme="dark"] .sig-name { color: #f5f3ee; }
 html[data-theme="dark"] .sig-handle { color: #9e9a90; }
+html[data-theme="dark"] .cp-track { background: rgba(250, 249, 245, 0.12); }
+html[data-theme="dark"] .cp-fill { background: rgba(217, 132, 104, 0.44); }
+html[data-theme="dark"] .cp-seg.active .cp-fill { background: rgba(217, 132, 104, 0.94); }
+html[data-theme="dark"] .cp-dot { background: rgba(217, 132, 104, 0.94); }
+html[data-theme="dark"] #cp-title { color: #9b968d; }
+html[data-theme="dark"] .cp-tip {
+  background: rgba(38, 38, 41, 0.96);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+  color: #f5f3ee;
+}
 html[data-theme="dark"] #hud-bar {
   background: rgba(38, 38, 41, 0.96);
   border-color: rgba(255, 255, 255, 0.12);
@@ -2655,17 +2840,23 @@ const PLAYER_JS: &str = r##"
   function rectContains(r, px, py) {
     return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
   }
+  let showProgress = Boolean(DATA.show_progress && DATA.chapters && DATA.chapters.length > 0);
+  function topProgressInset() {
+    return (showProgress && DATA.chapters && DATA.chapters.length > 0) ? 42 : 0;
+  }
   function focusBoundsCamera(vp, b, multiNode) {
+    const top = topProgressInset();
     const s = multiNode
-      ? Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.75 / b.w, Math.max(1, vp.h - 140) * 0.88 / b.h)))
-      : Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.45 / b.w, vp.h * 0.55 / b.h)));
+      ? Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.75 / b.w, Math.max(1, vp.h - 140 - top) * 0.88 / b.h)))
+      : Math.max(MIN_ZOOM, Math.min(1.6, Math.min(vp.w * 0.45 / b.w, Math.max(1, vp.h - top) * 0.55 / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
-    return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 - 10) - cy * s };
+    return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
   }
   function overviewBoundsCamera(vp, b) {
-    const s = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(vp.w * 0.86 / b.w, Math.max(1, vp.h - 140) * 0.9 / b.h)));
+    const top = topProgressInset();
+    const s = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(vp.w * 0.86 / b.w, Math.max(1, vp.h - 140 - top) * 0.9 / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
-    return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 - 10) - cy * s };
+    return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
   }
   function interpolateCamera(a, b, vp, t) {
     const s0 = Math.max(a.s, MIN_ZOOM), s1 = Math.max(b.s, MIN_ZOOM);
@@ -3240,6 +3431,73 @@ const PLAYER_JS: &str = r##"
     scheduleFrame();
   }
 
+  const cpRootEl = document.getElementById('chapter-progress');
+  const cpSegEls = Array.from(document.querySelectorAll('#chapter-progress .cp-seg'));
+  const cpLabelEl = document.getElementById('cp-label');
+  const cpTitleEl = document.getElementById('cp-title');
+  const hudProgressBtn = document.getElementById('hud-progress');
+
+  function updateChapterProgress() {
+    if (!DATA.chapters || DATA.chapters.length === 0 || cpSegEls.length === 0) return;
+    if (cpRootEl) {
+      cpRootEl.style.display = showProgress ? 'flex' : 'none';
+    }
+    if (hudProgressBtn) {
+      hudProgressBtn.classList.toggle('active', showProgress);
+    }
+    let activeTitle = '';
+    DATA.chapters.forEach((ch, idx) => {
+      const segEl = cpSegEls[idx];
+      if (!segEl) return;
+      const fillEl = segEl.querySelector('.cp-fill');
+      let fill = 0;
+      let isActive = false;
+      if (player.step >= ch.end_step) {
+        fill = 100;
+      } else if (player.step >= ch.start_step) {
+        isActive = true;
+        fill = clamp(((player.step - ch.start_step + 1) / Math.max(1, ch.step_count)) * 100, 0, 100);
+        if (ch.title) activeTitle = ch.title;
+      }
+      segEl.classList.toggle('active', isActive);
+      if (fillEl) fillEl.style.width = fill.toFixed(2) + '%';
+    });
+    if (cpLabelEl && cpTitleEl) {
+      if (activeTitle) {
+        cpTitleEl.textContent = activeTitle;
+        cpLabelEl.style.display = 'flex';
+      } else {
+        cpLabelEl.style.display = 'none';
+      }
+    }
+  }
+
+  if (hudProgressBtn) {
+    hudProgressBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      showProgress = !showProgress;
+      updateChapterProgress();
+      if (!freeCamera) {
+        animateCamTo(targetCamera(), nowSecs());
+        scheduleFrame();
+      }
+    });
+  }
+
+  cpSegEls.forEach((segEl) => {
+    segEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const targetStep = Number(segEl.getAttribute('data-start'));
+      if (!Number.isFinite(targetStep) || targetStep < 0 || targetStep >= DATA.steps.length) return;
+      player.step = targetStep;
+      player.overview = false;
+      player.previewAll = false;
+      player.endingOverview = false;
+      player.peek = null;
+      syncPlayback(true);
+    });
+  });
+
   function syncPlayback(instantElements) {
     setFreeCamera(false);
     const now = nowSecs();
@@ -3247,6 +3505,7 @@ const PLAYER_JS: &str = r##"
     else syncAnim(now);
     animateCamTo(targetCamera(), now);
     updateHudControls();
+    updateChapterProgress();
     scheduleFrame();
   }
 
@@ -3403,7 +3662,7 @@ const PLAYER_JS: &str = r##"
   let mouseDrag = null;
   stageEl.addEventListener('mousedown', (ev) => {
     if (ev.button !== 0) return;
-    if (ev.target && ev.target.closest && (ev.target.closest('#hud-bar') || ev.target.closest('#hud-zoom'))) return;
+    if (ev.target && ev.target.closest && (ev.target.closest('#hud-bar') || ev.target.closest('#hud-zoom') || ev.target.closest('#chapter-progress'))) return;
     mouseDrag = {
       startX: ev.clientX,
       startY: ev.clientY,
@@ -3602,7 +3861,7 @@ const PLAYER_JS: &str = r##"
     return { x: (t0.clientX + t1.clientX) * 0.5, y: (t0.clientY + t1.clientY) * 0.5 };
   }
   stageEl.addEventListener('touchstart', (ev) => {
-    if (ev.target && ev.target.closest && (ev.target.closest('#hud-bar') || ev.target.closest('#hud-zoom'))) return;
+    if (ev.target && ev.target.closest && (ev.target.closest('#hud-bar') || ev.target.closest('#hud-zoom') || ev.target.closest('#chapter-progress'))) return;
     if (ev.touches.length === 1) {
       const t = ev.touches[0];
       touchState = {
@@ -3884,6 +4143,7 @@ const PLAYER_JS: &str = r##"
   initAnim(startNow);
   snapCamTo(targetCamera());
   updateHudControls();
+  updateChapterProgress();
   updateFullscreenIcon();
   scheduleFrame();
 
@@ -4198,5 +4458,47 @@ mod tests {
         assert!(html.contains("stageEl.addEventListener('touchcancel'"));
         assert!(html.contains("} else if (!isEmbeddedPassive() && absY >= 55"));
         assert!(html.contains("setHudVisible(isEmbeddedPassive() || hudInitialLocked"));
+    }
+
+    #[test]
+    fn exports_chapter_progress_bar_only_when_enabled_with_chapters() {
+        use crate::model::{Chapter, ChapterId};
+
+        let mut board = sample_board();
+        board.show_progress = true;
+        // Enabled without chapters -> strictly omitted.
+        let no_ch_html =
+            export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(!no_ch_html.contains("id=\"chapter-progress\""));
+        assert!(no_ch_html.contains("\"chapters\":[]"));
+
+        // Add chapters -> rendered with segments, HUD toggle button, and dark-mode template tokens.
+        board.chapters = vec![
+            Chapter {
+                id: ChapterId::from_u128(1),
+                title: "背景".into(),
+                start_step: 0,
+            },
+            Chapter {
+                id: ChapterId::from_u128(2),
+                title: "核心原理".into(),
+                start_step: 2,
+            },
+        ];
+        let with_ch_html =
+            export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(with_ch_html.contains("id=\"chapter-progress\""));
+        assert!(with_ch_html.contains("id=\"hud-progress\""));
+        assert!(with_ch_html.contains("\"show_progress\":true"));
+        assert!(with_ch_html.contains("核心原理"));
+        assert!(with_ch_html.contains("html[data-theme=\"dark\"] .cp-track"));
+
+        // Disabled with chapters -> initially hidden, while keeping the HUD toggle so viewers can reveal it.
+        board.show_progress = false;
+        let disabled_html =
+            export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(disabled_html.contains("id=\"chapter-progress\" aria-label=\"Chapter progress\" style=\"display:none\""));
+        assert!(disabled_html.contains("id=\"hud-progress\""));
+        assert!(disabled_html.contains("\"show_progress\":false"));
     }
 }

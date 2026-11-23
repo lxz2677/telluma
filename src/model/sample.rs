@@ -6,8 +6,8 @@
 use crate::i18n::Lang;
 
 use super::{
-    BOARD_VERSION, Board, CanvasSignature, CodeLang, Edge, EdgeId, FreeContent, FreeElement,
-    FreeId, Node, NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextSize,
+    BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, CodeLang, Edge, EdgeId, FreeContent,
+    FreeElement, FreeId, Node, NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextSize,
 };
 
 /// Build a deterministic node ID from the spec index (`0..=10`).
@@ -23,6 +23,11 @@ pub const fn sample_free_id(index: u128) -> FreeId {
 /// Build a deterministic edge ID from the edge index.
 pub const fn sample_edge_id(index: u128) -> EdgeId {
     EdgeId::from_u128(0x0003_0000 + index)
+}
+
+/// Build a deterministic chapter ID from the chapter index.
+pub const fn sample_chapter_id(index: u128) -> ChapterId {
+    ChapterId::from_u128(0x0004_0000 + index)
 }
 
 const AGENT_PY: &str = "\
@@ -122,10 +127,10 @@ pub fn guide_board_for(lang: Lang) -> Board {
 3. 按 `G` 把多张卡片合为**同一步**揭示",
             "\
 > 第三步 · 排节奏
-# 用「播放顺序」掌控讲述
+# 播放顺序与章节进度
 1. 按 `⌘\\` 展开左侧**播放顺序面板**
-2. 拖拽调整步骤先后、合并或拆分
-3. 双击任意卡片原地 **Markdown** 编辑",
+2. 拖拽重排或合步，双击可**自定义步骤名**
+3. 点 **+ 章节** 分段，一键开启顶部**章节进度条**",
             "\
 > 播放与录屏核心技巧
 # 丝滑飞镜 · 随心掌控
@@ -178,10 +183,10 @@ Use `→` or `Space` to step through; press `Esc` anytime to edit.",
 3. Press `G` to reveal cards in **one step**",
             "\
 > Step 3 · Pace
-# Control your Play Order
-1. Press `⌘\\` to open the **Play Order** panel
-2. Drag to reorder, merge, or split steps
-3. Double-click any card for live **Markdown**",
+# Play Order & Chapters
+1. Press `⌘\\` to open **Play Order**
+2. Drag to reorder or double-click to **rename**
+3. Add **+ Chapter** for the **top progress bar**",
             "\
 > Presenting & Recording
 # Smooth camera, total control
@@ -417,6 +422,73 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
         vec![n(8)],
     ];
 
+    let (step_names, chapters) = match lang {
+        Lang::Zh => (
+            vec![
+                "欢迎开场".into(),
+                "体验播放".into(),
+                "建卡 · 连线 · 排节奏".into(),
+                "播放与录屏".into(),
+                "快捷键与导出".into(),
+                "开始创作".into(),
+            ],
+            vec![
+                Chapter {
+                    id: sample_chapter_id(0),
+                    title: "快速认识".into(),
+                    start_step: 0,
+                },
+                Chapter {
+                    id: sample_chapter_id(1),
+                    title: "三步上手".into(),
+                    start_step: 2,
+                },
+                Chapter {
+                    id: sample_chapter_id(2),
+                    title: "播放与导出".into(),
+                    start_step: 3,
+                },
+                Chapter {
+                    id: sample_chapter_id(3),
+                    title: "开始创作".into(),
+                    start_step: 5,
+                },
+            ],
+        ),
+        Lang::En => (
+            vec![
+                "Welcome".into(),
+                "Playable Guide".into(),
+                "Create, Link & Pace".into(),
+                "Present & Record".into(),
+                "Shortcuts & Export".into(),
+                "Get Started".into(),
+            ],
+            vec![
+                Chapter {
+                    id: sample_chapter_id(0),
+                    title: "Overview".into(),
+                    start_step: 0,
+                },
+                Chapter {
+                    id: sample_chapter_id(1),
+                    title: "Quick Start".into(),
+                    start_step: 2,
+                },
+                Chapter {
+                    id: sample_chapter_id(2),
+                    title: "Present & Export".into(),
+                    start_step: 3,
+                },
+                Chapter {
+                    id: sample_chapter_id(3),
+                    title: "Get Started".into(),
+                    start_step: 5,
+                },
+            ],
+        ),
+    };
+
     Board {
         version: BOARD_VERSION,
         template: TemplateId::Beige,
@@ -424,6 +496,9 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
         frees,
         edges,
         steps,
+        step_names,
+        chapters,
+        show_progress: true,
         signature: CanvasSignature::default(),
     }
 }
@@ -729,6 +804,9 @@ pub fn sample_board() -> Board {
         frees,
         edges,
         steps,
+        step_names: Vec::new(),
+        chapters: Vec::new(),
+        show_progress: false,
         signature: CanvasSignature::default(),
     }
 }

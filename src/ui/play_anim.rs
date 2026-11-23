@@ -5,8 +5,11 @@
 use std::collections::HashMap;
 
 use crate::engine::{CubicBezier, EdgePlayVisual, NodePlayVisual, PlayerState, Rect};
-use crate::model::{Board, EdgeId, FreeId, NodeId};
+use crate::model::{Board, ChapterId, EdgeId, FreeId, NodeId};
 use crate::theme::MotionTokens;
+
+/// Duration (seconds) for smooth chapter progress-bar fill transitions.
+const CHAPTER_FILL_SECS: f64 = 0.45;
 
 /// Simple one-shot reveal/hide animation track (`0.0..=1.0`).
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +116,7 @@ pub struct PlayAnimState {
     highlights: HashMap<NodeId, ScalarTrack>,
     edges: HashMap<EdgeId, Track>,
     frees: HashMap<FreeId, Track>,
+    chapter_fills: HashMap<ChapterId, ScalarTrack>,
     ghost_preview: Track,
     hud: Track,
 }
@@ -156,6 +160,13 @@ impl PlayAnimState {
             frees.insert(free.id, Track::settled(vis));
         }
 
+        let mut chapter_fills = HashMap::new();
+        if let Some(snap) = board.playback_progress(player.step) {
+            for seg in snap.segments {
+                chapter_fills.insert(seg.id, ScalarTrack::settled(seg.fill));
+            }
+        }
+
         // HUD starts visible on entering playback (auto-hides after 2.5s via timer).
         let hud = Track {
             target_visible: true,
@@ -169,6 +180,7 @@ impl PlayAnimState {
             highlights,
             edges,
             frees,
+            chapter_fills,
             ghost_preview: Track::settled(false),
             hud,
         }
@@ -201,6 +213,13 @@ impl PlayAnimState {
         for free in &board.frees {
             let vis = player.is_free_revealed(board, node_rects, free.id);
             self.frees.insert(free.id, Track::settled(vis));
+        }
+
+        self.chapter_fills.clear();
+        if let Some(snap) = board.playback_progress(player.step) {
+            for seg in snap.segments {
+                self.chapter_fills.insert(seg.id, ScalarTrack::settled(seg.fill));
+            }
         }
     }
 
@@ -336,6 +355,28 @@ impl PlayAnimState {
                         from_value: current_val,
                     },
                 );
+            }
+        }
+
+        // 4. Smooth chapter progress-bar fill transitions.
+        if let Some(snap) = board.playback_progress(player.step) {
+            for seg in snap.segments {
+                let prev = self
+                    .chapter_fills
+                    .get(&seg.id)
+                    .copied()
+                    .unwrap_or_else(|| ScalarTrack::settled(seg.fill));
+                if (prev.to - seg.fill).abs() > 1e-3 {
+                    let cur = prev.eval(now, CHAPTER_FILL_SECS, motion.ease);
+                    self.chapter_fills.insert(
+                        seg.id,
+                        ScalarTrack {
+                            from: cur,
+                            to: seg.fill,
+                            started_at: now,
+                        },
+                    );
+                }
             }
         }
     }
@@ -500,9 +541,30 @@ impl PlayAnimState {
         }
     }
 
-    /// Whether any reveal/hide, highlight crossfade, ghost preview, or HUD animation is in flight.
+    /// Smoothly interpolated fill fraction (`0.0..=1.0`) for a chapter progress segment.
+    pub fn chapter_fill(
+        &self,
+        chapter_id: ChapterId,
+        fallback: f32,
+        now: f64,
+        motion: &MotionTokens,
+    ) -> f32 {
+        self.chapter_fills
+            .get(&chapter_id)
+            .map(|t| t.eval(now, CHAPTER_FILL_SECS, motion.ease).clamp(0.0, 1.0))
+            .unwrap_or(fallback)
+    }
+
+    /// Whether any reveal/hide, highlight crossfade, ghost preview, chapter progress, or HUD animation is in flight.
     pub fn is_animating(&self, now: f64, motion: &MotionTokens) -> bool {
         if self.hud.is_active(now, 0.0, motion.hud_fade_secs) {
+            return true;
+        }
+        if self
+            .chapter_fills
+            .values()
+            .any(|t| t.is_active(now, CHAPTER_FILL_SECS))
+        {
             return true;
         }
         let ghost_dur = if self.ghost_preview.target_visible {

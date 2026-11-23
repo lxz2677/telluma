@@ -59,6 +59,54 @@ define_id!(
     /// Unique identifier for a free element.
     FreeId
 );
+define_id!(
+    /// Unique identifier for a playback chapter.
+    ChapterId
+);
+
+/// A named chapter header grouping contiguous playback steps starting at `start_step`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chapter {
+    pub id: ChapterId,
+    /// Display title shown in the playback order panel and play-mode top progress bar.
+    #[serde(default)]
+    pub title: String,
+    /// 0-based index into `Board::steps` where this chapter begins (`0..=steps.len()`).
+    pub start_step: usize,
+}
+
+/// One effective (non-empty) chapter segment evaluated for the play-mode top progress bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressChapterSegment {
+    pub id: ChapterId,
+    pub title: String,
+    /// Inclusive first step index in this chapter.
+    pub start_step: usize,
+    /// Exclusive end step index in this chapter.
+    pub end_step: usize,
+    /// Number of steps belonging to this chapter (always >= 1).
+    pub step_count: usize,
+    /// Fill fraction (`0.0..=1.0`) at the queried playback step.
+    pub fill: f32,
+    /// Whether the queried playback step currently lies inside this chapter.
+    pub is_active: bool,
+    /// Whether the queried playback step has already moved past this chapter.
+    pub is_done: bool,
+}
+
+/// Complete play-mode top chapter progress snapshot at a given step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackProgressSnapshot {
+    pub segments: Vec<ProgressChapterSegment>,
+    /// Title of the active chapter when `current_step` is inside one.
+    pub active_title: Option<String>,
+    /// Index of the active segment in `segments`, if any.
+    pub active_index: Option<usize>,
+}
+
+const fn is_false(v: &bool) -> bool {
+    !*v
+}
 
 /// Per-board override for the signature overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +301,15 @@ pub struct Board {
     /// Playback order: each step contains one or more nodes revealed together.
     #[serde(default)]
     pub steps: Vec<Vec<NodeId>>,
+    /// Optional custom display names aligned with `steps` (`""` falls back to derived card names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_names: Vec<String>,
+    /// Optional parent chapter headers partitioning `steps`, sorted by `start_step`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
+    /// Whether to show the top chapter progress bar during playback (strictly requires chapters).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_progress: bool,
     #[serde(default)]
     pub signature: CanvasSignature,
 }
@@ -296,6 +353,9 @@ pub enum ValidationError {
     EdgeSelfLoop { edge_id: EdgeId, node_id: NodeId },
     EdgeUnknownNode { edge_id: EdgeId, node_id: NodeId },
     DuplicateDirectedEdge { from: NodeId, to: NodeId },
+    DuplicateChapterId(ChapterId),
+    ChapterStartOutOfBounds { chapter_index: usize, start_step: usize, step_count: usize },
+    ChaptersNotOrdered { chapter_index: usize },
 }
 
 impl fmt::Display for ValidationError {
@@ -320,6 +380,18 @@ impl fmt::Display for ValidationError {
             Self::DuplicateDirectedEdge { from, to } => {
                 write!(f, "节点 {from} 到 {to} 存在重复的同向连线")
             }
+            Self::DuplicateChapterId(id) => write!(f, "存在重复的章节 ID：{id}"),
+            Self::ChapterStartOutOfBounds {
+                chapter_index,
+                start_step,
+                step_count,
+            } => write!(
+                f,
+                "第 {chapter_index} 个章节的起始步 {start_step} 超出总步数 {step_count}"
+            ),
+            Self::ChaptersNotOrdered { chapter_index } => {
+                write!(f, "第 {chapter_index} 个章节的起始步顺序不合法")
+            }
         }
     }
 }
@@ -341,6 +413,9 @@ impl Board {
             frees: Vec::new(),
             edges: Vec::new(),
             steps: Vec::new(),
+            step_names: Vec::new(),
+            chapters: Vec::new(),
+            show_progress: false,
             signature: CanvasSignature::default(),
         }
     }
@@ -402,6 +477,126 @@ impl Board {
     /// Return the 0-based playback step index (`rank`) containing `id`.
     pub fn rank(&self, id: NodeId) -> Option<usize> {
         self.steps.iter().position(|group| group.contains(&id))
+    }
+
+    /// Return the user-assigned custom display name for `step_index`, or `""` if none.
+    pub fn step_custom_name(&self, step_index: usize) -> &str {
+        self.step_names
+            .get(step_index)
+            .map(|s| s.trim())
+            .unwrap_or("")
+    }
+
+    /// Return the half-open step index range `[start, end)` owned by `chapters[chapter_index]`.
+    pub fn chapter_step_range(&self, chapter_index: usize) -> Option<(usize, usize)> {
+        let ch = self.chapters.get(chapter_index)?;
+        let start = ch.start_step.min(self.steps.len());
+        let end = self
+            .chapters
+            .get(chapter_index + 1)
+            .map(|next| next.start_step.min(self.steps.len()))
+            .unwrap_or(self.steps.len())
+            .max(start);
+        Some((start, end))
+    }
+
+    /// Return the index into `self.chapters` that owns `step_index`, if any.
+    pub fn chapter_index_for_step(&self, step_index: usize) -> Option<usize> {
+        if step_index >= self.steps.len() {
+            return None;
+        }
+        // The last chapter with `start_step <= step_index` owns `step_index`.
+        self.chapters
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, ch)| ch.start_step <= step_index)
+            .map(|(idx, _)| idx)
+    }
+
+    /// Whether this board contains at least one non-empty chapter (owns >= 1 step).
+    pub fn has_effective_chapters(&self) -> bool {
+        if self.chapters.is_empty() || self.steps.is_empty() {
+            return false;
+        }
+        (0..self.chapters.len()).any(|i| {
+            self.chapter_step_range(i)
+                .is_some_and(|(start, end)| start < end)
+        })
+    }
+
+    /// Whether the play-mode top chapter progress bar should be rendered.
+    ///
+    /// Strictly requires both `show_progress == true` and at least one non-empty chapter
+    /// (zero implicit guessing).
+    pub fn has_visible_progress(&self) -> bool {
+        self.show_progress && self.has_effective_chapters()
+    }
+
+    /// Build all effective (non-empty) chapter segments evaluated at `current_step`,
+    /// independent of `show_progress` (used by HTML export & playback HUD).
+    pub fn effective_progress_segments(&self, current_step: usize) -> PlaybackProgressSnapshot {
+        let mut segments = Vec::new();
+        let mut active_index = None;
+        let mut active_title = None;
+
+        for (i, ch) in self.chapters.iter().enumerate() {
+            let Some((start, end)) = self.chapter_step_range(i) else {
+                continue;
+            };
+            if start >= end {
+                continue;
+            }
+            let step_count = end - start;
+            let (is_done, is_active, fill) = if current_step >= end {
+                (true, false, 1.0)
+            } else if current_step >= start {
+                let frac = (current_step - start + 1) as f32 / step_count as f32;
+                (false, true, frac.clamp(0.0, 1.0))
+            } else {
+                (false, false, 0.0)
+            };
+
+            let clean_title = ch.title.trim().to_string();
+            if is_active {
+                active_index = Some(segments.len());
+                if !clean_title.is_empty() {
+                    active_title = Some(clean_title.clone());
+                }
+            }
+
+            segments.push(ProgressChapterSegment {
+                id: ch.id,
+                title: clean_title,
+                start_step: start,
+                end_step: end,
+                step_count,
+                fill,
+                is_active,
+                is_done,
+            });
+        }
+
+        PlaybackProgressSnapshot {
+            segments,
+            active_title,
+            active_index,
+        }
+    }
+
+    /// Compute the play-mode top chapter progress snapshot at `current_step`.
+    ///
+    /// Returns `None` when `show_progress` is off or there are no non-empty chapters.
+    pub fn playback_progress(&self, current_step: usize) -> Option<PlaybackProgressSnapshot> {
+        if !self.show_progress || self.chapters.is_empty() || self.steps.is_empty() {
+            return None;
+        }
+        let snap = self.effective_progress_segments(current_step);
+        if snap.segments.is_empty() {
+            None
+        } else {
+            Some(snap)
+        }
     }
 
     /// Verify that the board satisfies all structural invariants.
@@ -477,6 +672,26 @@ impl Board {
             if !seen_in_steps.contains(&node.id) {
                 return Err(ValidationError::NodeMissingFromSteps(node.id));
             }
+        }
+
+        // 5. `chapters` have unique IDs, in-bounds `start_step`, and non-decreasing order.
+        let mut chapter_ids = HashSet::with_capacity(self.chapters.len());
+        let mut prev_start = 0usize;
+        for (chapter_index, ch) in self.chapters.iter().enumerate() {
+            if !chapter_ids.insert(ch.id) {
+                return Err(ValidationError::DuplicateChapterId(ch.id));
+            }
+            if ch.start_step > self.steps.len() {
+                return Err(ValidationError::ChapterStartOutOfBounds {
+                    chapter_index,
+                    start_step: ch.start_step,
+                    step_count: self.steps.len(),
+                });
+            }
+            if chapter_index > 0 && ch.start_step < prev_start {
+                return Err(ValidationError::ChaptersNotOrdered { chapter_index });
+            }
+            prev_start = ch.start_step;
         }
 
         Ok(())
@@ -681,5 +896,72 @@ mod tests {
             board.validate(),
             Err(ValidationError::DuplicateDirectedEdge { from: n1, to: n2 })
         );
+    }
+
+    #[test]
+    fn chapters_and_progress_snapshot_follow_strict_chapter_rule() {
+        let n1 = NodeId::from_u128(1);
+        let n2 = NodeId::from_u128(2);
+        let n3 = NodeId::from_u128(3);
+        let n4 = NodeId::from_u128(4);
+
+        let mut board = Board::empty(TemplateId::Beige);
+        for (i, id) in [n1, n2, n3, n4].into_iter().enumerate() {
+            board.nodes.push(sample_text_node(id, &format!("Card {i}"), vec![]));
+        }
+        board.steps = vec![vec![n1], vec![n2], vec![n3], vec![n4]];
+        board.step_names = vec!["开场引入".into(), String::new(), "核心机制".into()];
+        board.show_progress = true;
+
+        // No chapters yet -> strictly no progress bar even when show_progress == true.
+        assert!(!board.has_visible_progress());
+        assert_eq!(board.playback_progress(0), None);
+
+        // Add two chapters starting at step 1 and step 3 (step 0 is before chapter 1).
+        let ch1 = ChapterId::from_u128(101);
+        let ch2 = ChapterId::from_u128(102);
+        board.chapters = vec![
+            Chapter {
+                id: ch1,
+                title: "原理".into(),
+                start_step: 1,
+            },
+            Chapter {
+                id: ch2,
+                title: "总结".into(),
+                start_step: 3,
+            },
+        ];
+        assert!(board.validate().is_ok());
+        assert!(board.has_visible_progress());
+
+        // Step 0 is before Chapter 1 -> no active title, both segments 0%.
+        let s0 = board.playback_progress(0).unwrap();
+        assert_eq!(s0.segments.len(), 2);
+        assert_eq!(s0.active_title, None);
+        assert_eq!(s0.segments[0].fill, 0.0);
+        assert_eq!(s0.segments[1].fill, 0.0);
+
+        // Step 1 -> first of 2 steps in Chapter 1 (50%).
+        let s1 = board.playback_progress(1).unwrap();
+        assert_eq!(s1.active_title.as_deref(), Some("原理"));
+        assert_eq!(s1.active_index, Some(0));
+        assert!((s1.segments[0].fill - 0.5).abs() < 1e-5);
+        assert!(s1.segments[0].is_active);
+        assert!(!s1.segments[1].is_active);
+
+        // Step 3 -> Chapter 1 done (100%), Chapter 2 active (100%).
+        let s3 = board.playback_progress(3).unwrap();
+        assert_eq!(s3.active_title.as_deref(), Some("总结"));
+        assert_eq!(s3.active_index, Some(1));
+        assert!(s3.segments[0].is_done);
+        assert_eq!(s3.segments[0].fill, 1.0);
+        assert!(s3.segments[1].is_active);
+        assert_eq!(s3.segments[1].fill, 1.0);
+
+        // JSON round-trip preserves step_names, chapters, show_progress.
+        let json = board.to_json_pretty().unwrap();
+        let parsed = Board::from_json_str(&json).unwrap();
+        assert_eq!(board, parsed);
     }
 }

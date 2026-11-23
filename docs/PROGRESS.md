@@ -20,10 +20,11 @@
 | **Phase 8** | 单文件离线播放模式 HTML 导出（1:1 播放体验 + 翻页笔/移动端触屏手势、`文件 › 导出为 › HTML 演示…`、`⇧⌘E` 极简导出弹窗与 9 色色板/扩展 Markdown） | ✅ 完成 | `cdd8079` |
 | **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | `8c0c96f` |
 | **Phase 10** | 中英双语国际化（默认跟随 macOS 系统语言 + 设置「通用」热切换无需重启 + 地道英文文案 + 英文交互式「使用指南」+ 离线 HTML 随应用语言导出） | ✅ 完成 | `60db6af` |
-| **Phase 11** | 全局统一深色模式（跟随系统 / 浅色 / 深色 + 米黄暖炭黑同度量深色面 + 编辑态太阳/月亮一键切换 + 离线 HTML 同步）与「首页 / Home」闭环交互优化 | ✅ 完成 | *(本提交)* |
+| **Phase 11** | 全局统一深色模式（跟随系统 / 浅色 / 深色 + 米黄暖炭黑同度量深色面 + 编辑态太阳/月亮一键切换 + 离线 HTML 同步）与「首页 / Home」闭环交互优化 | ✅ 完成 | `12d1571` |
+| **Phase 12** | 播放顺序步骤自定义命名、父级章节分组、模板化顶部章节进度条（深浅色双适配 + 1:1 离线 HTML 导出 + 内置 MCP / Skill / 双语使用指南同步） | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，85/85 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，92/92 单元测试全绿**。
 
 ---
 
@@ -255,6 +256,19 @@ src/
 3. **「首页 / Home」命名与关闭画布自动回首页闭环（[src/ui/app_state.rs](../src/ui/app_state.rs)、[src/i18n.rs](../src/i18n.rs)）**：
    - 将「欢迎窗口 / Welcome」更名为更直观的 **`首页` / `Home`**，移出 `Telluma` 应用菜单，归位至 `窗口 › 首页`（`⇧⌘H`）并同步进 `⌘/` 快捷键总览；
    - 关闭最后一个画布窗口（点击红点或 `⌘W`）时自动平滑回到「首页」，多画布并开或直接退出（`⌘Q`）时不打扰。
+
+### Phase 12：步骤自定义命名、父级章节分组与模板化顶部章节进度条（✅ 已完成）
+1. **纯逻辑数据模型与原子操作（[src/model/board.rs](../src/model/board.rs)、[src/engine/ops.rs](../src/engine/ops.rs)、[src/engine/camera.rs](../src/engine/camera.rs)、[src/engine/player.rs](../src/engine/player.rs)）**：
+   - 为 `Board` 新增向后兼容的可选字段 `step_names`、`chapters: Vec<Chapter>` 与 `show_progress: bool`（旧 `.telluma` 无痛兼容打开）；
+   - 新增 `Board::playback_progress` / `has_visible_progress`，严格遵循「以有效章节为准、零隐式猜测」规则（未建章节或关闭开关时不显示）；
+   - `BoardStore` 全量同步步骤增删、合并、拆分、跨章节拖拽、整章整体拖拽移动、重命名与撤销/重做，并新增 `PLAY_PROGRESS_TOP_INSET`（`42px`）保证聚焦镜头顶部留白不撞条。
+2. **播放顺序面板升级与模板化顶部进度条（[src/ui/order_panel.rs](../src/ui/order_panel.rs)、[src/ui/play_hud.rs](../src/ui/play_hud.rs)、[src/ui/play_anim.rs](../src/ui/play_anim.rs)、[src/theme/template.rs](../src/theme/template.rs)、[src/ui/canvas.rs](../src/ui/canvas.rs)）**：
+   - 播放顺序面板支持双击或悬停浮现的统一浅灰编辑图标原地自定义步骤名（仅服务于编辑态，不重复刷屏到画布）、顶部 `+ 章节` 创建父级章节标题行（同章步骤紧凑收纳于一根连续左引导线内、删章节不删步骤、支持拖步骤跨章与整章整体拖拽重排），并将「顶部章节进度」单画布开关轻置面板底部单行 Footer；
+   - 在 `Template` 新增 `ProgressBarTheme`（米黄浅色 + 暖炭深色双套低饱和配色），播放态顶部渲染无底框极简按章分段细线（`450ms` 平滑推进）+ 左上角小圆点与当前章节名，无右侧页码数字；当画布存在有效章节时，播放态底部自动隐藏 HUD 同步提供极简分段进度切换图标。
+3. **离线 HTML 导出、MCP 服务、Skill 与双语使用指南全链路同步（[src/engine/export_html.rs](../src/engine/export_html.rs)、[src/mcp.rs](../src/mcp.rs)、[skills/telluma/SKILL.md](../skills/telluma/SKILL.md)、[src/model/sample.rs](../src/model/sample.rs)）**：
+   - 单文件离线 HTML 导出弹窗保持零新增勾选，初始显隐默认跟随画布 `show_progress`，有章节时底部自动隐藏 HUD 同步提供同款一键显隐图标，1:1 复刻模板浅/深色样式与安全留白（含手机刘海 `safe-area-inset-top`），并附带悬停浮现章节名 + 点击直达跳章的隐形交互；
+   - 内置 MCP 的 `create_board` / `edit_board` / `inspect_board` 与配套 `SKILL.md` 同步支持 `step_names`、`chapters` 与 `show_progress`；
+   - 更新内置中英文「使用指南 / User Guide」画布（`guide_board_for`），补充播放顺序与章节进度说明并直接启用 4 个章节 + 顶部进度条供开箱体验。
 
 ### 后续演进方向
 - 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；

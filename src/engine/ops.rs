@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::model::{
-    Board, CodeLang, Corner, Edge, EdgeId, FreeContent, FreeElement, FreeId, Node, NodeContent,
-    NodeId, Side, StyleId, TextSize,
+    Board, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent, FreeElement, FreeId,
+    Node, NodeContent, NodeId, Side, StyleId, TextSize,
 };
 
 use super::editor::Selectable;
@@ -185,7 +185,7 @@ impl BoardStore {
                 for group in &mut board.steps {
                     group.retain(|id| !target.contains(id));
                 }
-                board.steps.retain(|group| !group.is_empty());
+                remove_empty_steps(board);
                 prune_singleton_groups(board);
             }
             removed
@@ -551,7 +551,7 @@ impl BoardStore {
                 }
             }
             board.steps[target_step].extend(to_append);
-            board.steps.retain(|group| !group.is_empty());
+            remove_empty_steps(board);
         });
     }
 
@@ -567,28 +567,44 @@ impl BoardStore {
                 return;
             }
             board.steps[step_idx].retain(|&n| n != id);
-            board.steps.insert(step_idx + 1, vec![id]);
+            let next_ch = board
+                .chapters
+                .iter()
+                .position(|ch| ch.start_step >= step_idx + 1);
+            insert_step_at(board, step_idx + 1, vec![id], String::new(), next_ch);
         });
     }
 
     /// Move a node out into a brand-new standalone step inserted at `insert_step_index`.
     pub fn move_node_to_new_step(&mut self, id: NodeId, insert_step_index: usize) {
+        self.move_node_to_new_step_at_slot(id, insert_step_index, None);
+    }
+
+    /// Move a node out into a brand-new standalone step at `insert_step_index`, shifting any
+    /// chapter at index `>= before_chapter_idx` whose `start_step` equals the insertion slot.
+    pub fn move_node_to_new_step_at_slot(
+        &mut self,
+        id: NodeId,
+        insert_step_index: usize,
+        before_chapter_idx: Option<usize>,
+    ) {
         self.mutate(|board| {
             let Some(old_step) = board.rank(id) else {
                 return;
             };
             board.steps[old_step].retain(|&n| n != id);
             let old_emptied = board.steps[old_step].is_empty();
-            if old_emptied {
-                board.steps.remove(old_step);
-            }
+            let preserved_name = if old_emptied {
+                remove_step_at(board, old_step).1
+            } else {
+                String::new()
+            };
             let adjusted = if old_emptied && old_step < insert_step_index {
                 insert_step_index.saturating_sub(1)
             } else {
                 insert_step_index
             };
-            let pos = adjusted.min(board.steps.len());
-            board.steps.insert(pos, vec![id]);
+            insert_step_at(board, adjusted, vec![id], preserved_name, before_chapter_idx);
         });
     }
 
@@ -624,7 +640,7 @@ impl BoardStore {
                 board.steps[old_step].remove(old_pos);
                 let old_emptied = board.steps[old_step].is_empty();
                 if old_emptied {
-                    board.steps.remove(old_step);
+                    remove_step_at(board, old_step);
                 }
                 let adjusted_step = if old_emptied && old_step < target_step_index {
                     target_step_index - 1
@@ -639,18 +655,154 @@ impl BoardStore {
 
     /// Move an entire step row from `from_step` to before `insert_before_step`.
     pub fn move_step(&mut self, from_step: usize, insert_before_step: usize) {
+        self.move_step_to_slot(from_step, insert_before_step, None);
+    }
+
+    /// Move an entire step row from `from_step` to `insert_before_step`, optionally placing it
+    /// strictly before `before_chapter_idx` when a chapter boundary sits at that step index.
+    pub fn move_step_to_slot(
+        &mut self,
+        from_step: usize,
+        insert_before_step: usize,
+        before_chapter_idx: Option<usize>,
+    ) {
         self.mutate(|board| {
             if from_step >= board.steps.len() {
                 return;
             }
-            let group = board.steps.remove(from_step);
+            let (group, name) = remove_step_at(board, from_step);
             let adjusted = if from_step < insert_before_step {
                 insert_before_step.saturating_sub(1)
             } else {
                 insert_before_step
             };
-            let pos = adjusted.min(board.steps.len());
-            board.steps.insert(pos, group);
+            insert_step_at(board, adjusted, group, name, before_chapter_idx);
+        });
+    }
+
+    /// Set (or clear when empty) the custom display name of a playback step.
+    pub fn set_step_name(&mut self, step_index: usize, name: String) {
+        self.mutate(|board| {
+            if step_index >= board.steps.len() {
+                return;
+            }
+            let clean = name.trim().to_string();
+            if clean.is_empty() {
+                if let Some(slot) = board.step_names.get_mut(step_index) {
+                    slot.clear();
+                }
+            } else {
+                if board.step_names.len() <= step_index {
+                    board.step_names.resize(step_index + 1, String::new());
+                }
+                board.step_names[step_index] = clean;
+            }
+            trim_step_names(board);
+        });
+    }
+
+    /// Toggle whether the play-mode top chapter progress bar is enabled for this board.
+    pub fn set_show_progress(&mut self, show: bool) {
+        self.mutate(|board| {
+            board.show_progress = show;
+        });
+    }
+
+    /// Insert a new parent chapter header starting at `start_step`.
+    pub fn add_chapter(&mut self, title: String, start_step: usize) -> ChapterId {
+        let id = ChapterId::new();
+        self.mutate(|board| {
+            let clamped = start_step.min(board.steps.len());
+            // Insert after existing chapters with `start_step <= clamped` so ordering stays monotonic.
+            let pos = board
+                .chapters
+                .iter()
+                .position(|ch| ch.start_step > clamped)
+                .unwrap_or(board.chapters.len());
+            board.chapters.insert(
+                pos,
+                Chapter {
+                    id,
+                    title: title.trim().to_string(),
+                    start_step: clamped,
+                },
+            );
+        });
+        id
+    }
+
+    /// Rename an existing chapter header by ID.
+    pub fn rename_chapter(&mut self, id: ChapterId, title: String) {
+        self.mutate(|board| {
+            if let Some(ch) = board.chapters.iter_mut().find(|c| c.id == id) {
+                ch.title = title.trim().to_string();
+            }
+        });
+    }
+
+    /// Delete a chapter header by ID without deleting any playback steps inside it.
+    pub fn delete_chapter(&mut self, id: ChapterId) -> bool {
+        self.mutate(|board| {
+            let before = board.chapters.len();
+            board.chapters.retain(|c| c.id != id);
+            board.chapters.len() != before
+        })
+    }
+
+    /// Move an entire chapter (header + all of its owned steps and step names) from
+    /// `from_chapter_idx` to before `before_chapter_idx` (`0..=chapters.len()`).
+    pub fn move_chapter(&mut self, from_chapter_idx: usize, before_chapter_idx: usize) {
+        self.mutate(|board| {
+            let ch_count = board.chapters.len();
+            if from_chapter_idx >= ch_count {
+                return;
+            }
+            let target = before_chapter_idx.min(ch_count);
+            if target == from_chapter_idx || target == from_chapter_idx + 1 {
+                return;
+            }
+
+            // Partition into leading ungrouped steps + one owned block per chapter.
+            let leading_end = board.chapters[0].start_step.min(board.steps.len());
+            let mut full_names = board.step_names.clone();
+            full_names.resize(board.steps.len(), String::new());
+
+            let leading_steps = board.steps[..leading_end].to_vec();
+            let leading_names = full_names[..leading_end].to_vec();
+
+            let mut blocks: Vec<(Chapter, Vec<Vec<NodeId>>, Vec<String>)> =
+                Vec::with_capacity(ch_count);
+            for i in 0..ch_count {
+                let (start, end) = board.chapter_step_range(i).unwrap_or((0, 0));
+                blocks.push((
+                    board.chapters[i].clone(),
+                    board.steps[start..end].to_vec(),
+                    full_names[start..end].to_vec(),
+                ));
+            }
+
+            let moved = blocks.remove(from_chapter_idx);
+            let insert_at = if from_chapter_idx < target {
+                target - 1
+            } else {
+                target
+            };
+            blocks.insert(insert_at, moved);
+
+            // Rebuild flat steps, step_names, and monotonic chapter start indices.
+            let mut new_steps = leading_steps;
+            let mut new_names = leading_names;
+            let mut new_chapters = Vec::with_capacity(ch_count);
+            for (mut ch, ch_steps, ch_names) in blocks {
+                ch.start_step = new_steps.len();
+                new_chapters.push(ch);
+                new_steps.extend(ch_steps);
+                new_names.extend(ch_names);
+            }
+            board.steps = new_steps;
+            board.step_names = new_names;
+            board.chapters = new_chapters;
+            trim_step_names(board);
         });
     }
 
@@ -772,6 +924,63 @@ impl BoardStore {
             changed
         })
     }
+}
+
+fn trim_step_names(board: &mut Board) {
+    board.step_names.truncate(board.steps.len());
+    while board.step_names.last().is_some_and(|s| s.trim().is_empty()) {
+        board.step_names.pop();
+    }
+}
+
+fn remove_step_at(board: &mut Board, idx: usize) -> (Vec<NodeId>, String) {
+    let group = board.steps.remove(idx);
+    let name = if idx < board.step_names.len() {
+        board.step_names.remove(idx)
+    } else {
+        String::new()
+    };
+    for ch in &mut board.chapters {
+        if ch.start_step > idx {
+            ch.start_step -= 1;
+        }
+    }
+    trim_step_names(board);
+    (group, name)
+}
+
+fn remove_empty_steps(board: &mut Board) {
+    for idx in (0..board.steps.len()).rev() {
+        if board.steps[idx].is_empty() {
+            remove_step_at(board, idx);
+        }
+    }
+}
+
+fn insert_step_at(
+    board: &mut Board,
+    idx: usize,
+    group: Vec<NodeId>,
+    name: String,
+    before_chapter_idx: Option<usize>,
+) {
+    let pos = idx.min(board.steps.len());
+    board.steps.insert(pos, group);
+    let clean_name = name.trim().to_string();
+    if !clean_name.is_empty() || pos < board.step_names.len() {
+        if board.step_names.len() < pos {
+            board.step_names.resize(pos, String::new());
+        }
+        board.step_names.insert(pos, clean_name);
+    }
+    for (ch_i, ch) in board.chapters.iter_mut().enumerate() {
+        if ch.start_step > pos
+            || (ch.start_step == pos && before_chapter_idx.is_some_and(|c| ch_i >= c))
+        {
+            ch.start_step += 1;
+        }
+    }
+    trim_step_names(board);
 }
 
 /// Clear any lock-group ID left on fewer than 2 surviving board elements so lone items never stay
@@ -1048,5 +1257,68 @@ mod tests {
         assert_eq!(store.board().node(sample_node_id(1)).unwrap().x, prev_x + 100.0);
         assert!(store.undo());
         assert_eq!(store.board().node(sample_node_id(1)).unwrap().x, prev_x);
+    }
+
+    #[test]
+    fn step_names_and_chapters_stay_consistent_across_edits_and_undo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("A"));
+        let n1 = store.add_node(make_text_node("B"));
+        let n2 = store.add_node(make_text_node("C"));
+        let n3 = store.add_node(make_text_node("D"));
+
+        // Step custom names & trimming.
+        store.set_step_name(0, "开场".into());
+        store.set_step_name(2, "核心".into());
+        assert_eq!(store.board().step_custom_name(0), "开场");
+        assert_eq!(store.board().step_custom_name(1), "");
+        assert_eq!(store.board().step_custom_name(2), "核心");
+
+        // Add parent chapters & enable progress bar.
+        let ch1 = store.add_chapter("背景".into(), 0);
+        let ch2 = store.add_chapter("原理".into(), 2);
+        store.set_show_progress(true);
+        assert!(store.board().validate().is_ok());
+        assert!(store.board().has_visible_progress());
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 2)));
+        assert_eq!(store.board().chapter_step_range(1), Some((2, 4)));
+
+        // Move step 0 across the boundary into Chapter 2 (after ch2 header).
+        store.move_step_to_slot(0, 2, None);
+        assert!(store.board().validate().is_ok());
+        assert_eq!(store.board().steps, vec![vec![n1], vec![n0], vec![n2], vec![n3]]);
+        assert_eq!(store.board().step_custom_name(1), "开场");
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 1)));
+        assert_eq!(store.board().chapter_step_range(1), Some((1, 4)));
+
+        // Undo restores original order, step name, and chapter boundary.
+        assert!(store.undo());
+        assert_eq!(store.board().steps, vec![vec![n0], vec![n1], vec![n2], vec![n3]]);
+        assert_eq!(store.board().step_custom_name(0), "开场");
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 2)));
+        assert_eq!(store.board().chapter_step_range(1), Some((2, 4)));
+
+        // Move whole Chapter 2 (steps 2..4) before Chapter 1 (steps 0..2).
+        store.move_chapter(1, 0);
+        assert!(store.board().validate().is_ok());
+        assert_eq!(store.board().chapters[0].id, ch2);
+        assert_eq!(store.board().chapters[1].id, ch1);
+        assert_eq!(store.board().steps, vec![vec![n2], vec![n3], vec![n0], vec![n1]]);
+        assert_eq!(store.board().step_custom_name(0), "核心");
+        assert_eq!(store.board().step_custom_name(2), "开场");
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 2)));
+        assert_eq!(store.board().chapter_step_range(1), Some((2, 4)));
+
+        // Deleting a chapter header keeps all steps intact.
+        assert!(store.delete_chapter(ch1));
+        assert_eq!(store.board().steps.len(), 4);
+        assert_eq!(store.board().chapters.len(), 1);
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 4)));
+
+        // Deleting a node inside a chapter keeps chapter bounds valid.
+        store.delete_nodes(&[n2]);
+        assert!(store.board().validate().is_ok());
+        assert_eq!(store.board().steps.len(), 3);
+        assert_eq!(store.board().chapter_step_range(0), Some((0, 3)));
     }
 }

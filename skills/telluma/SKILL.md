@@ -85,3 +85,7 @@ For the built-in `beige` template's 9-color paper palette:
 - Connect cards only to show **causality, flow, or decomposition**—never create a spiderweb of redundant arrows.
 - Keep edge `label` short (1–4 words, e.g., `"triggers"`, `"feeds into"`, `"vs"`). Leave obvious transitions unlabeled.
 - **Reveal parallel cards together**: When 2–3 sibling cards represent parallel modules or a side-by-side comparison, place them in the same sub-array of `steps` (and optionally wrap them with a `frame` via `wrap_nodes`) so Telluma reveals them together in one balanced viewport.
+
+### 5. Step Names, Chapters & Top Progress Bar
+- **`step_names`** *(optional)*: Pass concise readable names aligned with `steps` (e.g., `["Problem", "KV Cache", "Benchmark"]`). These appear only inside Telluma's Play Order editor panel to make editing/reordering clear—they never clutter the playback screen.
+- **`chapters` + `show_progress`**: For multi-part walkthroughs or video decks (typically 5+ steps), group contiguous steps into **3–5 short high-level `chapters`** (`[{ "title": "Background", "start_step": 0 }, { "title": "Core Idea", "start_step": 2 }, ...]`) and set `show_progress: true`. Telluma renders a restrained, template-styled segmented hairline progress bar at the top showing only the current chapter title (never duplicating step names or slide counters), synced 1:1 to offline HTML exports. For short 2–4 step boards, leave `show_progress: false`.

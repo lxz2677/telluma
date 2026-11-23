@@ -8,8 +8,8 @@ pub mod ui;
 use gpui::{Hsla, rgb};
 
 pub use template::{
-    CardStyleDef, CodeColors, CodeTheme, FontStack, ImageMetrics, MotionTokens, StickyMetrics,
-    Template, TextMetrics, TextPresetMetrics,
+    CardStyleDef, CodeColors, CodeTheme, FontStack, ImageMetrics, MotionTokens, ProgressBarTheme,
+    StickyMetrics, Template, TextMetrics, TextPresetMetrics,
 };
 pub use ui::UiTheme;
 

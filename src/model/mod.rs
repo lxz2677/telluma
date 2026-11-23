@@ -7,8 +7,9 @@ pub mod settings;
 pub mod types;
 
 pub use board::{
-    BOARD_VERSION, Board, CanvasSignature, Edge, EdgeId, FreeContent, FreeElement, FreeId,
-    LoadError, Node, NodeContent, NodeId, ValidationError,
+    BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, Edge, EdgeId, FreeContent,
+    FreeElement, FreeId, LoadError, Node, NodeContent, NodeId, PlaybackProgressSnapshot,
+    ProgressChapterSegment, ValidationError,
 };
 pub use markdown::{
     MarkdownBlock, MarkdownEnterEdit, MarkdownLineKind, TableColAlign, apply_markdown_smart_enter,

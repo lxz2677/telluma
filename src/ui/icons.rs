@@ -136,6 +136,28 @@ pub fn icon_overview(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Render a minimal segmented top chapter progress bar icon (play HUD toggle).
+pub fn icon_chapter_progress(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.75);
+        // Top segmented bar (3 chapters)
+        pb.move_to(norm(b, 4.0, 8.0));
+        pb.line_to(norm(b, 8.2, 8.0));
+        pb.move_to(norm(b, 10.2, 8.0));
+        pb.line_to(norm(b, 14.4, 8.0));
+        pb.move_to(norm(b, 16.4, 8.0));
+        pb.line_to(norm(b, 20.0, 8.0));
+        // Subtle active chapter dot + title line below
+        pb.move_to(norm(b, 4.3, 14.5));
+        pb.line_to(norm(b, 4.5, 14.5));
+        pb.move_to(norm(b, 7.6, 14.5));
+        pb.line_to(norm(b, 14.6, 14.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render a minimal diagonal pencil icon (return to edit mode).
 pub fn icon_pencil(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {

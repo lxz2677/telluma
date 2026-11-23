@@ -1,25 +1,26 @@
-//! Collapsible left Playback Order panel (`⌘\`) for reordering, merging, and splitting
-//! card-level playback steps (`docs/edit-mode.md`).
+//! Collapsible left Playback Order panel (`⌘\`) for step naming, parent chapter grouping,
+//! play-mode top progress bar toggle, and pointer-driven reordering/merging/splitting.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Point, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, CursorStyle, Entity, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::engine::EditorState;
 use crate::i18n::Lang;
-use crate::model::{Board, Node, NodeContent, NodeId};
+use crate::model::{Board, ChapterId, Node, NodeContent, NodeId};
 use crate::theme::UiTheme;
 
-use super::icons::{icon_close, icon_grip, icon_list_order};
+use super::icons::{icon_close, icon_grip, icon_list_order, icon_pencil};
+use super::text_field::TextField;
 
 /// Screen-space left margin of the playback order panel & collapsed toggle pill.
 pub const ORDER_PANEL_LEFT: f32 = 16.0;
-/// Width of the expanded playback order panel (`docs/edit-mode.md`).
-pub const ORDER_PANEL_WIDTH: f32 = 268.0;
+/// Width of the expanded playback order panel.
+pub const ORDER_PANEL_WIDTH: f32 = 280.0;
 /// Top offset of the playback order panel (clears macOS traffic lights).
 pub const ORDER_PANEL_TOP: f32 = 52.0;
 /// Left offset of the vertical creation tool strip when the panel is collapsed.
@@ -29,6 +30,21 @@ pub const TOOL_STRIP_LEFT_OPEN: f32 = ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 12.
 /// Pointer drag movement threshold (px) before a press inside the panel becomes a drag.
 pub const ORDER_DRAG_THRESHOLD_PX: f32 = 4.0;
 
+/// Exact step insertion slot between visual rows (distinguishing above vs below a chapter header).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepSlot {
+    pub step_idx: usize,
+    /// When `Some(ch_idx)`, inserting here stays strictly above `board.chapters[ch_idx]`.
+    pub before_chapter_idx: Option<usize>,
+}
+
+/// Active inline text editor target inside the Playback Order panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderEditTarget {
+    Step(usize),
+    Chapter(ChapterId),
+}
+
 /// What item is currently being pressed or dragged inside the playback order panel.
 #[derive(Debug, Clone)]
 pub enum OrderDragKind {
@@ -36,6 +52,8 @@ pub enum OrderDragKind {
     Node { node_id: NodeId, from_step: usize },
     /// Dragging an entire step row (`from_step`).
     Step { from_step: usize },
+    /// Dragging a parent chapter header (`from_chapter`) together with all of its owned steps.
+    Chapter { from_chapter: usize },
 }
 
 /// Active pointer-driven drag state inside the playback order panel.
@@ -55,19 +73,23 @@ pub struct OrderDragState {
 /// Resolved drop target for an active playback-order drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderDropTarget {
-    /// Insert dragged node as a standalone step at `insert_step_index` (`0..=steps.len()`).
-    NewStepAt(usize),
+    /// Insert dragged node as a standalone step at `slot`.
+    NewStepAt(StepSlot),
     /// Move dragged node into `step` at chip index `insert_pos` (`0..=steps[step].len()`).
     IntoStep { step: usize, insert_pos: usize },
-    /// Reorder dragged whole step before `insert_before_step` (`0..=steps.len()`).
-    MoveStepBefore(usize),
+    /// Move dragged whole step row to `slot`.
+    MoveStepTo(StepSlot),
+    /// Move dragged whole chapter (header + owned steps) before `before_chapter_idx` (`0..=chapters.len()`).
+    MoveChapterBefore(usize),
 }
 
-/// Live screen-space bounds of the playback order panel rows and chips, captured during prepaint.
+/// Live screen-space bounds of panel rows, chips, and drop slots captured during prepaint.
 #[derive(Default)]
 pub struct OrderPanelLayout {
     pub panel_bounds: Option<Bounds<Pixels>>,
     pub steps: Vec<(usize, Bounds<Pixels>)>,
+    pub chapters: Vec<(usize, Bounds<Pixels>)>,
+    pub slots: Vec<(StepSlot, f32)>,
     pub chips: Vec<(usize, usize, NodeId, Bounds<Pixels>)>,
 }
 
@@ -75,6 +97,8 @@ impl OrderPanelLayout {
     pub fn clear(&mut self) {
         self.panel_bounds = None;
         self.steps.clear();
+        self.chapters.clear();
+        self.slots.clear();
         self.chips.clear();
     }
 
@@ -84,6 +108,7 @@ impl OrderPanelLayout {
         drag_kind: &OrderDragKind,
         cursor: Point<Pixels>,
         step_lens: &[usize],
+        chapter_count: usize,
     ) -> Option<OrderDropTarget> {
         let panel = self.panel_bounds?;
         let cx = f32::from(cursor.x);
@@ -91,68 +116,76 @@ impl OrderPanelLayout {
         let p_left = f32::from(panel.origin.x);
         let p_right = p_left + f32::from(panel.size.width);
 
-        // Allow generous horizontal slack so minor hand drift does not drop the indicator.
+        // Generous horizontal slack so minor hand drift does not lose the drop target.
         if cx < p_left - 48.0 || cx > p_right + 48.0 {
             return None;
         }
 
-        let step_count = step_lens.len();
-        if step_count == 0 {
-            return None;
-        }
-
-        let mut rows = self.steps.clone();
-        rows.sort_by_key(|(idx, _)| *idx);
-
         match *drag_kind {
-            OrderDragKind::Step { .. } => {
-                for &(step_idx, bounds) in &rows {
+            OrderDragKind::Chapter { .. } => {
+                if chapter_count == 0 {
+                    return None;
+                }
+                let mut ch_rows = self.chapters.clone();
+                ch_rows.sort_by_key(|(idx, _)| *idx);
+                for &(ch_idx, bounds) in &ch_rows {
                     let mid_y =
                         f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
                     if cy < mid_y {
-                        return Some(OrderDropTarget::MoveStepBefore(step_idx));
+                        return Some(OrderDropTarget::MoveChapterBefore(ch_idx));
                     }
                 }
-                Some(OrderDropTarget::MoveStepBefore(step_count))
+                Some(OrderDropTarget::MoveChapterBefore(chapter_count))
+            }
+            OrderDragKind::Step { .. } => {
+                if step_lens.is_empty() {
+                    return None;
+                }
+                self.nearest_step_slot(cy).map(OrderDropTarget::MoveStepTo)
             }
             OrderDragKind::Node { from_step, .. } => {
-                // 1. Check whether the pointer lies vertically inside a step row.
+                if step_lens.is_empty() {
+                    return None;
+                }
+                let mut rows = self.steps.clone();
+                rows.sort_by_key(|(idx, _)| *idx);
+
+                // Middle band of a step row merges/reorders inside that step.
                 for &(step_idx, bounds) in &rows {
                     let top = f32::from(bounds.origin.y);
                     let h = f32::from(bounds.size.height).max(1.0);
                     let bottom = top + h;
                     if cy >= top && cy <= bottom {
                         let rel = (cy - top) / h;
-                        if rel < 0.28 {
-                            return Some(OrderDropTarget::NewStepAt(step_idx));
+                        if (0.26..=0.74).contains(&rel) {
+                            let len = step_lens.get(step_idx).copied().unwrap_or(0);
+                            if step_idx == from_step && len <= 1 {
+                                return None;
+                            }
+                            let insert_pos = self.resolve_chip_insert_pos(step_idx, cx, cy, len);
+                            return Some(OrderDropTarget::IntoStep {
+                                step: step_idx,
+                                insert_pos,
+                            });
                         }
-                        if rel > 0.72 {
-                            return Some(OrderDropTarget::NewStepAt(step_idx + 1));
-                        }
-                        // Middle zone: merge into this step (or reorder within it if multi-node).
-                        let len = step_lens.get(step_idx).copied().unwrap_or(0);
-                        if step_idx == from_step && len <= 1 {
-                            return None;
-                        }
-                        let insert_pos = self.resolve_chip_insert_pos(step_idx, cx, cy, len);
-                        return Some(OrderDropTarget::IntoStep {
-                            step: step_idx,
-                            insert_pos,
-                        });
                     }
                 }
 
-                // 2. Pointer is in a gap between rows, above step 0, or below the last step.
-                for &(step_idx, bounds) in &rows {
-                    let mid_y =
-                        f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                    if cy < mid_y {
-                        return Some(OrderDropTarget::NewStepAt(step_idx));
-                    }
-                }
-                Some(OrderDropTarget::NewStepAt(step_count))
+                self.nearest_step_slot(cy).map(OrderDropTarget::NewStepAt)
             }
         }
+    }
+
+    fn nearest_step_slot(&self, cy: f32) -> Option<StepSlot> {
+        self.slots
+            .iter()
+            .min_by(|(_, y_a), (_, y_b)| {
+                (cy - *y_a)
+                    .abs()
+                    .partial_cmp(&(cy - *y_b).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(slot, _)| *slot)
     }
 
     fn resolve_chip_insert_pos(&self, step_idx: usize, cx: f32, cy: f32, step_len: usize) -> usize {
@@ -179,9 +212,15 @@ impl OrderPanelLayout {
 /// Callbacks dispatched by the Playback Order panel back into `CanvasView`.
 pub struct OrderPanelCallbacks {
     pub on_close: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_add_chapter: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_toggle_progress: Box<dyn Fn(bool, &mut Window, &mut App)>,
     pub on_click_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_rename_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
+    pub on_rename_chapter: Box<dyn Fn(ChapterId, &mut Window, &mut App)>,
+    pub on_delete_chapter: Box<dyn Fn(ChapterId, &mut Window, &mut App)>,
     pub on_press_step: Box<dyn Fn(usize, String, Point<Pixels>, &mut Window, &mut App)>,
     pub on_press_node: Box<dyn Fn(NodeId, usize, String, Point<Pixels>, &mut Window, &mut App)>,
+    pub on_press_chapter: Box<dyn Fn(usize, String, Point<Pixels>, &mut Window, &mut App)>,
 }
 
 /// Render the compact top-left toggle pill when the Playback Order panel is collapsed.
@@ -250,10 +289,12 @@ pub fn render_order_toggle_pill(
 }
 
 /// Render the expanded collapsible left Playback Order panel (`⌘\`).
+#[allow(clippy::too_many_arguments)]
 pub fn render_order_panel(
     board: &Board,
     editor: &EditorState,
     active_drag: Option<&OrderDragState>,
+    active_edit: Option<(OrderEditTarget, Entity<TextField>)>,
     layout: Rc<RefCell<OrderPanelLayout>>,
     ui: &UiTheme,
     lang: Lang,
@@ -264,32 +305,76 @@ pub fn render_order_panel(
     let hover_bg = ui.hover;
     let border_col = ui.border;
     let panel_bg = ui.panel;
+    let muted_icon = ui.drag_handle;
 
     let on_close = Rc::new(cb.on_close);
+    let on_add_chapter = Rc::new(cb.on_add_chapter);
+    let on_toggle_progress = Rc::new(cb.on_toggle_progress);
     let on_click_step = Rc::new(cb.on_click_step);
+    let on_rename_step = Rc::new(cb.on_rename_step);
+    let on_rename_chapter = Rc::new(cb.on_rename_chapter);
+    let on_delete_chapter = Rc::new(cb.on_delete_chapter);
     let on_press_step = Rc::new(cb.on_press_step);
     let on_press_node = Rc::new(cb.on_press_node);
+    let on_press_chapter = Rc::new(cb.on_press_chapter);
 
     let active_target = active_drag.filter(|d| d.started).and_then(|d| d.target);
     let dragging_step = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
         OrderDragKind::Step { from_step } => Some(from_step),
-        OrderDragKind::Node { .. } => None,
+        _ => None,
     });
     let dragging_node = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
         OrderDragKind::Node { node_id, .. } => Some(node_id),
-        OrderDragKind::Step { .. } => None,
+        _ => None,
+    });
+    let dragging_chapter = active_drag.filter(|d| d.started).and_then(|d| match d.kind {
+        OrderDragKind::Chapter { from_chapter } => Some(from_chapter),
+        _ => None,
     });
 
-    let horizontal_slot_index = match active_target {
-        Some(OrderDropTarget::NewStepAt(idx)) | Some(OrderDropTarget::MoveStepBefore(idx)) => {
-            Some(idx)
+    let active_step_slot = match active_target {
+        Some(OrderDropTarget::NewStepAt(slot)) | Some(OrderDropTarget::MoveStepTo(slot)) => {
+            Some(slot)
         }
         _ => None,
     };
+    let active_chapter_slot = match active_target {
+        Some(OrderDropTarget::MoveChapterBefore(idx)) => Some(idx),
+        _ => None,
+    };
 
-    let render_h_indicator = |active: bool| {
+    let render_slot = |slot: StepSlot, active: bool, slot_layout: Rc<RefCell<OrderPanelLayout>>| {
         let mut bar = div()
-            .h(px(4.0))
+            .relative()
+            .h(px(if active { 4.0 } else { 2.0 }))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px(px(4.0))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        let mid_y =
+                            f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                        slot_layout.borrow_mut().slots.push((slot, mid_y));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        if active {
+            bar = bar
+                .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(accent))
+                .child(div().flex_1().h(px(2.0)).rounded_full().bg(accent));
+        }
+        bar
+    };
+
+    let render_chapter_drop_bar = |active: bool| {
+        let mut bar = div()
+            .h(px(if active { 4.0 } else { 2.0 }))
             .w_full()
             .flex()
             .flex_row()
@@ -297,10 +382,299 @@ pub fn render_order_panel(
             .px(px(4.0));
         if active {
             bar = bar
-                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent))
+                .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(accent))
                 .child(div().flex_1().h(px(2.0)).rounded_full().bg(accent));
         }
         bar
+    };
+
+    // Helper closure to build a single step row (reused for both ungrouped and chapter-nested steps).
+    let build_step_row = |step_idx: usize| -> AnyElement {
+        let group = &board.steps[step_idx];
+        let step_has_selected = group.iter().any(|&nid| editor.is_node_selected(nid));
+        let is_merge_target = matches!(
+            active_target,
+            Some(OrderDropTarget::IntoStep { step, .. }) if step == step_idx
+        );
+        let merge_insert_pos = match active_target {
+            Some(OrderDropTarget::IntoStep { step, insert_pos }) if step == step_idx => {
+                Some(insert_pos)
+            }
+            _ => None,
+        };
+        let is_row_dragged = dragging_step == Some(step_idx);
+        let is_step_editing = matches!(
+            active_edit.as_ref(),
+            Some((OrderEditTarget::Step(idx), _)) if *idx == step_idx
+        );
+
+        let row_bg = if is_merge_target || step_has_selected {
+            accent_soft
+        } else {
+            gpui::transparent_black()
+        };
+        let row_border = if is_merge_target {
+            accent.opacity(0.55)
+        } else {
+            gpui::transparent_black()
+        };
+
+        let custom_step_name = board.step_custom_name(step_idx).to_string();
+        let step_label = build_step_drag_label(board, step_idx, group, lang);
+        let cb_click_step = on_click_step.clone();
+        let cb_rename_step = on_rename_step.clone();
+        let cb_press_step = on_press_step.clone();
+        let step_layout = layout.clone();
+        let step_group: SharedString = format!("order-step-grp-{step_idx}").into();
+
+        // Build node chips container (flex-wrap)
+        let mut chips_wrap = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0));
+
+        for (chip_idx, &nid) in group.iter().enumerate() {
+            if merge_insert_pos == Some(chip_idx) {
+                chips_wrap = chips_wrap.child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(20.0))
+                        .rounded_full()
+                        .bg(accent)
+                        .flex_shrink_0(),
+                );
+            }
+
+            let Some(node) = board.node(nid) else {
+                continue;
+            };
+            let is_sel = editor.is_node_selected(nid);
+            let is_chip_dragged = dragging_node == Some(nid);
+            let label = if group.len() == 1 && !custom_step_name.is_empty() {
+                custom_step_name.clone()
+            } else {
+                node_chip_label(node, lang)
+            };
+
+            let cb_press_n = on_press_node.clone();
+            let cb_rename_n = on_rename_step.clone();
+            let chip_layout = layout.clone();
+            let drag_label = label.clone();
+
+            let chip = div()
+                .id(("order-chip", nid.0.as_u128() as usize))
+                .relative()
+                .max_w_full()
+                .min_h(px(24.0))
+                .px(px(8.0))
+                .py(px(2.5))
+                .rounded(px(6.5))
+                .bg(if is_sel { panel_bg } else { ui.hover })
+                .border_1()
+                .border_color(if is_sel { accent } else { border_col })
+                .flex()
+                .flex_row()
+                .items_center()
+                .cursor(CursorStyle::PointingHand)
+                .when(is_chip_dragged, |el| el.opacity(0.35))
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        cb_rename_n(step_idx, window, cx);
+                    } else {
+                        cb_press_n(nid, step_idx, drag_label.clone(), ev.position, window, cx);
+                    }
+                })
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            chip_layout
+                                .borrow_mut()
+                                .chips
+                                .push((step_idx, chip_idx, nid, bounds));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(12.0))
+                        .font_weight(if is_sel || (group.len() == 1 && !custom_step_name.is_empty()) {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(ui.text)
+                        .child(label),
+                );
+
+            chips_wrap = chips_wrap.child(chip);
+        }
+
+        if merge_insert_pos == Some(group.len()) {
+            chips_wrap = chips_wrap.child(
+                div()
+                    .w(px(2.0))
+                    .h(px(20.0))
+                    .rounded_full()
+                    .bg(accent)
+                    .flex_shrink_0(),
+            );
+        }
+
+        let is_multi_with_title = group.len() > 1 && !custom_step_name.is_empty() && !is_step_editing;
+        let center_el: AnyElement = if let Some((OrderEditTarget::Step(idx), tf)) =
+            active_edit.as_ref()
+            && *idx == step_idx
+        {
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(tf.clone())
+                .into_any_element()
+        } else if is_multi_with_title {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui.text_2)
+                        .child(custom_step_name.clone()),
+                )
+                .child(chips_wrap)
+                .into_any_element()
+        } else {
+            chips_wrap.into_any_element()
+        };
+
+        let multi_layout = group.len() > 1 && !is_step_editing;
+        let step_row = div()
+            .id(("order-step-row", step_idx))
+            .group(step_group.clone())
+            .relative()
+            .w_full()
+            .px(px(5.0))
+            .py(px(3.5))
+            .rounded(px(8.0))
+            .bg(row_bg)
+            .border_1()
+            .border_color(row_border)
+            .flex()
+            .flex_row()
+            .when(multi_layout, |el| el.items_start())
+            .when(!multi_layout, |el| el.items_center())
+            .gap(px(6.0))
+            .when(is_row_dragged, |el| el.opacity(0.4))
+            .when(!step_has_selected && !is_merge_target && !is_step_editing, |el| {
+                el.hover(move |s| s.bg(hover_bg))
+            })
+            .when(!is_step_editing, |el| {
+                let cb_press = cb_press_step.clone();
+                let cb_rename = cb_rename_step.clone();
+                let lbl = step_label.clone();
+                el.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        cb_rename(step_idx, window, cx);
+                    } else {
+                        cb_press(step_idx, lbl.clone(), ev.position, window, cx);
+                    }
+                })
+            })
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        step_layout.borrow_mut().steps.push((step_idx, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            // Step number badge
+            .child(
+                div()
+                    .id(("order-step-badge", step_idx))
+                    .when(multi_layout, |el| el.mt(px(2.0)))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(if step_has_selected { accent } else { ui.badge })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::white())
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        cb_click_step(step_idx, window, cx);
+                    })
+                    .child(format!("{}", step_idx + 1)),
+            )
+            .child(center_el)
+            // Unified muted action cluster: rename pencil appears gently on row hover
+            .child(
+                div()
+                    .when(multi_layout, |el| el.mt(px(2.0)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(1.0))
+                    .flex_shrink_0()
+                    .when(!is_step_editing, |el| {
+                        let cb_rename = cb_rename_step.clone();
+                        let grp = step_group.clone();
+                        el.child(
+                            div()
+                                .id(("order-step-rename", step_idx))
+                                .w(px(19.0))
+                                .h(px(19.0))
+                                .rounded(px(5.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.0)
+                                .group_hover(grp, |s| s.opacity(1.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(panel_bg))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    cb_rename(step_idx, window, cx);
+                                })
+                                .child(icon_pencil(11.0, muted_icon)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .cursor(CursorStyle::OpenHand)
+                            .child(icon_grip(12.5, muted_icon)),
+                    ),
+            );
+
+        step_row.into_any_element()
     };
 
     let panel_shadows = vec![
@@ -321,6 +695,7 @@ pub fn render_order_panel(
     ];
 
     // Header bar
+    let cb_add_ch = on_add_chapter.clone();
     let header = div()
         .h(px(42.0))
         .px(px(12.0))
@@ -356,23 +731,55 @@ pub fn render_order_panel(
         )
         .child(
             div()
-                .id("order-panel-close")
-                .w(px(26.0))
-                .h(px(26.0))
-                .rounded(px(6.0))
                 .flex()
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .cursor(CursorStyle::PointingHand)
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_close(window, cx);
+                .gap(px(4.0))
+                .when(!board.steps.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id("order-add-chapter")
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(ui.hover)
+                            .border_1()
+                            .border_color(border_col)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text_2)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.border_color(accent).text_color(accent))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                cb_add_ch(window, cx);
+                            })
+                            .child(lang.order_add_chapter()),
+                    )
                 })
-                .child(icon_close(13.0, ui.text_2)),
+                .child(
+                    div()
+                        .id("order-panel-close")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_close(window, cx);
+                        })
+                        .child(icon_close(13.0, ui.text_2)),
+                ),
         );
 
-    // Body: empty onboarding state OR scrollable step list
+    // Body: empty onboarding state OR scrollable parent-chapter + tightly-grouped step list
     let body = if board.steps.is_empty() {
         div()
             .flex_1()
@@ -398,209 +805,365 @@ pub fn render_order_panel(
             .flex()
             .flex_col();
 
-        for (step_idx, group) in board.steps.iter().enumerate() {
-            list = list.child(render_h_indicator(horizontal_slot_index == Some(step_idx)));
+        // 1. Any leading ungrouped steps before the first chapter
+        let first_ch_start = board
+            .chapters
+            .first()
+            .map(|c| c.start_step.min(board.steps.len()))
+            .unwrap_or(board.steps.len());
 
-            let step_has_selected = group.iter().any(|&nid| editor.is_node_selected(nid));
-            let is_merge_target = matches!(
-                active_target,
-                Some(OrderDropTarget::IntoStep { step, .. }) if step == step_idx
+        for step_idx in 0..first_ch_start {
+            let slot_before = StepSlot {
+                step_idx,
+                before_chapter_idx: if board.chapters.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                },
+            };
+            if dragging_chapter.is_none() {
+                list = list.child(render_slot(
+                    slot_before,
+                    active_step_slot == Some(slot_before),
+                    layout.clone(),
+                ));
+            }
+            list = list.child(build_step_row(step_idx));
+        }
+
+        // If no chapters exist, emit final trailing drop slot
+        if board.chapters.is_empty() && dragging_chapter.is_none() {
+            let end_slot = StepSlot {
+                step_idx: board.steps.len(),
+                before_chapter_idx: None,
+            };
+            list = list.child(render_slot(
+                end_slot,
+                active_step_slot == Some(end_slot),
+                layout.clone(),
+            ));
+        }
+
+        // 2. Render each parent chapter block (Header + one unbroken left-railed child container)
+        for (ch_idx, ch) in board.chapters.iter().enumerate() {
+            let (start, end) = board
+                .chapter_step_range(ch_idx)
+                .unwrap_or((ch.start_step, ch.start_step));
+            let ch_id = ch.id;
+            let ch_title = ch.title.trim().to_string();
+            let ch_step_count = end.saturating_sub(start);
+
+            // Drop slot strictly ABOVE this chapter header (stays in previous chapter / ungrouped)
+            let slot_above = StepSlot {
+                step_idx: start,
+                before_chapter_idx: Some(ch_idx),
+            };
+            if dragging_chapter.is_some() {
+                list = list.child(render_chapter_drop_bar(
+                    active_chapter_slot == Some(ch_idx),
+                ));
+            } else {
+                list = list.child(render_slot(
+                    slot_above,
+                    active_step_slot == Some(slot_above),
+                    layout.clone(),
+                ));
+            }
+
+            let is_ch_editing = matches!(
+                active_edit.as_ref(),
+                Some((OrderEditTarget::Chapter(id), _)) if *id == ch_id
             );
-            let merge_insert_pos = match active_target {
-                Some(OrderDropTarget::IntoStep { step, insert_pos }) if step == step_idx => {
-                    Some(insert_pos)
-                }
-                _ => None,
-            };
-            let is_row_dragged = dragging_step == Some(step_idx);
+            let is_ch_dragged = dragging_chapter == Some(ch_idx);
+            let ch_drag_label = lang.order_drag_chapter_label(&ch_title, ch_step_count);
+            let ch_group: SharedString = format!("order-ch-grp-{ch_idx}").into();
 
-            let row_bg = if is_merge_target || step_has_selected {
-                accent_soft
-            } else {
-                gpui::transparent_black()
-            };
-            let row_border = if is_merge_target {
-                accent.opacity(0.55)
-            } else {
-                gpui::transparent_black()
-            };
+            let cb_rename_ch = on_rename_chapter.clone();
+            let cb_delete_ch = on_delete_chapter.clone();
+            let cb_press_ch = on_press_chapter.clone();
+            let ch_layout = layout.clone();
 
-            let step_label = build_step_drag_label(board, step_idx, group, lang);
-            let cb_click_step = on_click_step.clone();
-            let cb_press_step = on_press_step.clone();
-            let step_layout = layout.clone();
-
-            // Build node chips container (flex-wrap)
-            let mut chips_wrap = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(4.0));
-
-            for (chip_idx, &nid) in group.iter().enumerate() {
-                if merge_insert_pos == Some(chip_idx) {
-                    chips_wrap = chips_wrap.child(
-                        div()
-                            .w(px(2.0))
-                            .h(px(20.0))
-                            .rounded_full()
-                            .bg(accent)
-                            .flex_shrink_0(),
-                    );
-                }
-
-                let Some(node) = board.node(nid) else {
-                    continue;
-                };
-                let is_sel = editor.is_node_selected(nid);
-                let is_chip_dragged = dragging_node == Some(nid);
-                let label = node_chip_label(node, lang);
-
-                let cb_press_n = on_press_node.clone();
-                let chip_layout = layout.clone();
-                let drag_label = label.clone();
-
-                let chip = div()
-                    .id(("order-chip", nid.0.as_u128() as usize))
-                    .relative()
-                    .max_w_full()
-                    .min_h(px(26.0))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(7.0))
-                    .bg(if is_sel { panel_bg } else { ui.hover })
-                    .border_1()
-                    .border_color(if is_sel { accent } else { border_col })
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .when(is_chip_dragged, |el| el.opacity(0.35))
-                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let title_el: AnyElement = if let Some((OrderEditTarget::Chapter(id), tf)) =
+                active_edit.as_ref()
+                && *id == ch_id
+            {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        cb_press_n(nid, step_idx, drag_label.clone(), ev.position, window, cx);
                     })
-                    // Zero-cost bounds observer for pointer drag-and-drop hit testing
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                chip_layout
-                                    .borrow_mut()
-                                    .chips
-                                    .push((step_idx, chip_idx, nid, bounds));
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(12.0))
-                            .font_weight(if is_sel {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(ui.text)
-                            .child(label),
-                    );
+                    .child(tf.clone())
+                    .into_any_element()
+            } else {
+                let display = if ch_title.is_empty() {
+                    lang.order_default_chapter_title().to_string()
+                } else {
+                    ch_title.clone()
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if ch_title.is_empty() {
+                        ui.text_3
+                    } else {
+                        ui.text
+                    })
+                    .child(display)
+                    .into_any_element()
+            };
 
-                chips_wrap = chips_wrap.child(chip);
-            }
-
-            if merge_insert_pos == Some(group.len()) {
-                chips_wrap = chips_wrap.child(
-                    div()
-                        .w(px(2.0))
-                        .h(px(20.0))
-                        .rounded_full()
-                        .bg(accent)
-                        .flex_shrink_0(),
-                );
-            }
-
-            let step_row = div()
-                .id(("order-step-row", step_idx))
+            let ch_row = div()
+                .id(("order-chapter-row", ch_id.0.as_u128() as usize))
+                .group(ch_group.clone())
                 .relative()
                 .w_full()
-                .px(px(6.0))
-                .py(px(5.0))
-                .rounded(px(9.0))
-                .bg(row_bg)
+                .mt(px(if ch_idx == 0 && first_ch_start == 0 {
+                    0.0
+                } else {
+                    8.0
+                }))
+                .px(px(8.0))
+                .py(px(4.5))
+                .rounded(px(7.5))
+                .bg(ui.hover)
                 .border_1()
-                .border_color(row_border)
+                .border_color(ui.separator)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
-                .when(is_row_dragged, |el| el.opacity(0.4))
-                .when(!step_has_selected && !is_merge_target, |el| {
-                    el.hover(move |s| s.bg(hover_bg))
+                .gap(px(6.0))
+                .when(is_ch_dragged, |el| el.opacity(0.4))
+                .when(!is_ch_editing, |el| {
+                    let cb_press = cb_press_ch.clone();
+                    let cb_rename = cb_rename_ch.clone();
+                    let drag_lbl = ch_drag_label.clone();
+                    el.cursor(CursorStyle::PointingHand).on_mouse_down(
+                        MouseButton::Left,
+                        move |ev, window, cx| {
+                            cx.stop_propagation();
+                            if ev.click_count >= 2 {
+                                cb_rename(ch_id, window, cx);
+                            } else {
+                                cb_press(ch_idx, drag_lbl.clone(), ev.position, window, cx);
+                            }
+                        },
+                    )
                 })
-                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                    cx.stop_propagation();
-                    cb_press_step(step_idx, step_label.clone(), ev.position, window, cx);
-                })
-                // Zero-cost bounds observer for step row drop zones
                 .child(
                     canvas(
                         move |bounds, _, _| {
-                            step_layout.borrow_mut().steps.push((step_idx, bounds));
+                            ch_layout.borrow_mut().chapters.push((ch_idx, bounds));
                         },
                         |_, _, _, _| {},
                     )
                     .absolute()
                     .inset_0(),
                 )
-                // Step number badge (click selects step & flies camera)
                 .child(
                     div()
-                        .id(("order-step-badge", step_idx))
-                        .w(px(21.0))
-                        .h(px(21.0))
+                        .w(px(2.5))
+                        .h(px(12.0))
                         .rounded_full()
-                        .flex_shrink_0()
-                        .bg(if step_has_selected { accent } else { ui.badge })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::white())
-                        .cursor(CursorStyle::PointingHand)
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            cb_click_step(step_idx, window, cx);
-                        })
-                        .child(format!("{}", step_idx + 1)),
+                        .bg(accent)
+                        .flex_shrink_0(),
                 )
-                .child(chips_wrap)
-                // Right-side drag grip handle
+                .child(title_el)
+                // Unified muted action cluster: pencil + delete gently appear on chapter hover
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(1.0))
                         .flex_shrink_0()
-                        .cursor(CursorStyle::OpenHand)
-                        .child(icon_grip(14.0, ui.drag_handle)),
+                        .when(!is_ch_editing, |el| {
+                            let cb_rename = cb_rename_ch.clone();
+                            let grp = ch_group.clone();
+                            el.child(
+                                div()
+                                    .id(("order-ch-rename", ch_id.0.as_u128() as usize))
+                                    .w(px(19.0))
+                                    .h(px(19.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(0.0)
+                                    .group_hover(grp, |s| s.opacity(1.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(panel_bg))
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cb_rename(ch_id, window, cx);
+                                    })
+                                    .child(icon_pencil(11.0, muted_icon)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(("order-ch-del", ch_id.0.as_u128() as usize))
+                                .w(px(19.0))
+                                .h(px(19.0))
+                                .rounded(px(5.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.0)
+                                .group_hover(ch_group, |s| s.opacity(1.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(panel_bg))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    cb_delete_ch(ch_id, window, cx);
+                                })
+                                .child(icon_close(11.0, muted_icon)),
+                        )
+                        .child(
+                            div()
+                                .cursor(CursorStyle::OpenHand)
+                                .child(icon_grip(12.5, muted_icon)),
+                        ),
                 );
 
-            list = list.child(step_row);
+            list = list.child(ch_row);
+
+            // Continuous left-railed child group for steps owned by this chapter
+            let mut ch_body = div()
+                .ml(px(11.0))
+                .pl(px(8.0))
+                .pt(px(2.0))
+                .pb(px(1.0))
+                .border_l_1()
+                .border_color(ui.border)
+                .flex()
+                .flex_col();
+
+            let next_ch_opt = (ch_idx + 1 < board.chapters.len()).then_some(ch_idx + 1);
+            if start == end {
+                // Empty chapter still provides an explicit drop slot inside it
+                let inside_slot = StepSlot {
+                    step_idx: start,
+                    before_chapter_idx: next_ch_opt,
+                };
+                if dragging_chapter.is_none() {
+                    ch_body = ch_body.child(render_slot(
+                        inside_slot,
+                        active_step_slot == Some(inside_slot),
+                        layout.clone(),
+                    ));
+                }
+            } else {
+                for step_idx in start..end {
+                    let slot_before = StepSlot {
+                        step_idx,
+                        before_chapter_idx: next_ch_opt,
+                    };
+                    if dragging_chapter.is_none() {
+                        ch_body = ch_body.child(render_slot(
+                            slot_before,
+                            active_step_slot == Some(slot_before),
+                            layout.clone(),
+                        ));
+                    }
+                    ch_body = ch_body.child(build_step_row(step_idx));
+                }
+                // Trailing drop slot at the bottom of the very last chapter
+                if next_ch_opt.is_none() && dragging_chapter.is_none() {
+                    let tail_slot = StepSlot {
+                        step_idx: end,
+                        before_chapter_idx: None,
+                    };
+                    ch_body = ch_body.child(render_slot(
+                        tail_slot,
+                        active_step_slot == Some(tail_slot),
+                        layout.clone(),
+                    ));
+                }
+            }
+
+            list = list.child(ch_body);
         }
 
-        // Bottom drop slot (after the last step)
-        list = list.child(render_h_indicator(
-            horizontal_slot_index == Some(board.steps.len()),
-        ));
+        if !board.chapters.is_empty() && dragging_chapter.is_some() {
+            list = list.child(render_chapter_drop_bar(
+                active_chapter_slot == Some(board.chapters.len()),
+            ));
+        }
 
         list.into_any_element()
     };
+
+    // Calm single-line bottom footer for the per-board top chapter progress switch
+    let show_progress = board.show_progress;
+    let needs_chapter_hint = show_progress && !board.has_effective_chapters();
+    let cb_toggle_prog = on_toggle_progress.clone();
+    let progress_footer = (!board.steps.is_empty()).then(|| {
+        let knob_left = if show_progress { 14.0 } else { 2.0 };
+        let switch_bg = if show_progress { accent } else { ui.border };
+        div()
+            .id("order-progress-toggle-row")
+            .px(px(12.0))
+            .py(px(9.0))
+            .border_t_1()
+            .border_color(ui.separator)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .flex_shrink_0()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                cb_toggle_prog(!show_progress, window, cx);
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text_2)
+                            .child(lang.order_show_progress_label()),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(28.0))
+                            .h(px(16.0))
+                            .rounded_full()
+                            .bg(switch_bg)
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(2.0))
+                                    .left(px(knob_left))
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .rounded_full()
+                                    .bg(gpui::white()),
+                            ),
+                    ),
+            )
+            .when(needs_chapter_hint, |el| {
+                el.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(ui.text_3)
+                        .child(lang.order_show_progress_hint()),
+                )
+            })
+    });
 
     let panel_layout = layout.clone();
     div()
@@ -639,6 +1202,7 @@ pub fn render_order_panel(
         )
         .child(header)
         .child(body)
+        .when_some(progress_footer, |el, footer| el.child(footer))
         .into_any_element()
 }
 
@@ -658,7 +1222,7 @@ pub fn render_order_drag_ghost(drag: &OrderDragState, ui: &UiTheme) -> AnyElemen
         .absolute()
         .left(px(x))
         .top(px(y))
-        .max_w(px(210.0))
+        .max_w(px(220.0))
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(8.0))
@@ -689,6 +1253,10 @@ fn node_chip_label(node: &Node, lang: Lang) -> String {
 }
 
 fn build_step_drag_label(board: &Board, step_idx: usize, group: &[NodeId], lang: Lang) -> String {
+    let custom = board.step_custom_name(step_idx);
+    if !custom.is_empty() {
+        return format!("{} · {custom}", step_idx + 1);
+    }
     if group.len() == 1
         && let Some(node) = board.node(group[0])
     {

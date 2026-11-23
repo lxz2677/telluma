@@ -13,6 +13,9 @@ pub const DOT_FADE_MIN_SCALE: f32 = 0.20;
 /// Camera scale at which the dot grid begins fading out when zooming out (`40%`).
 pub const DOT_FADE_MAX_SCALE: f32 = 0.40;
 
+/// Extra top safe margin (px) reserved when the play-mode chapter progress bar is visible.
+pub const PLAY_PROGRESS_TOP_INSET: f32 = 42.0;
+
 /// Uniform world-locked dot-grid parameters (never jumps across zoom levels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DotGridParams {
@@ -264,19 +267,31 @@ impl Camera {
     /// band (`vh - 140px`), keeping tall card stacks and enclosing frame titles clear of both
     /// the top window edge and the bottom playback HUD.
     pub fn focus_bounds(viewport: Size2, bounds: Rect, multi_node: bool) -> Self {
+        Self::focus_bounds_with_top_inset(viewport, bounds, multi_node, 0.0)
+    }
+
+    /// Variant of [`Self::focus_bounds`] reserving `top_inset` screen px at the top edge
+    /// (used when the play-mode chapter progress bar is visible).
+    pub fn focus_bounds_with_top_inset(
+        viewport: Size2,
+        bounds: Rect,
+        multi_node: bool,
+        top_inset: f32,
+    ) -> Self {
         let vw = viewport.w.max(1.0);
         let vh = viewport.h.max(1.0);
+        let top = top_inset.max(0.0);
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
 
         let s = if multi_node {
             (vw * 0.75 / bw)
-                .min((vh - 140.0).max(1.0) * 0.88 / bh)
+                .min((vh - 140.0 - top).max(1.0) * 0.88 / bh)
                 .min(1.6)
                 .max(MIN_ZOOM)
         } else {
             (vw * 0.45 / bw)
-                .min(vh * 0.55 / bh)
+                .min((vh - top).max(1.0) * 0.55 / bh)
                 .min(1.6)
                 .max(MIN_ZOOM)
         };
@@ -285,19 +300,25 @@ impl Camera {
         Self {
             s,
             tx: vw * 0.5 - center.x * s,
-            ty: (vh * 0.5 - 10.0) - center.y * s,
+            ty: (vh * 0.5 + top * 0.5 - 10.0) - center.y * s,
         }
     }
 
     /// Compute the play-mode overview camera framing all visible elements (`docs/play-mode.md`).
     pub fn overview_bounds(viewport: Size2, bounds: Rect) -> Self {
+        Self::overview_bounds_with_top_inset(viewport, bounds, 0.0)
+    }
+
+    /// Variant of [`Self::overview_bounds`] reserving `top_inset` screen px at the top edge.
+    pub fn overview_bounds_with_top_inset(viewport: Size2, bounds: Rect, top_inset: f32) -> Self {
         let vw = viewport.w.max(1.0);
         let vh = viewport.h.max(1.0);
+        let top = top_inset.max(0.0);
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
 
         let s = (vw * 0.86 / bw)
-            .min((vh - 140.0).max(1.0) * 0.9 / bh)
+            .min((vh - 140.0 - top).max(1.0) * 0.9 / bh)
             .min(1.2)
             .max(MIN_ZOOM);
 
@@ -305,7 +326,7 @@ impl Camera {
         Self {
             s,
             tx: vw * 0.5 - center.x * s,
-            ty: (vh * 0.5 - 10.0) - center.y * s,
+            ty: (vh * 0.5 + top * 0.5 - 10.0) - center.y * s,
         }
     }
 
