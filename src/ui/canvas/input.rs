@@ -93,12 +93,14 @@ impl CanvasView {
 
     pub(super) fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         if self.store.undo() {
             self.drag = None;
             self.active_menu = None;
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_undone(), cx);
         }
@@ -106,12 +108,14 @@ impl CanvasView {
 
     pub(super) fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         if self.store.redo() {
             self.drag = None;
             self.active_menu = None;
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_redone(), cx);
         }
@@ -152,8 +156,10 @@ impl CanvasView {
         cx.notify();
     }
 
-    pub(super) fn on_edit_delete(&mut self, _: &EditDelete, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_edit_delete(&mut self, _: &EditDelete, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_notes_tx();
         self.delete_selected(cx);
+        self.refresh_notes_after_board_change(window, cx);
     }
 
     pub(super) fn on_edit_escape(&mut self, _: &EditEscape, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,6 +175,10 @@ impl CanvasView {
         }
         if self.search.is_some() {
             self.close_search(window, cx);
+            return;
+        }
+        if self.notes.is_some() {
+            self.close_speaker_notes(window, cx);
             return;
         }
         if self.signature_popover_open {
@@ -439,6 +449,7 @@ impl CanvasView {
                                 duration,
                                 motion.camera_easing,
                             );
+                            view.sync_presenter_window(false, cx);
                             cx.notify();
                         }
                     }
@@ -645,6 +656,8 @@ impl CanvasView {
         if self.commit_inline_edit(window, cx) {
             return;
         }
+        // Clicking back onto the canvas checkpoints any active speaker-notes typing batch.
+        self.finish_notes_tx();
 
         // Clicking outside an open signature popover or popup menu simply dismisses it.
         if self.signature_popover_open {
@@ -728,6 +741,12 @@ impl CanvasView {
                     return;
                 }
                 self.begin_selectable_press(Selectable::Node(id), event.position, shift, alt);
+                if let Some(cur_step) = self.notes.as_ref().map(|n| n.step_index)
+                    && !self.store.board().is_node_in_step(cur_step, id)
+                    && let Some(rank) = self.store.board().rank(id)
+                {
+                    self.sync_notes_to_step(rank, window, cx);
+                }
             }
             HitTarget::Free(id) => {
                 if event.click_count == 2
@@ -1421,9 +1440,10 @@ impl CanvasView {
         if !drag.started {
             // Pure click without dragging selects the node / step / chapter's first step.
             match drag.kind {
-                OrderDragKind::Node { node_id, .. } => {
+                OrderDragKind::Node { node_id, from_step } => {
                     self.editor.set_tool(EditTool::Select);
                     self.editor.select_only(Selectable::Node(node_id));
+                    self.sync_notes_to_step(from_step, window, cx);
                     self.focus_nodes_in_edit_mode(&[node_id], window, cx);
                 }
                 OrderDragKind::Step { from_step } => {
@@ -1543,6 +1563,7 @@ impl CanvasView {
             }
             _ => {}
         }
+        self.refresh_notes_after_board_change(window, cx);
         cx.notify();
     }
 

@@ -315,6 +315,8 @@ pub(super) struct CreateBoardInput {
     #[serde(default)]
     step_names: Vec<String>,
     #[serde(default)]
+    step_notes: Vec<String>,
+    #[serde(default)]
     chapters: Vec<ChapterInput>,
     #[serde(default)]
     show_progress: bool,
@@ -460,6 +462,7 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
 
     let steps = build_steps_from_keys(input.steps, &ordered_keys, &key_to_id)?;
     let step_names = normalize_step_names(input.step_names, steps.len());
+    let step_notes = normalize_step_notes(input.step_notes, steps.len());
     let chapters = build_chapters_from_input(input.chapters, steps.len());
 
     let mut board = Board {
@@ -470,6 +473,7 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
         edges,
         steps,
         step_names,
+        step_notes,
         chapters,
         show_progress: input.show_progress,
         signature: CanvasSignature::default(),
@@ -689,6 +693,7 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
         "frees": frees,
         "steps": steps,
         "step_names": board.step_names,
+        "step_notes": board.step_notes,
         "chapters": chapters
     }))
 }
@@ -722,6 +727,8 @@ pub(super) struct EditBoardInput {
     set_steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
     set_step_names: Option<Vec<String>>,
+    #[serde(default)]
+    set_step_notes: Option<Vec<String>>,
     #[serde(default)]
     set_chapters: Option<Vec<ChapterInput>>,
     #[serde(default)]
@@ -823,6 +830,9 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                 if idx < archive.board.step_names.len() {
                     archive.board.step_names.remove(idx);
                 }
+                if idx < archive.board.step_notes.len() {
+                    archive.board.step_notes.remove(idx);
+                }
                 for ch in &mut archive.board.chapters {
                     if ch.start_step > idx {
                         ch.start_step -= 1;
@@ -832,6 +842,8 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         }
         archive.board.step_names =
             normalize_step_names(archive.board.step_names.clone(), archive.board.steps.len());
+        archive.board.step_notes =
+            normalize_step_notes(archive.board.step_notes.clone(), archive.board.steps.len());
         group_dirty = true;
     }
     if !input.delete_edges.is_empty() {
@@ -1128,6 +1140,8 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         archive.board.steps = steps;
         archive.board.step_names =
             normalize_step_names(archive.board.step_names.clone(), archive.board.steps.len());
+        archive.board.step_notes =
+            normalize_step_notes(archive.board.step_notes.clone(), archive.board.steps.len());
         let step_len = archive.board.steps.len();
         for ch in &mut archive.board.chapters {
             ch.start_step = ch.start_step.min(step_len);
@@ -1136,6 +1150,9 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
 
     if let Some(names) = input.set_step_names {
         archive.board.step_names = normalize_step_names(names, archive.board.steps.len());
+    }
+    if let Some(notes) = input.set_step_notes {
+        archive.board.step_notes = normalize_step_notes(notes, archive.board.steps.len());
     }
     if let Some(chapters) = input.set_chapters {
         archive.board.chapters = build_chapters_from_input(chapters, archive.board.steps.len());

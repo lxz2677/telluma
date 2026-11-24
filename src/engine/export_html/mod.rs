@@ -1405,12 +1405,15 @@ mod tests {
             &AssetStore::new(),
             &HtmlExportOptions::default(),
         );
+        assert!(html.contains("get('standalone')"));
+        assert!(html.contains("if (isStandaloneParam) return false;"));
         assert!(html.contains("window.self !== window.top"));
         assert!(html.contains("if (isEmbeddedPassive() && !ev.ctrlKey && !ev.metaKey)"));
         assert!(html.contains("stageEl.style.touchAction = (isEmbeddedPassive() && !freeCamera) ? 'pan-y' : 'none'"));
         assert!(html.contains("stageEl.addEventListener('touchcancel'"));
         assert!(html.contains("} else if (!isEmbeddedPassive() && absY >= 55"));
         assert!(html.contains("setHudVisible(isEmbeddedPassive() || hudInitialLocked"));
+        assert!(html.contains("telluma-theme-changed"));
     }
 
     #[test]

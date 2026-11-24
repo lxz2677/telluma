@@ -17,8 +17,9 @@ pub use markdown::{
     markdown_list_item_count, parse_card_markdown,
 };
 pub use settings::{
-    AppSettings, MAX_RECENT_FILES, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION,
-    SignatureItem, SignatureLayout, SignaturePlatform, SignatureSettings, format_relative_time,
+    AppSettings, DEFAULT_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE, MAX_RECENT_FILES,
+    MIN_PRESENTER_FONT_SIZE, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION, SignatureItem,
+    SignatureLayout, SignaturePlatform, SignatureSettings, format_relative_time,
     format_relative_time_for, unix_now_secs,
 };
 pub use types::{

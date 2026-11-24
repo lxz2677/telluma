@@ -5,6 +5,10 @@ use super::*;
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_caches(window, cx);
+        if self.presenter_snapshot_dirty {
+            self.presenter_snapshot_dirty = false;
+            self.sync_presenter_window(true, cx);
+        }
         self.sync_autosave(cx);
 
         let viewport = Self::viewport_size2(window);
@@ -77,9 +81,20 @@ impl Render for CanvasView {
             || self.order_edit.is_some();
         let accent = self.ui_theme.accent;
 
-        // Keep active inline-editing font sizes & wrap widths synced to live camera zoom.
+        // Keep active inline-editing & speaker-notes wrap widths synced to live viewport / zoom.
         if let Some(session) = &self.inline_edit {
             session.sync_scale(self.store.board(), cam, &self.template, cx);
+        }
+        if self.notes.is_some() {
+            let (_, _, wrap_w) = self.notes_bar_layout(viewport);
+            if let Some(notes) = &mut self.notes
+                && (notes.last_wrap_w - wrap_w).abs() > 1.0
+            {
+                notes.last_wrap_w = wrap_w;
+                notes.field.update(cx, |f, _cx| {
+                    f.sync_metrics(13.5, Some(wrap_w), None);
+                });
+            }
         }
         let editing_node_id = self
             .inline_edit
@@ -504,12 +519,16 @@ impl Render for CanvasView {
             .search
             .as_ref()
             .is_some_and(|s| s.field.focus_handle(cx).is_focused(window));
+        let notes_focused = self
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.field.focus_handle(cx).is_focused(window));
 
         let mut root = div()
             .id("telluma-canvas-root")
             .key_context(if is_playing {
                 "Canvas Play"
-            } else if is_inline_editing || search_focused {
+            } else if is_inline_editing || search_focused || notes_focused {
                 "Canvas"
             } else {
                 "Canvas Edit"
@@ -555,6 +574,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_toggle_lock_group))
             .on_action(cx.listener(Self::on_unlock_group))
             .on_action(cx.listener(Self::on_toggle_order_panel))
+            .on_action(cx.listener(Self::on_toggle_speaker_notes))
+            .on_action(cx.listener(Self::on_notes_prev_step))
+            .on_action(cx.listener(Self::on_notes_next_step))
             .on_action(cx.listener(Self::on_play_next))
             .on_action(cx.listener(Self::on_play_prev))
             .on_action(cx.listener(Self::on_play_home))
@@ -563,6 +585,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_play_zoom_in))
             .on_action(cx.listener(Self::on_play_zoom_out))
             .on_action(cx.listener(Self::on_play_reset_camera))
+            .on_action(cx.listener(Self::on_toggle_presenter_view))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -704,18 +727,21 @@ impl Render for CanvasView {
                 let entity_next = entity.clone();
                 let entity_over = entity.clone();
                 let entity_prog = entity.clone();
+                let entity_pres = entity.clone();
                 let entity_exit = entity.clone();
                 let entity_reset = entity.clone();
                 let entity_hover = entity;
 
                 let has_chapters = board.has_effective_chapters();
                 let progress_visible = board.has_visible_progress();
+                let presenter_open = self.presenter_window.is_some();
 
                 let hud = render_play_hud(
                     &play.player,
                     board.steps.len(),
                     has_chapters,
                     progress_visible,
+                    presenter_open,
                     zoom_percent,
                     hud_op,
                     &self.ui_theme,
@@ -756,6 +782,11 @@ impl Render for CanvasView {
                                 } else {
                                     view.sync_playback(window, cx);
                                 }
+                            });
+                        }),
+                        on_toggle_presenter: Box::new(move |window, cx| {
+                            let _ = entity_pres.update(cx, |view, cx| {
+                                view.on_toggle_presenter_view(&TogglePresenterView, window, cx);
                             });
                         }),
                         on_exit: Box::new(move |window, cx| {
@@ -1101,6 +1132,8 @@ impl Render for CanvasView {
                 let e_commit_edit = entity.clone();
                 let e_add_ch = entity.clone();
                 let e_toggle_prog = entity.clone();
+                let e_toggle_notes = entity.clone();
+                let e_open_notes = entity.clone();
                 let e_click_step = entity.clone();
                 let e_rename_step = entity.clone();
                 let e_revisit_step = entity.clone();
@@ -1117,6 +1150,7 @@ impl Render for CanvasView {
                     .order_edit
                     .as_ref()
                     .map(|(target, field, _)| (*target, field.clone()));
+                let active_notes_step = self.notes.as_ref().map(|n| n.step_index);
 
                 let lang = current_lang(cx);
                 root = root.child(render_order_panel(
@@ -1124,6 +1158,7 @@ impl Render for CanvasView {
                     &self.editor,
                     self.order_drag.as_ref(),
                     active_edit,
+                    active_notes_step,
                     self.revisit_pick_after,
                     self.order_layout.clone(),
                     &self.ui_theme,
@@ -1149,6 +1184,16 @@ impl Render for CanvasView {
                                 view.commit_order_edit(window, cx);
                                 view.store.set_show_progress(show);
                                 cx.notify();
+                            });
+                        }),
+                        on_toggle_notes: Box::new(move |window, cx| {
+                            let _ = e_toggle_notes.update(cx, |view, cx| {
+                                view.toggle_speaker_notes(window, cx);
+                            });
+                        }),
+                        on_open_step_notes: Box::new(move |step_idx, window, cx| {
+                            let _ = e_open_notes.update(cx, |view, cx| {
+                                view.open_speaker_notes_at(Some(step_idx), true, true, window, cx);
                             });
                         }),
                         on_click_step: Box::new(move |step_idx, window, cx| {
@@ -1303,6 +1348,11 @@ impl Render for CanvasView {
                 root = root.child(search_bar);
             }
 
+            // Bottom floating Speaker Notes bar (`⌥⌘N`, edit mode only).
+            if let Some(notes_bar) = self.render_speaker_notes_bar(viewport, cx) {
+                root = root.child(notes_bar);
+            }
+
             // Floating popup / right-click context menu (clamped inside viewport).
             if let Some(menu) = self.active_menu {
                 let (anchor, entries) = self.build_active_menu_entries(menu, cx);
@@ -1351,7 +1401,13 @@ impl Render for CanvasView {
 
         // 7. Lightweight bottom-center toast notification (e.g. "已撤销" / "已重做").
         if let Some(msg) = &self.toast_message {
-            let bottom_offset = if is_playing { 96.0 } else { 28.0 };
+            let bottom_offset = if is_playing {
+                96.0
+            } else if self.notes.is_some() {
+                186.0
+            } else {
+                28.0
+            };
             root = root.child(
                 div()
                     .absolute()

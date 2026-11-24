@@ -265,6 +265,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         self.search = None;
         self.active_menu = None;
         self.order_drag = None;
@@ -445,6 +446,7 @@ impl CanvasView {
             return;
         }
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         self.search = None;
         self.active_menu = None;
         self.order_drag = None;
@@ -543,6 +545,7 @@ impl CanvasView {
             return;
         };
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         self.search = None;
         self.active_menu = None;
         self.order_drag = None;
@@ -644,7 +647,7 @@ impl CanvasView {
     pub(super) fn select_and_focus_step(
         &mut self,
         step_idx: usize,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(group) = self.store.board().steps.get(step_idx).cloned() else {
@@ -658,6 +661,7 @@ impl CanvasView {
         for &nid in &group {
             self.editor.selected.push(Selectable::Node(nid));
         }
+        self.sync_notes_to_step(step_idx, window, cx);
         self.focus_nodes_in_edit_mode(&group, window, cx);
     }
 

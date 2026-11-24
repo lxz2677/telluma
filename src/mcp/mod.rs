@@ -544,7 +544,8 @@ mod tests {
                 "lock_groups": [
                     ["zone_a", "overview"]
                 ],
-                "steps": [["overview"], ["code"], ["pic"], ["overview"]]
+                "steps": [["overview"], ["code"], ["pic"], ["overview"]],
+                "step_notes": ["先给观众看一眼全局图。", "接着切进核心代码。", "", "最后回到全局收尾。"]
             }),
         );
         assert_eq!(created["step_count"], 4);
@@ -560,6 +561,8 @@ mod tests {
         assert!(compact["nodes"][0].get("markdown").is_none());
         assert!(compact["nodes"][0]["group_id"].is_string());
         assert_eq!(compact["nodes"][0]["group_id"], compact["frees"][0]["group_id"]);
+        assert_eq!(compact["step_notes"][0], "先给观众看一眼全局图。");
+        assert_eq!(compact["step_notes"][3], "最后回到全局收尾。");
         let edge_id = compact["edges"][0]["id"].as_str().unwrap().to_string();
 
         let full = call_tool_json(
@@ -587,7 +590,8 @@ mod tests {
                     { "id": frame_id, "title": "总览分区", "style": "sage" }
                 ],
                 "unlock_items": [frame_id],
-                "set_steps": [[overview_id], [code_id, pic_id], [overview_id]]
+                "set_steps": [[overview_id], [code_id, pic_id], [overview_id]],
+                "set_step_notes": ["开场总览讲稿", "代码与插图合并讲解", "回到总览总结"]
             }),
         );
         assert_eq!(edited["step_count"], 3, "set_steps must preserve revisit occurrence");
@@ -599,6 +603,7 @@ mod tests {
         assert_eq!(after_edit["steps"].as_array().unwrap().len(), 3);
         assert_eq!(after_edit["steps"][0][0], overview_id);
         assert_eq!(after_edit["steps"][2][0], overview_id);
+        assert_eq!(after_edit["step_notes"][1], "代码与插图合并讲解");
         assert_eq!(after_edit["edges"][0]["label"], "深入源码");
         assert_eq!(after_edit["edges"][0]["from_side"], "right");
         assert_eq!(after_edit["edges"][0]["to_side"], "left");

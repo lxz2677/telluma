@@ -172,6 +172,263 @@ impl CanvasView {
         Some(bar)
     }
 
+    /// Render the bottom floating Speaker Notes bar (`⌥⌘N`, edit mode only) with bidirectional
+    /// step navigation and spacious multi-line editing.
+    pub(super) fn render_speaker_notes_bar(
+        &self,
+        viewport: Size2,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let notes = self.notes.as_ref()?;
+        let board = self.store.board();
+        let total_steps = board.steps.len();
+        if total_steps == 0 || notes.step_index >= total_steps {
+            return None;
+        }
+        let step_idx = notes.step_index;
+        let ui = self.ui_theme;
+        let lang = current_lang(cx);
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let (bar_left, bar_w, _wrap_w) = self.notes_bar_layout(viewport);
+
+        let custom_name = board.step_custom_name(step_idx);
+        let step_title = if !custom_name.is_empty() {
+            custom_name.to_string()
+        } else {
+            let group = &board.steps[step_idx];
+            let first_name = group
+                .first()
+                .and_then(|&nid| board.node(nid))
+                .map(|n| n.display_name())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| lang.notes_step_fallback(step_idx + 1));
+            if group.len() > 1 {
+                format!("{first_name} (+{})", group.len() - 1)
+            } else {
+                first_name
+            }
+        };
+        let is_revisit = board.is_revisit_step(step_idx);
+        let note_text = board.step_note(step_idx);
+        let length_label = lang.notes_length_label(note_text);
+        let can_prev = step_idx > 0;
+        let can_next = step_idx + 1 < total_steps;
+
+        let bar_shadow = vec![
+            BoxShadow {
+                color: gpui::black().opacity(0.06),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: gpui::black().opacity(0.14),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ];
+
+        let header = div()
+            .px(px(14.0))
+            .h(px(34.0))
+            .border_b_1()
+            .border_color(ui.separator)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(icon_notes(13.5, accent))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .bg(ui.accent_soft_bg())
+                            .font_family(self.template.fonts.mono)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent)
+                            .child(format!("{:02} / {:02}", step_idx + 1, total_steps)),
+                    )
+                    .when(is_revisit, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(icon_undo(11.0, ui.text_3)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child(step_title),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .when(!length_label.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pr(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(ui.text_3)
+                                .whitespace_nowrap()
+                                .child(length_label),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("notes-bar-prev")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(if can_prev { 1.0 } else { 0.3 })
+                            .cursor(if can_prev {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::Arrow
+                            })
+                            .when(can_prev, |el| el.hover(move |s| s.bg(hover_bg)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if can_prev {
+                                        this.step_speaker_notes(-1, window, cx);
+                                    }
+                                }),
+                            )
+                            .child(icon_chevron_left(13.0, ui.text_2)),
+                    )
+                    .child(
+                        div()
+                            .id("notes-bar-next")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(if can_next { 1.0 } else { 0.3 })
+                            .cursor(if can_next {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::Arrow
+                            })
+                            .when(can_next, |el| el.hover(move |s| s.bg(hover_bg)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if can_next {
+                                        this.step_speaker_notes(1, window, cx);
+                                    }
+                                }),
+                            )
+                            .child(icon_chevron_right(13.0, ui.text_2)),
+                    )
+                    .child(
+                        div()
+                            .id("notes-bar-close")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_speaker_notes(window, cx);
+                                }),
+                            )
+                            .child(icon_close(12.5, ui.text_2)),
+                    ),
+            );
+
+        let body = div()
+            .id("notes-bar-body-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(16.0))
+            .py(px(10.0))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(n) = &this.notes {
+                        let fh = n.field.focus_handle(cx);
+                        window.focus(&fh, cx);
+                    }
+                }),
+            )
+            .child(notes.field.clone());
+
+        Some(
+            div()
+                .id("canvas-speaker-notes-bar")
+                .absolute()
+                .bottom(px(18.0))
+                .left(px(bar_left))
+                .w(px(bar_w))
+                .h(px(154.0))
+                .rounded(px(12.0))
+                .bg(ui.panel.opacity(0.96))
+                .border_1()
+                .border_color(ui.border)
+                .shadow(bar_shadow)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_scroll(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(header)
+                .child(body),
+        )
+    }
+
     /// Toggle the centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键`).
     pub fn toggle_shortcuts_modal(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.active_menu = None;
@@ -617,22 +874,24 @@ impl CanvasView {
             (lang.sc_disable_snap(), lang.sc_hold_cmd()),
         ];
 
-        let play_rows: [(&str, &str); 9] = [
+        let play_rows: [(&str, &str); 10] = [
             (lang.sc_play_start(), "⌘⏎"),
             (lang.sc_play_selected(), "⌥⌘⏎"),
             (lang.sc_next_step(), lang.sc_next_step_keys()),
             (lang.sc_prev_step(), "← / ⌫"),
             (lang.sc_toggle_overview(), lang.sc_tap_f()),
             (lang.sc_hold_overview(), lang.sc_hold_f()),
+            (lang.sc_toggle_presenter(), "P"),
             (lang.sc_play_zoom_reset(), "+ / − / 0"),
             (lang.sc_home_end(), "Home / End"),
             (lang.sc_exit_play(), "Esc"),
         ];
 
-        let view_rows: [(&str, &str); 6] = [
+        let view_rows: [(&str, &str); 7] = [
             (lang.sc_zoom(), "⌘+ / ⌘−"),
             (lang.sc_fit_all(), "⇧1"),
             (lang.sc_toggle_order(), "⌘\\"),
+            (lang.sc_toggle_notes(), "⌥⌘N"),
             (lang.sc_max_16_9(), "⌥⌘R"),
             (lang.sc_fullscreen(), "⌃⌘F"),
             (lang.sc_toggle_shortcuts(), "⌘/"),

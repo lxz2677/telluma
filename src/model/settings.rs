@@ -151,13 +151,53 @@ impl Default for SignatureSettings {
     }
 }
 
+/// Default speaker-notes font size (pt) in the desktop Presenter window.
+pub const DEFAULT_PRESENTER_FONT_SIZE: u16 = 18;
+/// Minimum allowed speaker-notes font size (pt) in the Presenter window.
+pub const MIN_PRESENTER_FONT_SIZE: u16 = 13;
+/// Maximum allowed speaker-notes font size (pt) in the Presenter window.
+pub const MAX_PRESENTER_FONT_SIZE: u16 = 32;
+
+fn default_presenter_font_size() -> u16 {
+    DEFAULT_PRESENTER_FONT_SIZE
+}
+
 /// Global playback preferences (`docs/app-shell.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackSettings {
     #[serde(default)]
     pub always_hide_cursor: bool,
     #[serde(default)]
     pub auto_resize_16_9: bool,
+    /// Automatically open the independent Presenter window on playback start when the board has notes.
+    #[serde(default)]
+    pub auto_open_presenter_if_notes: bool,
+    /// Hide the Presenter window from macOS screen recording / screen sharing (`NSWindowSharingNone`).
+    #[serde(default = "default_true")]
+    pub presenter_stealth: bool,
+    /// Preferred speaker-notes font size (pt) in the Presenter window.
+    #[serde(default = "default_presenter_font_size")]
+    pub presenter_font_size: u16,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> Self {
+        Self {
+            always_hide_cursor: false,
+            auto_resize_16_9: false,
+            auto_open_presenter_if_notes: false,
+            presenter_stealth: true,
+            presenter_font_size: DEFAULT_PRESENTER_FONT_SIZE,
+        }
+    }
+}
+
+impl PlaybackSettings {
+    /// Return [`Self::presenter_font_size`] safely clamped to `[MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE]`.
+    pub fn clamped_presenter_font_size(&self) -> u16 {
+        self.presenter_font_size
+            .clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE)
+    }
 }
 
 /// One entry in the Welcome window "最近打开" list (covers both user-saved files and autosaved drafts).

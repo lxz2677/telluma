@@ -6,6 +6,7 @@ impl CanvasView {
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
     pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         platform::set_cursor_always_hidden(false);
+        self.close_presenter_window(cx);
         self.commit_title_rename(window, cx);
         self.commit_inline_edit(window, cx);
         if self.store.is_editing_transaction() {
@@ -38,6 +39,7 @@ impl CanvasView {
         if self.inline_edit.is_some()
             || self.title_rename_field.is_some()
             || self.order_edit.is_some()
+            || self.notes.as_ref().is_some_and(|n| n.editing_tx)
             || self.drag.is_some()
             || self.order_drag.is_some()
         {
@@ -79,6 +81,7 @@ impl CanvasView {
                     self.card_cache.clear(window);
                 }
                 self.ensure_caches(window, cx);
+                self.refresh_notes_after_board_change(window, cx);
                 let new_rev = self.store.revision();
                 self.doc_session.mark_saved(new_rev);
                 self.last_autosave_scheduled_rev = new_rev;
@@ -219,6 +222,8 @@ impl CanvasView {
             self.exit_play_mode(window, cx);
         }
         self.inline_edit = None;
+        self.search = None;
+        self.notes = None;
         self.active_menu = None;
         self.drag = None;
         self.order_drag = None;
@@ -260,6 +265,7 @@ impl CanvasView {
     }
 
     pub(super) fn flush_current_before_switch(&mut self, cx: &mut Context<Self>) {
+        self.finish_notes_tx();
         if self.store.is_editing_transaction() {
             self.store.finish_edit();
         }

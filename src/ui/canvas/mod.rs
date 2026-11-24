@@ -23,8 +23,8 @@ use gpui::{
     ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, ImageFormat, KeyBinding, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     PathPromptOptions, PinchEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent,
-    Subscription, Task, Window, WindowControlArea, actions, canvas, div, fill, point, prelude::*,
-    px, size,
+    Subscription, Task, Window, WindowControlArea, WindowHandle, actions, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 use image::{Frame, RgbaImage};
 
@@ -65,8 +65,8 @@ use super::edit_chrome::{
 };
 use super::icons::{
     decode_icon_file, icon_chevron_left, icon_chevron_right, icon_close, icon_minus, icon_moon,
-    icon_platform, icon_play, icon_plus, icon_redo, icon_search, icon_settings, icon_sun,
-    icon_undo, render_icon_image,
+    icon_notes, icon_platform, icon_play, icon_plus, icon_redo, icon_search, icon_settings,
+    icon_sun, icon_undo, render_icon_image,
 };
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
@@ -86,6 +86,9 @@ use super::order_panel::{
 use super::play_anim::PlayAnimState;
 use super::play_hud::{
     ChapterProgressCallbacks, HudCallbacks, render_play_chapter_progress, render_play_hud,
+};
+use super::presenter::{
+    PresenterBoardSnapshot, PresenterCommand, PresenterView, open_presenter_window,
 };
 use super::settings_window::SettingsTab;
 use super::text_field::{
@@ -144,6 +147,9 @@ actions!(
         ToggleLockGroup,
         UnlockGroup,
         ToggleOrderPanel,
+        ToggleSpeakerNotes,
+        NotesPrevStep,
+        NotesNextStep,
         PlayNext,
         PlayPrev,
         PlayHome,
@@ -152,6 +158,7 @@ actions!(
         PlayZoomIn,
         PlayZoomOut,
         PlayResetCamera,
+        TogglePresenterView,
     ]
 );
 
@@ -168,6 +175,10 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("alt-cmd-r", ResizeMax16By9, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
         KeyBinding::new("cmd-f", OpenSearch, Some("Canvas")),
+        KeyBinding::new("alt-cmd-n", ToggleSpeakerNotes, Some("Canvas")),
+        KeyBinding::new("alt-cmd-[", NotesPrevStep, Some("Canvas")),
+        KeyBinding::new("alt-cmd-]", NotesNextStep, Some("Canvas")),
+        KeyBinding::new("shift-cmd-p", TogglePresenterView, Some("Canvas")),
         // Edit mode
         KeyBinding::new("cmd-=", ZoomIn, Some("Edit")),
         KeyBinding::new("cmd-+", ZoomIn, Some("Edit")),
@@ -217,6 +228,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("cmd--", PlayZoomOut, Some("Play")),
         KeyBinding::new("0", PlayResetCamera, Some("Play")),
         KeyBinding::new("cmd-0", PlayResetCamera, Some("Play")),
+        KeyBinding::new("p", TogglePresenterView, Some("Play")),
     ]);
 }
 
@@ -288,6 +300,16 @@ struct CanvasSearchState {
     query: String,
     matches: Vec<SearchMatch>,
     active_index: usize,
+}
+
+/// Active bottom floating speaker-notes editor bar state (`⌥⌘N`, edit mode only).
+struct SpeakerNotesState {
+    step_index: usize,
+    field: Entity<TextField>,
+    _subs: Vec<Subscription>,
+    /// `true` once typing begins for `step_index`, batching keystrokes into a single undo step.
+    editing_tx: bool,
+    last_wrap_w: f32,
 }
 
 /// Active left-button gesture in playback mode (distinguishes drag-to-pan from card/link click).
@@ -390,6 +412,8 @@ pub struct CanvasView {
     title_rename_field: Option<(Entity<TextField>, Vec<Subscription>)>,
     /// Active floating canvas search bar (`⌘F`, edit mode only).
     search: Option<CanvasSearchState>,
+    /// Active bottom floating speaker-notes bar (`⌥⌘N`, edit mode only).
+    notes: Option<SpeakerNotesState>,
     /// Whether the per-canvas signature settings popover is open (edit mode only).
     signature_popover_open: bool,
     /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
@@ -414,6 +438,10 @@ pub struct CanvasView {
     _window_subs: Vec<Subscription>,
     /// Present when playback mode is active.
     play: Option<PlayRuntime>,
+    /// Linked independent Presenter window while open during playback (`Step C2`).
+    presenter_window: Option<WindowHandle<PresenterView>>,
+    /// Set when Light/Dark theme or language changes during playback so Presenter previews refresh.
+    presenter_snapshot_dirty: bool,
 }
 
 impl CanvasView {
@@ -482,6 +510,7 @@ impl CanvasView {
             _toast_timer: None,
             title_rename_field: None,
             search: None,
+            notes: None,
             signature_popover_open: false,
             shortcuts_modal_open: false,
             export_modal_open: false,
@@ -494,6 +523,8 @@ impl CanvasView {
             _theme_sub: None,
             _window_subs: Vec::new(),
             play: None,
+            presenter_window: None,
+            presenter_snapshot_dirty: false,
         };
         if let Some(settings_store) = global_settings(cx) {
             let sub = cx.observe(&settings_store, |this, _, cx| {
@@ -502,6 +533,11 @@ impl CanvasView {
                 if let Some(search) = &this.search {
                     search.field.update(cx, |f, cx| {
                         f.set_placeholder(lang.search_placeholder(), cx);
+                    });
+                }
+                if let Some(notes) = &this.notes {
+                    notes.field.update(cx, |f, cx| {
+                        f.set_placeholder(lang.notes_bar_placeholder(), cx);
                     });
                 }
                 if this.play.is_some() {
@@ -549,6 +585,18 @@ impl CanvasView {
                 }
                 if let Some(search) = &this.search {
                     search.field.update(cx, |f, cx| {
+                        f.update_colors(
+                            next_ui.text,
+                            next_ui.text_3,
+                            next_ui.accent,
+                            gpui::transparent_black(),
+                            gpui::transparent_black(),
+                            cx,
+                        );
+                    });
+                }
+                if let Some(notes) = &this.notes {
+                    notes.field.update(cx, |f, cx| {
                         f.update_colors(
                             next_ui.text,
                             next_ui.text_3,
@@ -750,6 +798,12 @@ impl CanvasView {
                     .unwrap_or(0);
             }
             self.caches_rev = rev;
+            if (theme_changed || lang_changed)
+                && self.play.is_some()
+                && self.presenter_window.is_some()
+            {
+                self.presenter_snapshot_dirty = true;
+            }
         }
     }
 
@@ -810,8 +864,9 @@ impl CanvasView {
         } else {
             0.0
         };
+        let bottom_inset = if self.notes.is_some() { 184.0 } else { 0.0 };
         let avail_w = (viewport.w - left_inset).max(200.0);
-        let avail_h = viewport.h.max(200.0);
+        let avail_h = (viewport.h - bottom_inset).max(200.0);
         let s = (avail_w * 0.60 / bounds.w.max(1.0))
             .min(avail_h * 0.60 / bounds.h.max(1.0))
             .clamp(crate::engine::MIN_ZOOM, 1.35);
@@ -1017,6 +1072,308 @@ impl CanvasView {
         if let Some(rect) = bounds {
             self.focus_bounds_in_edit_mode(rect, 0.42, window, cx);
         } else {
+            cx.notify();
+        }
+    }
+
+    // =========================================================================
+    // Bottom floating Speaker Notes bar (`⌥⌘N`, edit mode only)
+    // =========================================================================
+
+    pub(super) fn finish_notes_tx(&mut self) {
+        if let Some(notes) = &mut self.notes
+            && notes.editing_tx
+        {
+            self.store.finish_edit();
+            notes.editing_tx = false;
+        }
+    }
+
+    fn notes_bar_layout(&self, viewport: Size2) -> (f32, f32, f32) {
+        let left_clearance = if self.order_panel_open {
+            ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 56.0
+        } else {
+            68.0
+        };
+        let right_clearance = 28.0_f32;
+        let avail_w = (viewport.w - left_clearance - right_clearance).max(300.0);
+        let bar_w = (avail_w - 24.0).clamp(320.0, 640.0);
+        let bar_left = left_clearance + ((avail_w - bar_w) * 0.5).max(0.0);
+        let wrap_w = (bar_w - 32.0).max(180.0);
+        (bar_left, bar_w, wrap_w)
+    }
+
+    fn make_notes_field(
+        &self,
+        step_index: usize,
+        initial: String,
+        wrap_w: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextField>, Vec<Subscription>) {
+        let ui = self.ui_theme;
+        let lang = current_lang(cx);
+        let cfg = TextFieldConfig {
+            placeholder: lang.notes_bar_placeholder().into(),
+            multiline: true,
+            enter_mode: EnterMode::Newline,
+            tab_spaces: None,
+            font_family: ".SystemUIFont",
+            font_size_px: 13.5,
+            font_weight: FontWeight::NORMAL,
+            line_height_ratio: 1.55,
+            text_color: ui.text,
+            placeholder_color: ui.text_3,
+            accent_color: ui.accent,
+            borderless: true,
+            field_bg: gpui::transparent_black(),
+            field_border: gpui::transparent_black(),
+            wrap_width_px: Some(wrap_w),
+            markdown_theme: None,
+        };
+        let field = cx.new(|cx| TextField::new(initial, cfg, cx));
+        let sub = cx.subscribe_in(&field, window, move |this, _tf, ev, window, cx| match ev {
+            TextFieldEvent::Changed(val) => {
+                let Some(active_step) = this.notes.as_ref().map(|n| n.step_index) else {
+                    return;
+                };
+                if active_step != step_index {
+                    return;
+                }
+                if let Some(notes) = &mut this.notes
+                    && !notes.editing_tx
+                {
+                    this.store.begin_edit();
+                    notes.editing_tx = true;
+                }
+                this.store.set_step_note(step_index, val.clone());
+                this.sync_autosave(cx);
+                cx.notify();
+            }
+            TextFieldEvent::CommitEdit => {
+                this.close_speaker_notes(window, cx);
+            }
+            TextFieldEvent::SubmitEnter | TextFieldEvent::SubmitShiftEnter => {}
+        });
+        (field, vec![sub])
+    }
+
+    fn preferred_notes_step(&self) -> usize {
+        let board = self.store.board();
+        if board.steps.is_empty() {
+            return 0;
+        }
+        self.editor
+            .selected_nodes()
+            .into_iter()
+            .filter_map(|nid| board.rank(nid))
+            .min()
+            .unwrap_or(0)
+            .min(board.steps.len() - 1)
+    }
+
+    pub(super) fn on_toggle_speaker_notes(
+        &mut self,
+        _: &ToggleSpeakerNotes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_speaker_notes(window, cx);
+    }
+
+    pub(super) fn on_notes_prev_step(
+        &mut self,
+        _: &NotesPrevStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notes.is_some() {
+            self.step_speaker_notes(-1, window, cx);
+        }
+    }
+
+    pub(super) fn on_notes_next_step(
+        &mut self,
+        _: &NotesNextStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notes.is_some() {
+            self.step_speaker_notes(1, window, cx);
+        }
+    }
+
+    pub(super) fn toggle_speaker_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            return;
+        }
+        if self.notes.is_some() {
+            self.close_speaker_notes(window, cx);
+        } else {
+            self.open_speaker_notes_at(None, true, true, window, cx);
+        }
+    }
+
+    pub(super) fn open_speaker_notes_at(
+        &mut self,
+        step_opt: Option<usize>,
+        focus_input: bool,
+        fly_camera: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() {
+            return;
+        }
+        let step_count = self.store.board().steps.len();
+        if step_count == 0 {
+            let lang = current_lang(cx);
+            self.show_toast(lang.toast_notes_need_step(), cx);
+            return;
+        }
+        let target_step = step_opt
+            .unwrap_or_else(|| self.preferred_notes_step())
+            .min(step_count - 1);
+
+        self.commit_title_rename(window, cx);
+        self.commit_order_edit(window, cx);
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.signature_popover_open = false;
+
+        let already_on_target = self
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.step_index == target_step);
+        if !already_on_target {
+            self.finish_notes_tx();
+            let viewport = Self::viewport_size2(window);
+            let (_, _, wrap_w) = self.notes_bar_layout(viewport);
+            let initial = self.store.board().step_note(target_step).to_string();
+            let (field, subs) = self.make_notes_field(target_step, initial, wrap_w, window, cx);
+            self.notes = Some(SpeakerNotesState {
+                step_index: target_step,
+                field,
+                _subs: subs,
+                editing_tx: false,
+                last_wrap_w: wrap_w,
+            });
+        }
+
+        if focus_input && let Some(notes) = &self.notes {
+            let fh = notes.field.focus_handle(cx);
+            window.focus(&fh, cx);
+        }
+        if fly_camera {
+            self.select_and_focus_step(target_step, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_notes_to_step(
+        &mut self,
+        step_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notes.is_none() || self.play.is_some() {
+            return;
+        }
+        let step_count = self.store.board().steps.len();
+        if step_count == 0 {
+            self.close_speaker_notes(window, cx);
+            return;
+        }
+        let target = step_index.min(step_count - 1);
+        if self.notes.as_ref().is_some_and(|n| n.step_index == target) {
+            return;
+        }
+        self.finish_notes_tx();
+        let viewport = Self::viewport_size2(window);
+        let (_, _, wrap_w) = self.notes_bar_layout(viewport);
+        let initial = self.store.board().step_note(target).to_string();
+        let (field, subs) = self.make_notes_field(target, initial, wrap_w, window, cx);
+        self.notes = Some(SpeakerNotesState {
+            step_index: target,
+            field,
+            _subs: subs,
+            editing_tx: false,
+            last_wrap_w: wrap_w,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn step_speaker_notes(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cur) = self.notes.as_ref().map(|n| n.step_index) else {
+            return;
+        };
+        let step_count = self.store.board().steps.len();
+        if step_count == 0 {
+            self.close_speaker_notes(window, cx);
+            return;
+        }
+        let next = (cur as isize + delta).clamp(0, step_count as isize - 1) as usize;
+        if next == cur {
+            return;
+        }
+        let was_focused = self
+            .notes
+            .as_ref()
+            .is_some_and(|n| n.field.focus_handle(cx).is_focused(window));
+        self.open_speaker_notes_at(Some(next), was_focused, true, window, cx);
+    }
+
+    pub(super) fn refresh_notes_after_board_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cur_step) = self.notes.as_ref().map(|n| n.step_index) else {
+            return;
+        };
+        self.finish_notes_tx();
+        let step_count = self.store.board().steps.len();
+        if step_count == 0 {
+            self.notes = None;
+            return;
+        }
+        let clamped = cur_step.min(step_count - 1);
+        let expected = self.store.board().step_note(clamped).to_string();
+        let needs_rebuild = self.notes.as_ref().is_some_and(|n| {
+            n.step_index != clamped || n.field.read(cx).text() != expected.as_str()
+        });
+        if needs_rebuild {
+            let was_focused = self
+                .notes
+                .as_ref()
+                .is_some_and(|n| n.field.focus_handle(cx).is_focused(window));
+            let viewport = Self::viewport_size2(window);
+            let (_, _, wrap_w) = self.notes_bar_layout(viewport);
+            let (field, subs) = self.make_notes_field(clamped, expected, wrap_w, window, cx);
+            self.notes = Some(SpeakerNotesState {
+                step_index: clamped,
+                field,
+                _subs: subs,
+                editing_tx: false,
+                last_wrap_w: wrap_w,
+            });
+            if was_focused && let Some(notes) = &self.notes {
+                let fh = notes.field.focus_handle(cx);
+                window.focus(&fh, cx);
+            }
+        }
+    }
+
+    pub(super) fn close_speaker_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_notes_tx();
+        if self.notes.take().is_some() {
+            window.focus(&self.focus_handle, cx);
             cx.notify();
         }
     }

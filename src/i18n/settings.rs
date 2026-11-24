@@ -335,6 +335,27 @@ impl Lang {
         }
     }
 
+    pub const fn play_auto_presenter_title(self) -> &'static str {
+        match self {
+            Self::Zh => "画布有讲稿时，进入播放自动打开演讲者视图",
+            Self::En => "Auto-open Presenter View on play when notes exist",
+        }
+    }
+
+    pub const fn play_auto_presenter_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "默认关闭。播放时也可随时按 P（或点底部控制条图标）呼出；单屏默认紧凑提词条，多屏自动在副屏打开完整视图。",
+            Self::En => "Off by default. Press P (or click the playback bar icon) anytime — opens as a slim prompter on one screen or full console on a secondary display.",
+        }
+    }
+
+    pub const fn play_sc_presenter_label(self) -> &'static str {
+        match self {
+            Self::Zh => "打开 / 关闭演讲者视图",
+            Self::En => "Toggle Presenter View",
+        }
+    }
+
     pub const fn play_shortcuts_heading(self) -> &'static str {
         match self {
             Self::Zh => "播放快捷键",

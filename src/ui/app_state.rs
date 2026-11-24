@@ -20,8 +20,8 @@ use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 use super::canvas::{
     CanvasView, EditCopy, EditDelete, EditDuplicate, EditPaste, EditRedo, EditUndo, ExportHtml,
     FitToWindow, NewBoard, OpenBoard, OpenSearch, PlayFromSelected, PlayFromStart, RenameBoard,
-    ResizeMax16By9, SaveBoard, SaveBoardAs, SelectAll, ToggleFullscreen, ToggleOrderPanel, ZoomIn,
-    ZoomOut,
+    ResizeMax16By9, SaveBoard, SaveBoardAs, SelectAll, ToggleFullscreen, ToggleOrderPanel,
+    TogglePresenterView, ToggleSpeakerNotes, ZoomIn, ZoomOut,
 };
 use super::settings_window::{SettingsTab, SettingsView};
 use super::welcome::WelcomeView;
@@ -149,6 +149,10 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
                         window.remove_window();
                     });
                     schedule_home_if_no_canvas(None, cx);
+                } else if let Some(pres_win) = active.downcast::<super::presenter::PresenterView>() {
+                    let _ = pres_win.update(cx, |view, window, cx| {
+                        view.close_self(window, cx);
+                    });
                 } else {
                     let _ = active.update(cx, |_, window, _| {
                         window.remove_window();
@@ -250,6 +254,7 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::action(lang.menu_fit_to_window(), FitToWindow),
             MenuItem::separator(),
             MenuItem::action(lang.menu_toggle_order_panel(), ToggleOrderPanel),
+            MenuItem::action(lang.menu_toggle_speaker_notes(), ToggleSpeakerNotes),
             MenuItem::separator(),
             MenuItem::action(lang.menu_resize_16_9(), ResizeMax16By9),
             MenuItem::action(lang.menu_toggle_fullscreen(), ToggleFullscreen),
@@ -257,6 +262,8 @@ pub fn sync_app_menus(cx: &mut App) {
         Menu::new(lang.menu_play()).items([
             MenuItem::action(lang.menu_play_from_start(), PlayFromStart),
             MenuItem::action(lang.menu_play_from_selected(), PlayFromSelected),
+            MenuItem::separator(),
+            MenuItem::action(lang.menu_toggle_presenter(), TogglePresenterView),
         ]),
         Menu::new(lang.menu_window()).items([MenuItem::action(lang.menu_welcome(), OpenWelcome)]),
         Menu::new(lang.menu_help()).items([
@@ -520,6 +527,10 @@ pub fn open_canvas_window(
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.0), px(18.0))),
             }),
+            // Keep full native display refresh rate (e.g. 120 FPS ProMotion) even while another
+            // window (such as the Presenter console on a secondary screen) holds keyboard focus;
+            // GPUI is demand-driven so idle windows still consume zero frames.
+            inactive_frame_interval: None,
             ..Default::default()
         },
         move |window, cx| {

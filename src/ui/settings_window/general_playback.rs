@@ -17,6 +17,7 @@ impl SettingsView {
             (lang.play_sc_next_label(), lang.play_sc_next_keys()),
             (lang.play_sc_prev_label(), "←"),
             (lang.play_sc_overview_label(), "F"),
+            (lang.play_sc_presenter_label(), "P"),
             (lang.play_sc_peek_label(), lang.play_sc_peek_keys()),
             (lang.play_sc_from_start_label(), "⌘⏎"),
             (lang.play_sc_from_sel_label(), "⌥⌘⏎"),
@@ -76,6 +77,21 @@ impl SettingsView {
                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                             this.mutate_settings(cx, |cfg| {
                                 cfg.playback.auto_resize_16_9 = !cfg.playback.auto_resize_16_9;
+                            });
+                        }),
+                    ))
+                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                    .child(render_setting_toggle_row(
+                        "play-auto-presenter",
+                        lang.play_auto_presenter_title(),
+                        lang.play_auto_presenter_desc(),
+                        pb.auto_open_presenter_if_notes,
+                        ui,
+                        accent,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.mutate_settings(cx, |cfg| {
+                                cfg.playback.auto_open_presenter_if_notes =
+                                    !cfg.playback.auto_open_presenter_if_notes;
                             });
                         }),
                     )),

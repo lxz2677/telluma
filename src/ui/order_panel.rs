@@ -14,7 +14,7 @@ use crate::i18n::Lang;
 use crate::model::{Board, ChapterId, Node, NodeContent, NodeId};
 use crate::theme::UiTheme;
 
-use super::icons::{icon_close, icon_grip, icon_list_order, icon_pencil, icon_undo};
+use super::icons::{icon_close, icon_grip, icon_list_order, icon_notes, icon_pencil, icon_undo};
 use super::text_field::TextField;
 
 /// Screen-space left margin of the playback order panel & collapsed toggle pill.
@@ -217,6 +217,8 @@ pub struct OrderPanelCallbacks {
     pub on_commit_edit: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_add_chapter: Box<dyn Fn(&mut Window, &mut App)>,
     pub on_toggle_progress: Box<dyn Fn(bool, &mut Window, &mut App)>,
+    pub on_toggle_notes: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_open_step_notes: Box<dyn Fn(usize, &mut Window, &mut App)>,
     pub on_click_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
     pub on_rename_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
     pub on_revisit_step: Box<dyn Fn(usize, &mut Window, &mut App)>,
@@ -303,6 +305,7 @@ pub fn render_order_panel(
     editor: &EditorState,
     active_drag: Option<&OrderDragState>,
     active_edit: Option<(OrderEditTarget, Entity<TextField>)>,
+    active_notes_step: Option<usize>,
     revisit_pick_after: Option<usize>,
     layout: Rc<RefCell<OrderPanelLayout>>,
     ui: &UiTheme,
@@ -320,6 +323,8 @@ pub fn render_order_panel(
     let on_commit_edit = Rc::new(cb.on_commit_edit);
     let on_add_chapter = Rc::new(cb.on_add_chapter);
     let on_toggle_progress = Rc::new(cb.on_toggle_progress);
+    let on_toggle_notes = Rc::new(cb.on_toggle_notes);
+    let on_open_step_notes = Rc::new(cb.on_open_step_notes);
     let on_click_step = Rc::new(cb.on_click_step);
     let on_rename_step = Rc::new(cb.on_rename_step);
     let on_revisit_step = Rc::new(cb.on_revisit_step);
@@ -442,10 +447,13 @@ pub fn render_order_panel(
         let step_label = build_step_drag_label(board, step_idx, group, lang);
         let is_revisit_row = board.is_revisit_step(step_idx);
         let can_remove_row = board.can_remove_step(step_idx);
+        let has_note = board.has_step_note(step_idx);
+        let is_notes_active = active_notes_step == Some(step_idx);
         let is_pick_source = revisit_pick_after == Some(step_idx);
         let is_pick_candidate = revisit_pick_after.is_some_and(|after| step_idx < after);
         let is_pick_disabled = revisit_pick_after.is_some_and(|after| step_idx > after);
         let cb_click_step = on_click_step.clone();
+        let cb_open_notes = on_open_step_notes.clone();
         let cb_rename_step = on_rename_step.clone();
         let cb_revisit_step = on_revisit_step.clone();
         let cb_pick_target = on_pick_revisit_target.clone();
@@ -780,11 +788,14 @@ pub fn render_order_panel(
                     .flex_shrink_0()
                     .when(!is_step_editing, |el| {
                         let cb_revisit = cb_revisit_step.clone();
+                        let cb_notes = cb_open_notes.clone();
                         let cb_rename = cb_rename_step.clone();
                         let cb_remove = cb_remove_step.clone();
                         let grp_revisit = step_group.clone();
+                        let grp_notes = step_group.clone();
                         let grp_rename = step_group.clone();
                         let grp_remove = step_group.clone();
+                        let show_notes_always = has_note || is_notes_active;
                         el.when(step_idx > 0, |el| {
                             let always_show_revisit = is_pick_source || step_has_selected;
                             el.child(
@@ -821,6 +832,37 @@ pub fn render_order_panel(
                         })
                         .when(revisit_pick_after.is_none(), |el| {
                             el.child(
+                                div()
+                                    .id(("order-step-notes", step_idx))
+                                    .w(px(19.0))
+                                    .h(px(19.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(is_notes_active, |el| el.bg(accent))
+                                    .when(!show_notes_always, |el| {
+                                        el.opacity(0.0)
+                                            .group_hover(grp_notes, |s| s.opacity(1.0))
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .when(!is_notes_active, |el| el.hover(move |s| s.bg(panel_bg)))
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cb_notes(step_idx, window, cx);
+                                    })
+                                    .child(icon_notes(
+                                        11.5,
+                                        if is_notes_active {
+                                            gpui::white()
+                                        } else if has_note {
+                                            accent.opacity(0.85)
+                                        } else {
+                                            muted_icon
+                                        },
+                                    )),
+                            )
+                            .child(
                                 div()
                                     .id(("order-step-rename", step_idx))
                                     .w(px(19.0))
@@ -1295,10 +1337,71 @@ pub fn render_order_panel(
         list.into_any_element()
     };
 
-    // Calm single-line bottom footer for the per-board top chapter progress switch
+    // Calm bottom footer: Speaker Notes drawer toggle + per-board top chapter progress switch
     let show_progress = board.show_progress;
     let needs_chapter_hint = show_progress && !board.has_effective_chapters();
+    let notes_open = active_notes_step.is_some();
+    let noted_count = board.noted_step_count();
+    let total_steps = board.steps.len();
     let cb_toggle_prog = on_toggle_progress.clone();
+    let cb_toggle_notes = on_toggle_notes.clone();
+    let notes_footer = (!board.steps.is_empty()).then(|| {
+        div()
+            .id("order-notes-toggle-row")
+            .px(px(12.0))
+            .py(px(8.5))
+            .border_t_1()
+            .border_color(ui.separator)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .flex_shrink_0()
+            .when(notes_open, |el| el.bg(accent_soft))
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(if notes_open { accent_soft } else { hover_bg }))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                cb_toggle_notes(window, cx);
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon_notes(13.0, if notes_open { accent } else { ui.text_2 }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if notes_open { accent } else { ui.text_2 })
+                            .child(lang.notes_bar_title()),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(1.5))
+                    .rounded_full()
+                    .bg(if notes_open {
+                        accent.opacity(0.16)
+                    } else {
+                        ui.hover
+                    })
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if notes_open {
+                        accent
+                    } else if noted_count > 0 {
+                        ui.text_2
+                    } else {
+                        ui.text_3
+                    })
+                    .child(format!("{noted_count}/{total_steps}")),
+            )
+    });
     let progress_footer = (!board.steps.is_empty()).then(|| {
         let knob_left = if show_progress { 14.0 } else { 2.0 };
         let switch_bg = if show_progress { accent } else { ui.border };
@@ -1464,6 +1567,7 @@ pub fn render_order_panel(
             )
         })
         .child(body)
+        .when_some(notes_footer, |el, footer| el.child(footer))
         .when_some(progress_footer, |el, footer| el.child(footer))
         .into_any_element()
 }

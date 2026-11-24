@@ -106,6 +106,33 @@ pub fn icon_search(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Render a minimalist speaker-notes / script page icon (rounded sheet with 3 horizontal lines).
+pub fn icon_notes(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.55);
+        // Clean sheet outline (5..19 x 4..20)
+        pb.move_to(norm(b, 6.5, 4.5));
+        pb.line_to(norm(b, 17.5, 4.5));
+        pb.line_to(norm(b, 19.0, 6.0));
+        pb.line_to(norm(b, 19.0, 18.0));
+        pb.line_to(norm(b, 17.5, 19.5));
+        pb.line_to(norm(b, 6.5, 19.5));
+        pb.line_to(norm(b, 5.0, 18.0));
+        pb.line_to(norm(b, 5.0, 6.0));
+        pb.close();
+        // 3 script lines
+        pb.move_to(norm(b, 8.2, 9.0));
+        pb.line_to(norm(b, 15.8, 9.0));
+        pb.move_to(norm(b, 8.2, 12.2));
+        pb.line_to(norm(b, 15.8, 12.2));
+        pb.move_to(norm(b, 8.2, 15.4));
+        pb.line_to(norm(b, 13.0, 15.4));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render a clean `✓` confirmation checkmark icon.
 pub fn icon_check(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {
@@ -1286,6 +1313,159 @@ pub fn icon_telluma_logo(size_px: f32, stroke_color: Hsla, node_fill: Hsla) -> A
         push_circle(&mut dot, ox + 35.5 * s, oy + 34.5 * s, 8.2 * s);
         if let Ok(path) = dot.build() {
             window.paint_path(path, node_fill);
+        }
+    })
+}
+
+/// Presenter console icon (wide screen with slide preview on left and speaker-note lines on right).
+pub fn icon_presenter(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.6);
+        push_rounded_rect(&mut pb, ox + 3.0 * s, oy + 4.5 * s, 18.0 * s, 12.5 * s, 2.2 * s);
+        // Divider between slide preview and notes column
+        pb.move_to(norm(b, 12.5, 7.2));
+        pb.line_to(norm(b, 12.5, 14.3));
+        // Two note lines on the right
+        pb.move_to(norm(b, 15.0, 9.0));
+        pb.line_to(norm(b, 18.5, 9.0));
+        pb.move_to(norm(b, 15.0, 12.2));
+        pb.line_to(norm(b, 17.8, 12.2));
+        // Minimal stand base
+        pb.move_to(norm(b, 9.2, 20.0));
+        pb.line_to(norm(b, 14.8, 20.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Eye-with-slash stealth icon (hidden from macOS screen recording / sharing).
+pub fn icon_eye_off(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Upper and lower eye arcs
+        pb.move_to(norm(b, 3.2, 12.0));
+        pb.cubic_bezier_to(
+            norm(b, 20.8, 12.0),
+            norm(b, 7.2, 6.2),
+            norm(b, 16.8, 6.2),
+        );
+        pb.move_to(norm(b, 3.2, 12.0));
+        pb.cubic_bezier_to(
+            norm(b, 20.8, 12.0),
+            norm(b, 7.2, 17.8),
+            norm(b, 16.8, 17.8),
+        );
+        // Diagonal stealth slash
+        pb.move_to(norm(b, 4.5, 4.5));
+        pb.line_to(norm(b, 19.5, 19.5));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Open eye icon (visible to screen recording / sharing).
+pub fn icon_eye(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.6);
+        pb.move_to(norm(b, 3.2, 12.0));
+        pb.cubic_bezier_to(
+            norm(b, 20.8, 12.0),
+            norm(b, 7.2, 6.2),
+            norm(b, 16.8, 6.2),
+        );
+        pb.move_to(norm(b, 3.2, 12.0));
+        pb.cubic_bezier_to(
+            norm(b, 20.8, 12.0),
+            norm(b, 7.2, 17.8),
+            norm(b, 16.8, 17.8),
+        );
+        push_circle(&mut pb, ox + 12.0 * s, oy + 12.0 * s, 2.5 * s);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Compact prompter bar layout icon (slim top strip).
+pub fn icon_layout_compact(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.6);
+        push_rounded_rect(&mut pb, ox + 3.5 * s, oy + 7.5 * s, 17.0 * s, 9.0 * s, 2.2 * s);
+        pb.move_to(norm(b, 7.0, 11.0));
+        pb.line_to(norm(b, 17.0, 11.0));
+        pb.move_to(norm(b, 7.0, 13.8));
+        pb.line_to(norm(b, 13.5, 13.8));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Full dual-pane presenter console layout icon (left stacked previews + right notes pane).
+pub fn icon_layout_full(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.6);
+        push_rounded_rect(&mut pb, ox + 3.5 * s, oy + 4.5 * s, 17.0 * s, 15.0 * s, 2.2 * s);
+        pb.move_to(norm(b, 12.0, 4.5));
+        pb.line_to(norm(b, 12.0, 19.5));
+        pb.move_to(norm(b, 3.5, 13.2));
+        pb.line_to(norm(b, 12.0, 13.2));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Minimal two-bar pause icon (for presenter timer).
+pub fn icon_pause(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.9);
+        pb.move_to(norm(b, 8.8, 6.2));
+        pb.line_to(norm(b, 8.8, 17.8));
+        pb.move_to(norm(b, 15.2, 6.2));
+        pb.line_to(norm(b, 15.2, 17.8));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Circular counter-clockwise reset arrow icon (for presenter timer reset).
+pub fn icon_reset(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Almost-complete circular arc ending at top-left
+        pb.move_to(norm(b, 6.2, 8.2));
+        pb.cubic_bezier_to(
+            norm(b, 18.8, 12.0),
+            norm(b, 9.8, 3.6),
+            norm(b, 18.8, 5.4),
+        );
+        pb.cubic_bezier_to(
+            norm(b, 6.0, 16.0),
+            norm(b, 18.8, 18.8),
+            norm(b, 9.4, 20.2),
+        );
+        // Arrowhead at top-left
+        pb.move_to(norm(b, 5.6, 5.0));
+        pb.line_to(norm(b, 6.0, 8.6));
+        pb.line_to(norm(b, 9.6, 8.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
         }
     })
 }

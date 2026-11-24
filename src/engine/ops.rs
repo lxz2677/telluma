@@ -704,7 +704,14 @@ impl BoardStore {
                 // Shift any chapter starting at `insert_at` or later so the new step stays inside
                 // the same chapter as the original step it immediately follows.
                 let before_ch = board.chapters.iter().position(|c| c.start_step >= insert_at);
-                insert_step_at(board, insert_at, group, String::new(), before_ch);
+                insert_step_at(
+                    board,
+                    insert_at,
+                    group,
+                    String::new(),
+                    String::new(),
+                    before_ch,
+                );
                 insert_at += 1;
             }
 
@@ -987,6 +994,19 @@ impl BoardStore {
                 }
             }
             board.steps[target_step].extend(to_append);
+            // Preserve speaker notes from any steps emptied and absorbed into `target_step`.
+            let mut absorbed_notes = Vec::new();
+            for (idx, group) in board.steps.iter().enumerate() {
+                if group.is_empty() && idx != target_step {
+                    let note = board.step_note(idx).trim();
+                    if !note.is_empty() {
+                        absorbed_notes.push(note.to_string());
+                    }
+                }
+            }
+            for note in absorbed_notes {
+                merge_step_note_into(board, target_step, &note);
+            }
             remove_empty_steps(board);
         });
     }
@@ -1007,7 +1027,14 @@ impl BoardStore {
                 .chapters
                 .iter()
                 .position(|ch| ch.start_step >= step_idx + 1);
-            insert_step_at(board, step_idx + 1, vec![id], String::new(), next_ch);
+            insert_step_at(
+                board,
+                step_idx + 1,
+                vec![id],
+                String::new(),
+                String::new(),
+                next_ch,
+            );
         });
     }
 
@@ -1054,7 +1081,14 @@ impl BoardStore {
                     .chapters
                     .iter()
                     .position(|ch| ch.start_step >= insert_at);
-                insert_step_at(board, insert_at, vec![nid], String::new(), next_ch);
+                insert_step_at(
+                    board,
+                    insert_at,
+                    vec![nid],
+                    String::new(),
+                    String::new(),
+                    next_ch,
+                );
                 insert_at += 1;
             }
             true
@@ -1081,7 +1115,14 @@ impl BoardStore {
         }
         self.mutate(|board| {
             let idx = insert_step_index.min(board.steps.len());
-            insert_step_at(board, idx, valid, String::new(), before_chapter_idx);
+            insert_step_at(
+                board,
+                idx,
+                valid,
+                String::new(),
+                String::new(),
+                before_chapter_idx,
+            );
             Some(idx)
         })
     }
@@ -1176,17 +1217,25 @@ impl BoardStore {
             }
             board.steps[from_step].retain(|&n| n != id);
             let old_emptied = board.steps[from_step].is_empty();
-            let preserved_name = if old_emptied {
-                remove_step_at(board, from_step).1
+            let (preserved_name, preserved_note) = if old_emptied {
+                let (_, name, note) = remove_step_at(board, from_step);
+                (name, note)
             } else {
-                String::new()
+                (String::new(), String::new())
             };
             let adjusted = if old_emptied && from_step < insert_step_index {
                 insert_step_index.saturating_sub(1)
             } else {
                 insert_step_index
             };
-            insert_step_at(board, adjusted, vec![id], preserved_name, before_chapter_idx);
+            insert_step_at(
+                board,
+                adjusted,
+                vec![id],
+                preserved_name,
+                preserved_note,
+                before_chapter_idx,
+            );
         });
     }
 
@@ -1236,9 +1285,11 @@ impl BoardStore {
                 }
                 board.steps[from_step].remove(old_pos);
                 let old_emptied = board.steps[from_step].is_empty();
-                if old_emptied {
-                    remove_step_at(board, from_step);
-                }
+                let removed_note = if old_emptied {
+                    remove_step_at(board, from_step).2
+                } else {
+                    String::new()
+                };
                 let adjusted_step = if old_emptied && from_step < target_step_index {
                     target_step_index - 1
                 } else {
@@ -1246,6 +1297,9 @@ impl BoardStore {
                 };
                 let pos = insert_pos_in_group.min(board.steps[adjusted_step].len());
                 board.steps[adjusted_step].insert(pos, id);
+                if !removed_note.trim().is_empty() {
+                    merge_step_note_into(board, adjusted_step, removed_note.trim());
+                }
             }
         });
     }
@@ -1267,13 +1321,33 @@ impl BoardStore {
             if from_step >= board.steps.len() {
                 return;
             }
-            let (group, name) = remove_step_at(board, from_step);
+            let (group, name, note) = remove_step_at(board, from_step);
             let adjusted = if from_step < insert_before_step {
                 insert_before_step.saturating_sub(1)
             } else {
                 insert_before_step
             };
-            insert_step_at(board, adjusted, group, name, before_chapter_idx);
+            insert_step_at(board, adjusted, group, name, note, before_chapter_idx);
+        });
+    }
+
+    /// Set (or clear when whitespace-only) the speaker notes for a playback step.
+    pub fn set_step_note(&mut self, step_index: usize, note: String) {
+        self.mutate(|board| {
+            if step_index >= board.steps.len() {
+                return;
+            }
+            if note.trim().is_empty() {
+                if let Some(slot) = board.step_notes.get_mut(step_index) {
+                    slot.clear();
+                }
+            } else {
+                if board.step_notes.len() <= step_index {
+                    board.step_notes.resize(step_index + 1, String::new());
+                }
+                board.step_notes[step_index] = note;
+            }
+            trim_step_metadata(board);
         });
     }
 
@@ -1363,11 +1437,14 @@ impl BoardStore {
             let leading_end = board.chapters[0].start_step.min(board.steps.len());
             let mut full_names = board.step_names.clone();
             full_names.resize(board.steps.len(), String::new());
+            let mut full_notes = board.step_notes.clone();
+            full_notes.resize(board.steps.len(), String::new());
 
             let leading_steps = board.steps[..leading_end].to_vec();
             let leading_names = full_names[..leading_end].to_vec();
+            let leading_notes = full_notes[..leading_end].to_vec();
 
-            let mut blocks: Vec<(Chapter, Vec<Vec<NodeId>>, Vec<String>)> =
+            let mut blocks: Vec<(Chapter, Vec<Vec<NodeId>>, Vec<String>, Vec<String>)> =
                 Vec::with_capacity(ch_count);
             for i in 0..ch_count {
                 let (start, end) = board.chapter_step_range(i).unwrap_or((0, 0));
@@ -1375,6 +1452,7 @@ impl BoardStore {
                     board.chapters[i].clone(),
                     board.steps[start..end].to_vec(),
                     full_names[start..end].to_vec(),
+                    full_notes[start..end].to_vec(),
                 ));
             }
 
@@ -1386,20 +1464,23 @@ impl BoardStore {
             };
             blocks.insert(insert_at, moved);
 
-            // Rebuild flat steps, step_names, and monotonic chapter start indices.
+            // Rebuild flat steps, step_names, step_notes, and monotonic chapter start indices.
             let mut new_steps = leading_steps;
             let mut new_names = leading_names;
+            let mut new_notes = leading_notes;
             let mut new_chapters = Vec::with_capacity(ch_count);
-            for (mut ch, ch_steps, ch_names) in blocks {
+            for (mut ch, ch_steps, ch_names, ch_notes) in blocks {
                 ch.start_step = new_steps.len();
                 new_chapters.push(ch);
                 new_steps.extend(ch_steps);
                 new_names.extend(ch_names);
+                new_notes.extend(ch_notes);
             }
             board.steps = new_steps;
             board.step_names = new_names;
+            board.step_notes = new_notes;
             board.chapters = new_chapters;
-            trim_step_names(board);
+            trim_step_metadata(board);
         });
     }
 
@@ -1523,17 +1604,46 @@ impl BoardStore {
     }
 }
 
-fn trim_step_names(board: &mut Board) {
+fn trim_step_metadata(board: &mut Board) {
     board.step_names.truncate(board.steps.len());
     while board.step_names.last().is_some_and(|s| s.trim().is_empty()) {
         board.step_names.pop();
     }
+    board.step_notes.truncate(board.steps.len());
+    while board.step_notes.last().is_some_and(|s| s.trim().is_empty()) {
+        board.step_notes.pop();
+    }
 }
 
-fn remove_step_at(board: &mut Board, idx: usize) -> (Vec<NodeId>, String) {
+fn trim_step_names(board: &mut Board) {
+    trim_step_metadata(board);
+}
+
+fn merge_step_note_into(board: &mut Board, target_step: usize, extra_note: &str) {
+    let trimmed = extra_note.trim();
+    if trimmed.is_empty() || target_step >= board.steps.len() {
+        return;
+    }
+    if board.step_notes.len() <= target_step {
+        board.step_notes.resize(target_step + 1, String::new());
+    }
+    let existing = board.step_notes[target_step].trim_end();
+    if existing.is_empty() {
+        board.step_notes[target_step] = trimmed.to_string();
+    } else {
+        board.step_notes[target_step] = format!("{existing}\n\n{trimmed}");
+    }
+}
+
+fn remove_step_at(board: &mut Board, idx: usize) -> (Vec<NodeId>, String, String) {
     let group = board.steps.remove(idx);
     let name = if idx < board.step_names.len() {
         board.step_names.remove(idx)
+    } else {
+        String::new()
+    };
+    let note = if idx < board.step_notes.len() {
+        board.step_notes.remove(idx)
     } else {
         String::new()
     };
@@ -1542,8 +1652,8 @@ fn remove_step_at(board: &mut Board, idx: usize) -> (Vec<NodeId>, String) {
             ch.start_step -= 1;
         }
     }
-    trim_step_names(board);
-    (group, name)
+    trim_step_metadata(board);
+    (group, name, note)
 }
 
 fn remove_empty_steps(board: &mut Board) {
@@ -1559,6 +1669,7 @@ fn insert_step_at(
     idx: usize,
     group: Vec<NodeId>,
     name: String,
+    note: String,
     before_chapter_idx: Option<usize>,
 ) {
     let pos = idx.min(board.steps.len());
@@ -1570,6 +1681,17 @@ fn insert_step_at(
         }
         board.step_names.insert(pos, clean_name);
     }
+    let clean_note = if note.trim().is_empty() {
+        String::new()
+    } else {
+        note
+    };
+    if !clean_note.is_empty() || pos < board.step_notes.len() {
+        if board.step_notes.len() < pos {
+            board.step_notes.resize(pos, String::new());
+        }
+        board.step_notes.insert(pos, clean_note);
+    }
     for (ch_i, ch) in board.chapters.iter_mut().enumerate() {
         if ch.start_step > pos
             || (ch.start_step == pos && before_chapter_idx.is_some_and(|c| ch_i >= c))
@@ -1577,7 +1699,7 @@ fn insert_step_at(
             ch.start_step += 1;
         }
     }
-    trim_step_names(board);
+    trim_step_metadata(board);
 }
 
 /// Returns `true` when `node_ids` (>= 2 distinct nodes) all share the same primary playback step.
@@ -2225,5 +2347,64 @@ mod tests {
         assert!(store.undo());
         assert!(are_nodes_in_same_step(store.board(), &[n0, n1]));
         assert_eq!(store.board().steps, vec![vec![n0, n1], vec![n2]]);
+    }
+
+    #[test]
+    fn step_notes_stay_consistent_across_reorder_merge_chapter_move_and_undo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("开场"));
+        let n1 = store.add_node(make_text_node("问题"));
+        let n2 = store.add_node(make_text_node("方案"));
+        store.add_chapter("第一章".into(), 0);
+        store.add_chapter("第二章".into(), 2);
+
+        assert!(!store.board().has_any_notes());
+        store.set_step_note(0, "第一句开场白\n第二行停顿".into());
+        store.set_step_note(2, "方案讲稿".into());
+        assert_eq!(store.board().noted_step_count(), 2);
+        assert_eq!(store.board().step_note(0), "第一句开场白\n第二行停顿");
+        assert_eq!(store.board().step_note(1), "");
+        assert_eq!(store.board().step_note(2), "方案讲稿");
+
+        // Reordering step 0 to index 2 moves its note along with it.
+        store.move_step(0, 2);
+        assert_eq!(store.board().step_note(0), "");
+        assert_eq!(store.board().step_note(1), "第一句开场白\n第二行停顿");
+        assert_eq!(store.board().step_note(2), "方案讲稿");
+
+        // Undo restores original alignment.
+        assert!(store.undo());
+        assert_eq!(store.board().step_note(0), "第一句开场白\n第二行停顿");
+        assert_eq!(store.board().step_note(2), "方案讲稿");
+
+        // Moving chapter 1 ("第二章", step 2) before chapter 0 carries its note cleanly.
+        store.move_chapter(1, 0);
+        assert_eq!(store.board().steps, vec![vec![n2], vec![n0], vec![n1]]);
+        assert_eq!(store.board().step_note(0), "方案讲稿");
+        assert_eq!(store.board().step_note(1), "第一句开场白\n第二行停顿");
+        assert!(store.undo());
+
+        // Merging step 0 (n0) and step 2 (n2) preserves both speaker notes joined cleanly.
+        store.merge_into_one_step(&[n0, n2]);
+        assert_eq!(store.board().steps, vec![vec![n0, n2], vec![n1]]);
+        assert_eq!(
+            store.board().step_note(0),
+            "第一句开场白\n第二行停顿\n\n方案讲稿"
+        );
+        assert_eq!(store.board().step_notes.len(), 1);
+
+        // Clearing note trims trailing empty vec so JSON stays clean.
+        store.set_step_note(0, "   \n  ".into());
+        assert!(!store.board().has_any_notes());
+        assert!(store.board().step_notes.is_empty());
+
+        // JSON roundtrip preserves multi-line notes and omits when empty.
+        let json_empty = store.board().to_json_pretty().unwrap();
+        assert!(!json_empty.contains("step_notes"));
+        assert!(store.undo());
+        let json_with_notes = store.board().to_json_pretty().unwrap();
+        assert!(json_with_notes.contains("step_notes"));
+        let decoded = Board::from_json_str(&json_with_notes).unwrap();
+        assert_eq!(decoded.step_note(0), store.board().step_note(0));
     }
 }

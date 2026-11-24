@@ -76,6 +76,14 @@
       themeSunIco.style.display = isDark ? 'block' : 'none';
       themeMoonIco.style.display = isDark ? 'none' : 'block';
     }
+    if (window.parent && window.parent !== window) {
+      try {
+        window.parent.postMessage(
+          { type: 'telluma-theme-changed', theme: isDark ? 'dark' : 'light' },
+          '*'
+        );
+      } catch (_e) {}
+    }
     if (themeRenderHook) themeRenderHook();
   }
 
@@ -1274,7 +1282,17 @@
   // =========================================================================
   let freeCamera = false;
   let lastViewport = viewportSize();
+  // 全视口套壳 iframe 可传 ?standalone=1 显式启用完整独立播放手感（滚轮缩放、HUD 自动隐藏、上滑全景）
+  const isStandaloneParam = (() => {
+    try {
+      const v = (new URLSearchParams(location.search).get('standalone') || '').trim().toLowerCase();
+      return v === '1' || v === 'true';
+    } catch (_e) {
+      return false;
+    }
+  })();
   const isEmbedded = (() => {
+    if (isStandaloneParam) return false;
     try { return window.self !== window.top; }
     catch (_) { return true; }
   })();

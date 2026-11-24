@@ -36,8 +36,9 @@ use image::{ColorType, Frame, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSColor, NSColorSpace, NSCursor, NSImage, NSScreen, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSColor, NSColorSpace, NSCursor, NSFloatingWindowLevel, NSImage,
+    NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
 use objc2_foundation::{
@@ -955,6 +956,95 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
         NSOperationQueue::mainQueue().addOperationWithBlock(&block);
     }
     Some((cw as u32, ch as u32))
+}
+
+fn ns_window_from_gpui(window: &Window) -> Option<Retained<NSWindow>> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    let ns_view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
+    ns_view.window()
+}
+
+/// Apply native macOS screen-capture stealth (`NSWindowSharingNone`) and floating window level
+/// to the independent Presenter window.
+pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool) {
+    let Some(ns_window) = ns_window_from_gpui(window) else {
+        return;
+    };
+    ns_window.setSharingType(if stealth {
+        NSWindowSharingType::None
+    } else {
+        NSWindowSharingType::ReadOnly
+    });
+    ns_window.setHidesOnDeactivate(false);
+    ns_window.setLevel(if floating {
+        NSFloatingWindowLevel
+    } else {
+        NSNormalWindowLevel
+    });
+    ns_window.setCollectionBehavior(if floating {
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+    } else {
+        NSWindowCollectionBehavior::FullScreenAuxiliary
+    });
+}
+
+/// Resize and reposition the Presenter window on its current `NSScreen.visibleFrame` when toggling
+/// between Compact (top-center near camera) and Full (centered console) layouts.
+pub fn reframe_presenter_window(
+    window: &Window,
+    target_w: f64,
+    target_h: f64,
+    anchor_top_center: bool,
+) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(ns_window) = ns_window_from_gpui(window) else {
+        return;
+    };
+    if ns_window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+    let Some(screen) = ns_window.screen().or_else(|| NSScreen::mainScreen(mtm)) else {
+        return;
+    };
+    let visible = screen.visibleFrame();
+    let max_w = if anchor_top_center {
+        (visible.size.width - 24.0).max(320.0)
+    } else {
+        (visible.size.width * 0.92).max(640.0).min(visible.size.width)
+    };
+    let max_h = if anchor_top_center {
+        (visible.size.height - 24.0).max(104.0)
+    } else {
+        (visible.size.height * 0.90).max(460.0).min(visible.size.height)
+    };
+    let w = target_w.min(max_w).max(320.0);
+    let h = target_h.min(max_h).max(104.0);
+    let x = (visible.origin.x + (visible.size.width - w) * 0.5).round();
+    // AppKit screen coordinates are bottom-up: `visible.origin.y + visible.size.height` is the top edge.
+    let y = if anchor_top_center {
+        (visible.origin.y + visible.size.height - h - 8.0).round()
+    } else {
+        (visible.origin.y + (visible.size.height - h) * 0.5).round()
+    };
+    let target_frame = OCGRect::new(OCGPoint::new(x, y), OCGSize::new(w, h));
+
+    struct MainThreadWindow(Retained<NSWindow>);
+    unsafe impl Send for MainThreadWindow {}
+    unsafe impl Sync for MainThreadWindow {}
+
+    let win = MainThreadWindow(ns_window);
+    let block = RcBlock::new(move || {
+        win.0.setFrame_display_animate(target_frame, true, false);
+    });
+    unsafe {
+        NSOperationQueue::mainQueue().addOperationWithBlock(&block);
+    }
 }
 
 /// Render Telluma's `dim × dim` macOS Dock / app icon as a crisp Retina PNG using CoreGraphics.

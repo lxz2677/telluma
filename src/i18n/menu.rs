@@ -210,6 +210,13 @@ impl Lang {
         }
     }
 
+    pub const fn menu_toggle_speaker_notes(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏演讲讲稿",
+            Self::En => "Show / Hide Speaker Notes",
+        }
+    }
+
     pub const fn menu_resize_16_9(self) -> &'static str {
         match self {
             Self::Zh => "调整为最大 16:9",
@@ -242,6 +249,13 @@ impl Lang {
         match self {
             Self::Zh => "从选中处播放",
             Self::En => "Play from Selection",
+        }
+    }
+
+    pub const fn menu_toggle_presenter(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏演讲者视图",
+            Self::En => "Show / Hide Presenter View",
         }
     }
 

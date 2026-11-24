@@ -255,6 +255,21 @@ pub(super) fn normalize_step_names(mut names: Vec<String>, step_count: usize) ->
     names
 }
 
+pub(super) fn normalize_step_notes(mut notes: Vec<String>, step_count: usize) -> Vec<String> {
+    notes.truncate(step_count);
+    for note in &mut notes {
+        if note.trim().is_empty() {
+            note.clear();
+        } else {
+            *note = note.trim_end().to_string();
+        }
+    }
+    while notes.last().is_some_and(|s| s.trim().is_empty()) {
+        notes.pop();
+    }
+    notes
+}
+
 pub(super) fn build_chapters_from_input(input: Vec<ChapterInput>, step_count: usize) -> Vec<Chapter> {
     let mut chapters: Vec<Chapter> = input
         .into_iter()

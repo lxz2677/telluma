@@ -310,6 +310,62 @@ impl Lang {
         }
     }
 
+    pub const fn sc_toggle_notes(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏演讲讲稿栏",
+            Self::En => "Show / hide Speaker Notes",
+        }
+    }
+
+    pub const fn notes_bar_title(self) -> &'static str {
+        match self {
+            Self::Zh => "演讲讲稿",
+            Self::En => "Speaker Notes",
+        }
+    }
+
+    pub const fn notes_bar_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "写下这一步的口播提示或讲稿（播放时仅在演讲者视图可见）…",
+            Self::En => "Write speaker notes for this step (visible only in presenter view)…",
+        }
+    }
+
+    pub const fn toast_notes_need_step(self) -> &'static str {
+        match self {
+            Self::Zh => "请先添加卡片再编写讲稿",
+            Self::En => "Add a card first to write speaker notes",
+        }
+    }
+
+    pub fn notes_step_fallback(self, step_num: usize) -> String {
+        match self {
+            Self::Zh => format!("第 {step_num} 步"),
+            Self::En => format!("Step {step_num}"),
+        }
+    }
+
+    pub fn notes_length_label(self, text: &str) -> String {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        match self {
+            Self::Zh => {
+                let chars = trimmed.chars().filter(|c| !c.is_whitespace()).count();
+                format!("{chars} 字")
+            }
+            Self::En => {
+                let words = trimmed.split_whitespace().count();
+                if words == 1 {
+                    "1 word".to_string()
+                } else {
+                    format!("{words} words")
+                }
+            }
+        }
+    }
+
     pub const fn sc_max_16_9(self) -> &'static str {
         match self {
             Self::Zh => "调整窗口为最大 16:9",
@@ -1479,6 +1535,113 @@ impl Lang {
         match self {
             Self::Zh => format!("保存图标文件失败：{err}"),
             Self::En => format!("Failed to save icon file: {err}"),
+        }
+    }
+
+    // --- Presenter Window (Step C2) ---
+
+    pub const fn presenter_window_title(self) -> &'static str {
+        match self {
+            Self::Zh => "演讲者视图",
+            Self::En => "Presenter View",
+        }
+    }
+
+    pub const fn presenter_mode_compact(self) -> &'static str {
+        match self {
+            Self::Zh => "提词条",
+            Self::En => "Compact",
+        }
+    }
+
+    pub const fn presenter_mode_full(self) -> &'static str {
+        match self {
+            Self::Zh => "完整视图",
+            Self::En => "Full View",
+        }
+    }
+
+    pub const fn presenter_stealth_on(self) -> &'static str {
+        match self {
+            Self::Zh => "录屏隐身",
+            Self::En => "Stealth On",
+        }
+    }
+
+    pub const fn presenter_stealth_off(self) -> &'static str {
+        match self {
+            Self::Zh => "录屏可见",
+            Self::En => "Visible",
+        }
+    }
+
+    pub const fn presenter_current_label(self) -> &'static str {
+        match self {
+            Self::Zh => "当前画面",
+            Self::En => "Current",
+        }
+    }
+
+    pub const fn presenter_next_label(self) -> &'static str {
+        match self {
+            Self::Zh => "下一步预告",
+            Self::En => "Up Next",
+        }
+    }
+
+    pub const fn presenter_notes_heading(self) -> &'static str {
+        match self {
+            Self::Zh => "演讲讲稿",
+            Self::En => "Speaker Notes",
+        }
+    }
+
+    pub const fn presenter_empty_note_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "这一步还没有写讲稿（编辑态按 ⌥⌘N 添加）",
+            Self::En => "No speaker notes for this step (press ⌥⌘N in edit mode to add)",
+        }
+    }
+
+    pub const fn presenter_ending_overview_title(self) -> &'static str {
+        match self {
+            Self::Zh => "片尾全景",
+            Self::En => "Ending Overview",
+        }
+    }
+
+    pub const fn presenter_end_of_deck(self) -> &'static str {
+        match self {
+            Self::Zh => "已到演示结尾",
+            Self::En => "End of presentation",
+        }
+    }
+
+    pub const fn presenter_overview_active(self) -> &'static str {
+        match self {
+            Self::Zh => "全景",
+            Self::En => "Overview",
+        }
+    }
+
+    pub fn presenter_next_prefix(self, title: &str) -> String {
+        match self {
+            Self::Zh => format!("下一步：{title}"),
+            Self::En => format!("Next: {title}"),
+        }
+    }
+
+    pub const fn presenter_next_is_ending(self) -> &'static str {
+        match self {
+            Self::Zh => "下一步：片尾全景",
+            Self::En => "Next: Ending Overview",
+        }
+    }
+
+    pub const fn sc_toggle_presenter(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏演讲者视图",
+            Self::En => "Show / Hide Presenter View",
         }
     }
 }

@@ -310,6 +310,9 @@ pub struct Board {
     /// Optional custom display names aligned with `steps` (`""` falls back to derived card names).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_names: Vec<String>,
+    /// Optional multi-line speaker notes aligned with `steps` (`""` means no note for that step).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_notes: Vec<String>,
     /// Optional parent chapter headers partitioning `steps`, sorted by `start_step`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
@@ -420,6 +423,7 @@ impl Board {
             edges: Vec::new(),
             steps: Vec::new(),
             step_names: Vec::new(),
+            step_notes: Vec::new(),
             chapters: Vec::new(),
             show_progress: false,
             signature: CanvasSignature::default(),
@@ -538,6 +542,33 @@ impl Board {
             .get(step_index)
             .map(|s| s.trim())
             .unwrap_or("")
+    }
+
+    /// Return the speaker note for `step_index`, or `""` if none.
+    pub fn step_note(&self, step_index: usize) -> &str {
+        self.step_notes
+            .get(step_index)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    /// Whether `step_index` currently has non-empty speaker notes.
+    pub fn has_step_note(&self, step_index: usize) -> bool {
+        !self.step_note(step_index).trim().is_empty()
+    }
+
+    /// Count how many steps currently carry non-empty speaker notes.
+    pub fn noted_step_count(&self) -> usize {
+        self.steps
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.has_step_note(*idx))
+            .count()
+    }
+
+    /// Whether any step on this board carries non-empty speaker notes.
+    pub fn has_any_notes(&self) -> bool {
+        self.noted_step_count() > 0
     }
 
     /// Return the half-open step index range `[start, end)` owned by `chapters[chapter_index]`.

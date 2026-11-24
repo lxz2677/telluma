@@ -283,6 +283,40 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     }
 }
 
+/// Configure native Presenter window attributes:
+/// - `stealth`: when `true`, excludes the window from OS screen capture & screen sharing
+///   (`NSWindowSharingNone` on macOS) so OBS / QuickTime / Zoom / Tencent Meeting never record it;
+/// - `floating`: when `true`, pins the window above normal and fullscreen playback windows
+///   (`NSFloatingWindowLevel` + `CanJoinAllSpaces | FullScreenAuxiliary`).
+pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::configure_presenter_window(window, stealth, floating);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, stealth, floating);
+    }
+}
+
+/// Smoothly resize and reposition the Presenter window on its current display when toggling
+/// between Compact (top-center near camera) and Full (centered dual-screen console) modes.
+pub fn reframe_presenter_window(
+    window: &Window,
+    target_w: f64,
+    target_h: f64,
+    anchor_top_center: bool,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::reframe_presenter_window(window, target_w, target_h, anchor_top_center);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, target_w, target_h, anchor_top_center);
+    }
+}
+
 /// Render Telluma's `dim × dim` square brand app icon as PNG bytes.
 pub fn render_app_icon_png(dim: usize) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]

@@ -94,7 +94,9 @@ impl CanvasView {
         self.commit_title_rename(window, cx);
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
+        self.finish_notes_tx();
         self.search = None;
+        self.notes = None;
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
         }
@@ -161,6 +163,11 @@ impl CanvasView {
             self.template.motion.camera_easing,
         );
         window.focus(&self.focus_handle, cx);
+        let auto_open_presenter = global_settings(cx)
+            .is_some_and(|s| s.read(cx).settings().playback.auto_open_presenter_if_notes);
+        if auto_open_presenter && self.store.board().has_any_notes() {
+            self.open_presenter_view(window, cx);
+        }
         cx.notify();
     }
 
@@ -168,6 +175,7 @@ impl CanvasView {
         let Some(play) = self.play.take() else {
             return;
         };
+        self.close_presenter_window(cx);
         platform::set_cursor_always_hidden(false);
         window.set_native_titlebar_visibility(true);
 
@@ -224,6 +232,7 @@ impl CanvasView {
             current.recommended_play_duration(target, viewport, motion.camera_play_secs);
         self.camera
             .animate_to_viewport(target, viewport, now, duration, motion.camera_easing);
+        self.sync_presenter_window(false, cx);
         cx.notify();
     }
 
@@ -346,6 +355,7 @@ impl CanvasView {
             current.recommended_play_duration(target, viewport, motion.camera_play_secs);
         self.camera
             .animate_to_viewport(target, viewport, now, duration, motion.camera_easing);
+        self.sync_presenter_window(false, cx);
         cx.notify();
     }
 
@@ -428,4 +438,203 @@ impl CanvasView {
         }
     }
 
+    // =========================================================================
+    // Independent Presenter Window (`Step C2`) — live bidirectional sync
+    // =========================================================================
+
+    pub(super) fn build_presenter_snapshot(&mut self) -> Arc<PresenterBoardSnapshot> {
+        let board = self.store.board().clone();
+        let mut baked_cards = HashMap::with_capacity(board.nodes.len());
+        for node in &board.nodes {
+            if let Some(baked) = self
+                .card_cache
+                .get_or_bake_card(
+                    node,
+                    RasterTier::Standard,
+                    &self.template,
+                    &self.highlight_cache,
+                    &self.image_dims,
+                )
+                .cloned()
+            {
+                baked_cards.insert(node.id, baked);
+            }
+        }
+        let decoded_images = self
+            .decoded_images
+            .iter()
+            .map(|(k, v)| (k.clone(), (v.image.clone(), v.pixel_w, v.pixel_h)))
+            .collect();
+        Arc::new(PresenterBoardSnapshot {
+            board,
+            node_rects: self.node_rects_cache.clone(),
+            edge_geos: self.edge_cache.clone(),
+            baked_cards,
+            decoded_images,
+            template: self.template.clone(),
+        })
+    }
+
+    pub(super) fn open_presenter_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.play.as_ref().map(|p| p.player.clone()) else {
+            return;
+        };
+        if let Some(existing) = self.presenter_window {
+            let still_open = existing
+                .update(cx, |_, win, _| {
+                    win.activate_window();
+                })
+                .is_ok();
+            if still_open {
+                return;
+            }
+            self.presenter_window = None;
+        }
+
+        let Some(host_window) = window.window_handle().downcast::<CanvasView>() else {
+            return;
+        };
+        let host_display_id = window.display(cx).map(|d| d.id());
+        let snapshot = self.build_presenter_snapshot();
+        let board_title = self.doc_session.display_title_for(current_lang(cx));
+        let weak_self = cx.entity().downgrade();
+
+        cx.defer(move |cx| {
+            let Some(handle) = open_presenter_window(
+                host_window,
+                host_display_id,
+                snapshot,
+                player,
+                board_title,
+                cx,
+            ) else {
+                return;
+            };
+            let _ = weak_self.update(cx, |this, cx| {
+                if this.play.is_none() {
+                    let _ = handle.update(cx, |_, win, _| {
+                        win.remove_window();
+                    });
+                    return;
+                }
+                this.presenter_window = Some(handle);
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn close_presenter_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.presenter_window.take() {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, win, _| {
+                    win.remove_window();
+                });
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_presenter_window(&mut self, refresh_snapshot: bool, cx: &mut Context<Self>) {
+        let (Some(handle), Some(play)) = (self.presenter_window, &self.play) else {
+            return;
+        };
+        let player = play.player.clone();
+        let board_title = self.doc_session.display_title_for(current_lang(cx));
+        let snapshot = refresh_snapshot.then(|| self.build_presenter_snapshot());
+        let weak_self = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if handle
+                .update(cx, |presenter, _, cx| {
+                    presenter.sync_from_host(player, snapshot, board_title, cx);
+                })
+                .is_err()
+            {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.presenter_window = None;
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    pub(super) fn on_toggle_presenter_view(
+        &mut self,
+        _: &TogglePresenterView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() {
+            if self.presenter_window.is_some() {
+                self.close_presenter_window(cx);
+            } else {
+                self.open_presenter_view(window, cx);
+            }
+        } else if !self.store.board().steps.is_empty() {
+            self.enter_play_mode(0, window, cx);
+            if self.play.is_some() && self.presenter_window.is_none() {
+                self.open_presenter_view(window, cx);
+            }
+        }
+    }
+
+    /// Invoked when the user closes the linked Presenter window directly (red button, `⌘W`, or `P`).
+    pub fn on_presenter_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.presenter_window.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Execute a live playback navigation command originating from the linked Presenter window.
+    pub fn handle_presenter_command(
+        &mut self,
+        cmd: PresenterCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_none() {
+            return;
+        }
+        match cmd {
+            PresenterCommand::Next => {
+                if let Some(play) = &mut self.play {
+                    play.player.next(self.store.board());
+                }
+                self.sync_playback(window, cx);
+            }
+            PresenterCommand::Prev => {
+                if let Some(play) = &mut self.play
+                    && play.player.can_prev()
+                {
+                    play.player.prev();
+                    self.sync_playback(window, cx);
+                }
+            }
+            PresenterCommand::ToggleOverview => {
+                if let Some(play) = &mut self.play {
+                    play.player.toggle_overview();
+                }
+                self.sync_playback(window, cx);
+            }
+            PresenterCommand::Home => {
+                if let Some(play) = &mut self.play {
+                    play.player.go_home();
+                }
+                self.sync_playback_jump(window, cx);
+            }
+            PresenterCommand::End => {
+                if let Some(play) = &mut self.play {
+                    play.player.go_end(self.store.board());
+                }
+                self.sync_playback_jump(window, cx);
+            }
+            PresenterCommand::Escape => {
+                let outcome = self.play.as_mut().map(|p| p.player.escape());
+                match outcome {
+                    Some(EscapeOutcome::Handled) => self.sync_playback(window, cx),
+                    Some(EscapeOutcome::ExitPlayMode) => self.exit_play_mode(window, cx),
+                    None => {}
+                }
+            }
+        }
+    }
 }

@@ -9,6 +9,7 @@ pub mod history;
 pub mod layout;
 pub mod ops;
 pub mod player;
+pub mod presenter;
 pub mod storage;
 
 pub use camera::{
@@ -52,6 +53,13 @@ pub use ops::{
     are_nodes_in_same_step, extract_clipboard_payload, parse_clipboard_payload,
 };
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
+pub use presenter::{
+    COMPACT_PRESENTER_HEIGHT, COMPACT_PRESENTER_TOP_MARGIN, COMPACT_PRESENTER_WIDTH, DisplayRect,
+    FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, PresenterLayoutMode, PresenterPlacement,
+    PresenterStepInfo, PresenterTimer, build_presenter_step_info,
+    choose_initial_presenter_placement, placement_for_mode_on_display, preview_camera_for_player,
+    simulated_next_player, step_display_title,
+};
 pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DiskFileFingerprint,
     DocumentSession, ExternalChangeStatus, FILE_EXTENSION, StorageError, TellumaArchive,

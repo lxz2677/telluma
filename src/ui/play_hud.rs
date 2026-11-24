@@ -13,6 +13,7 @@ use crate::theme::{Template, UiTheme};
 
 use super::icons::{
     icon_chapter_progress, icon_chevron_left, icon_chevron_right, icon_overview, icon_pencil,
+    icon_presenter,
 };
 
 /// Maximum step count that displays individual progress dots in the bottom HUD before collapsing
@@ -25,6 +26,7 @@ pub struct HudCallbacks {
     pub on_next: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_overview: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_toggle_progress: Box<dyn Fn(&mut Window, &mut gpui::App)>,
+    pub on_toggle_presenter: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_exit: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_reset_zoom: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_hover: Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>,
@@ -43,6 +45,7 @@ pub fn render_play_hud(
     total_steps: usize,
     has_chapters: bool,
     progress_visible: bool,
+    presenter_open: bool,
     zoom_percent: i32,
     opacity: f32,
     ui: &UiTheme,
@@ -54,6 +57,7 @@ pub fn render_play_hud(
         on_next,
         on_overview,
         on_toggle_progress,
+        on_toggle_presenter,
         on_exit,
         on_reset_zoom,
         on_hover,
@@ -257,6 +261,28 @@ pub fn render_play_hud(
                     )),
             )
         })
+        // Independent Presenter View toggle (`P`)
+        .child(
+            div()
+                .id("hud-presenter")
+                .w(px(btn_size))
+                .h(px(btn_size))
+                .rounded(px(btn_radius))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::PointingHand)
+                .when(presenter_open, |el| el.bg(pressed_bg))
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_toggle_presenter(window, cx);
+                })
+                .child(icon_presenter(
+                    icon_size,
+                    if presenter_open { ui.accent } else { ui.text },
+                )),
+        )
         // Exit playback (pencil icon)
         .child(
             div()

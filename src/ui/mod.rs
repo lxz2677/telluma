@@ -11,6 +11,7 @@ pub mod node;
 pub mod order_panel;
 pub mod play_anim;
 pub mod play_hud;
+pub mod presenter;
 pub mod settings_window;
 pub mod text_field;
 pub mod thumbnail;

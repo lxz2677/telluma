@@ -133,6 +133,11 @@ pub(super) fn build_tools_schema() -> Value {
                         "description": "可选：与 steps 对齐的自定义步骤可读名称（仅显示在编辑态播放顺序面板，空字符串回退到卡片自动提炼名）。",
                         "items": { "type": "string" }
                     },
+                    "step_notes": {
+                        "type": "array",
+                        "description": "可选：与 steps 对齐的演讲讲稿 / 口播提词（支持多行自然口语，仅在演讲者视图与编辑态底部讲稿栏显示，不出现在主演示画布）。",
+                        "items": { "type": "string" }
+                    },
                     "chapters": {
                         "type": "array",
                         "description": "可选：播放顺序父级章节分段列表（按 start_step 划分，配合 show_progress 在播放态顶部显示分段进度条）。",
@@ -257,6 +262,11 @@ pub(super) fn build_tools_schema() -> Value {
                     "set_step_names": {
                         "type": "array",
                         "description": "可选：替换与步骤对齐的自定义步骤可读名称列表（传 [] 清空）",
+                        "items": { "type": "string" }
+                    },
+                    "set_step_notes": {
+                        "type": "array",
+                        "description": "可选：替换与步骤对齐的演讲讲稿 / 口播提词列表（传 [] 清空全部讲稿）",
                         "items": { "type": "string" }
                     },
                     "set_chapters": {
