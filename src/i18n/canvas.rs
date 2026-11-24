@@ -2009,6 +2009,24 @@ impl Lang {
         }
     }
 
+    pub const fn tip_template_picker(self) -> &'static str {
+        match self {
+            Self::Zh => "画布模板",
+            Self::En => "Template",
+        }
+    }
+
+    pub const fn template_name(self, id: crate::model::TemplateId) -> &'static str {
+        match (self, id) {
+            (Self::Zh, crate::model::TemplateId::Beige) => "暖米纸张",
+            (Self::Zh, crate::model::TemplateId::Slate) => "工程岩灰",
+            (Self::Zh, crate::model::TemplateId::Editorial) => "画报墨白",
+            (Self::En, crate::model::TemplateId::Beige) => "Warm Paper",
+            (Self::En, crate::model::TemplateId::Slate) => "Slate",
+            (Self::En, crate::model::TemplateId::Editorial) => "Editorial",
+        }
+    }
+
     pub const fn tip_settings(self) -> &'static str {
         match self {
             Self::Zh => "偏好设置",

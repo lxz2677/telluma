@@ -777,4 +777,68 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn mcp_multi_template_list_create_inspect_edit_and_export() {
+        let caps = call_tool_json("list_templates", json!({}));
+        let templates = caps["templates"].as_array().unwrap();
+        let ids: Vec<&str> = templates
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["beige", "slate", "editorial"]);
+        for t in templates {
+            assert_eq!(t["card_styles"].as_array().unwrap().len(), 9);
+            assert_eq!(t["frame_styles"].as_array().unwrap().len(), 5);
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-d1b-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("multi-tpl.telluma");
+
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "template": "slate",
+                "nodes": [
+                    { "key": "a", "kind": "text", "size": "l", "style": "soft", "markdown": "# Slate 架构\n冷静清爽" },
+                    { "key": "b", "kind": "code", "lang": "rust", "title": "Engine", "code": "fn run() {}" }
+                ],
+                "edges": [{ "from": "a", "to": "b" }]
+            }),
+        );
+        assert_eq!(created["template"], "slate");
+
+        let inspected = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        assert_eq!(inspected["template"], "slate");
+
+        let edited = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "template": "editorial"
+            }),
+        );
+        assert_eq!(edited["template"], "editorial");
+
+        let after = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        assert_eq!(after["template"], "editorial");
+
+        let exported = call_tool_json(
+            "export_html",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        let html_path = exported["output_path"].as_str().unwrap();
+        let html = fs::read_to_string(html_path).unwrap();
+        assert!(html.contains(r#"data-template="editorial""#));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::model::{
     BarItem, Board, CardSurface, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent,
-    FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, Side, StyleId, TextAlign, TextSize,
-    format_bar_lines,
+    FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, Side, StyleId, TemplateId,
+    TextAlign, TextSize, format_bar_lines,
 };
 
 use super::camera::{Point2, Rect};
@@ -1509,6 +1509,13 @@ impl BoardStore {
         });
     }
 
+    /// Switch the board's visual canvas template losslessly (undoable).
+    pub fn set_template(&mut self, template: TemplateId) {
+        self.mutate(|board| {
+            board.template = template;
+        });
+    }
+
     /// Insert a new parent chapter header starting at `start_step`.
     pub fn add_chapter(&mut self, title: String, start_step: usize) -> ChapterId {
         let id = ChapterId::new();
@@ -2672,5 +2679,16 @@ mod tests {
         assert_eq!(store.board().node(b_id).unwrap().display_name(), "对比");
         assert!(store.undo());
         assert_eq!(store.board().node(s_id).unwrap().display_name(), "10x · 指标");
+
+        // Template switching is undoable and preserves all board content.
+        assert_eq!(store.board().template, TemplateId::Beige);
+        store.set_template(TemplateId::Slate);
+        assert_eq!(store.board().template, TemplateId::Slate);
+        store.set_template(TemplateId::Editorial);
+        assert_eq!(store.board().template, TemplateId::Editorial);
+        assert!(store.undo());
+        assert_eq!(store.board().template, TemplateId::Slate);
+        assert!(store.undo());
+        assert_eq!(store.board().template, TemplateId::Beige);
     }
 }

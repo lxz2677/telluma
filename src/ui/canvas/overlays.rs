@@ -540,6 +540,7 @@ impl CanvasView {
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.active_menu = None;
+                        this.template_popover_open = false;
                         this.signature_popover_open = !this.signature_popover_open;
                         cx.notify();
                     }),

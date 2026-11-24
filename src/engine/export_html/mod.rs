@@ -122,8 +122,7 @@ pub fn export_board_to_html(
     assets: &AssetStore,
     options: &HtmlExportOptions,
 ) -> String {
-    let _template_id = board.template; // 当前版本为 TemplateId::Beige
-    debug_assert_eq!(_template_id, TemplateId::Beige);
+    let template_id = board.template;
 
     let lang = options.lang;
     let title = if options.title.trim().is_empty() {
@@ -140,15 +139,16 @@ pub fn export_board_to_html(
     let signature_html = build_signature_html(board, options);
     let chapter_progress_html = build_chapter_progress_html(&payload.chapters, payload.show_progress);
 
-    let mut out = String::with_capacity(json_safe.len() + 39_000);
+    let mut out = String::with_capacity(json_safe.len() + 44_000);
     let theme_attr = match options.theme_mode {
         Some(ThemeMode::Dark) => " data-theme=\"dark\"",
         Some(ThemeMode::Light) => " data-theme=\"light\"",
         None => "",
     };
+    let tpl_attr = format!(" data-template=\"{}\"", template_id.as_str());
     let _ = write!(
         out,
-        "<!DOCTYPE html>\n<html lang=\"{}\"{theme_attr}>\n<head>\n<meta charset=\"UTF-8\">\n",
+        "<!DOCTYPE html>\n<html lang=\"{}\"{tpl_attr}{theme_attr}>\n<head>\n<meta charset=\"UTF-8\">\n",
         lang.html_lang()
     );
     out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover\">\n");
@@ -286,7 +286,15 @@ fn build_export_payload(
     let nodes = board
         .nodes
         .iter()
-        .map(|node| build_export_node(node, assets, &options.image_dims, options.lang))
+        .map(|node| {
+            build_export_node(
+                node,
+                board.template,
+                assets,
+                &options.image_dims,
+                options.lang,
+            )
+        })
         .collect();
 
     let edges = board
@@ -432,11 +440,13 @@ fn build_chapter_progress_html(chapters: &[ExportChapter], initially_visible: bo
 
 fn build_export_node(
     node: &Node,
+    template: TemplateId,
     assets: &AssetStore,
     image_dims: &HashMap<String, (u32, u32)>,
     lang: Lang,
 ) -> ExportNode {
     let style_slot = resolve_style_slot(&node.style);
+    let slot_r = style_radius(template, style_slot);
     let (kind, radius, no_ring, html) = match &node.content {
         NodeContent::Text {
             size,
@@ -445,9 +455,9 @@ fn build_export_node(
             markdown,
         } => {
             let radius = match surface {
-                crate::model::CardSurface::Plain => 8.0,
-                crate::model::CardSurface::Callout => 10.0,
-                _ => style_radius(style_slot),
+                crate::model::CardSurface::Plain => slot_r.min(8.0),
+                crate::model::CardSurface::Callout => slot_r.min(10.0),
+                _ => slot_r,
             };
             let html = render_text_card_html(*size, *surface, *align, markdown, style_slot);
             (
@@ -458,9 +468,8 @@ fn build_export_node(
             )
         }
         NodeContent::Sticky { markdown } => {
-            let radius = style_radius(style_slot);
             let html = render_sticky_card_html(markdown, style_slot);
-            ("sticky", radius, false, html)
+            ("sticky", slot_r, false, html)
         }
         NodeContent::Image {
             asset,
@@ -469,7 +478,7 @@ fn build_export_node(
             ..
         } => {
             let (_, _, _, outer_radius, _) =
-                frame.geometry(14.0, style_radius(style_slot), 8.0, !markdown.trim().is_empty());
+                frame.geometry(14.0, slot_r, 8.0, !markdown.trim().is_empty());
             let html = render_image_card_html(
                 node.w,
                 asset.as_deref(),
@@ -490,17 +499,15 @@ fn build_export_node(
             line_numbers,
         } => {
             let html = render_code_card_html(*lang, code, title, file, *line_numbers);
-            ("code", 12.0, false, html)
+            ("code", code_outer_radius(template), false, html)
         }
         NodeContent::Stat { label, value, note } => {
-            let radius = style_radius(style_slot);
             let html = render_stat_card_html(node.w, label, value, note, style_slot);
-            ("stat", radius, false, html)
+            ("stat", slot_r, false, html)
         }
         NodeContent::Bar { title, items } => {
-            let radius = style_radius(style_slot);
             let html = render_bar_card_html(title, items, style_slot);
-            ("bar", radius, false, html)
+            ("bar", slot_r, false, html)
         }
         NodeContent::Stamp { text } => {
             let html = render_stamp_card_html(text, style_slot);
@@ -548,11 +555,30 @@ fn resolve_frame_style_slot(style: &StyleId) -> &'static str {
     }
 }
 
-const fn style_radius(style_slot: &str) -> f32 {
-    match style_slot.as_bytes() {
-        b"soft" | b"dark" | b"accent" | b"sage" | b"sky" | b"rose" | b"lavender" => 16.0,
-        b"sticky" => 6.0,
-        _ => 12.0,
+const fn style_radius(template: TemplateId, style_slot: &str) -> f32 {
+    match template {
+        TemplateId::Beige => match style_slot.as_bytes() {
+            b"soft" | b"dark" | b"accent" | b"sage" | b"sky" | b"rose" | b"lavender" => 16.0,
+            b"sticky" => 6.0,
+            _ => 12.0,
+        },
+        TemplateId::Slate => match style_slot.as_bytes() {
+            b"soft" | b"dark" | b"accent" | b"sage" | b"sky" | b"rose" | b"lavender" => 10.0,
+            b"sticky" => 4.0,
+            _ => 8.0,
+        },
+        TemplateId::Editorial => match style_slot.as_bytes() {
+            b"sticky" => 2.0,
+            _ => 3.0,
+        },
+    }
+}
+
+const fn code_outer_radius(template: TemplateId) -> f32 {
+    match template {
+        TemplateId::Beige => 12.0,
+        TemplateId::Slate => 8.0,
+        TemplateId::Editorial => 3.0,
     }
 }
 
@@ -1586,7 +1612,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(html.contains("<html lang=\"en\">"));
+        assert!(html.contains(r#"<html lang="en" data-template="beige">"#));
         assert!(html.contains("<title>Telluma Presentation</title>"));
         assert!(html.contains("No playable cards on this board"));
         assert!(html.contains("Next step (→ / Space / PageDown)"));
@@ -1606,7 +1632,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(auto_html.contains("<html lang=\"en\">"));
+        assert!(auto_html.contains(r#"<html lang="en" data-template="beige">"#));
         assert!(auto_html.contains("\"default_theme\":\"auto\""));
         assert!(auto_html.contains("id=\"hud-theme\""));
         assert!(auto_html.contains("prefers-color-scheme: dark"));
@@ -1625,7 +1651,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(dark_html.contains("<html lang=\"en\" data-theme=\"dark\">"));
+        assert!(dark_html.contains(r#"<html lang="en" data-template="beige" data-theme="dark">"#));
         assert!(dark_html.contains("\"default_theme\":\"dark\""));
 
         let light_html = export_board_to_html(
@@ -1638,7 +1664,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(light_html.contains("<html lang=\"en\" data-theme=\"light\">"));
+        assert!(light_html.contains(r#"<html lang="en" data-template="beige" data-theme="light">"#));
         assert!(light_html.contains("\"default_theme\":\"light\""));
     }
 
@@ -1944,5 +1970,41 @@ mod tests {
         assert!(html.contains("width:50.00%"));
         assert!(html.contains("card-stamp"));
         assert!(html.contains("已验证"));
+    }
+
+    #[test]
+    fn html_export_supports_slate_and_editorial_templates() {
+        for (tpl, attr, expected_radius) in [
+            (TemplateId::Slate, "data-template=\"slate\"", "\"radius\":8.0"),
+            (
+                TemplateId::Editorial,
+                "data-template=\"editorial\"",
+                "\"radius\":3.0",
+            ),
+        ] {
+            let mut board = Board::empty(tpl);
+            let nid = crate::model::NodeId::from_u128(55);
+            board.nodes.push(Node {
+                id: nid,
+                x: 0.0,
+                y: 0.0,
+                w: 400.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::default_slot(),
+                group_id: None,
+                content: NodeContent::Text {
+                    size: TextSize::M,
+                    surface: crate::model::CardSurface::Solid,
+                    align: crate::model::TextAlign::Left,
+                    markdown: "# 模板测试".into(),
+                },
+            });
+            board.steps = vec![vec![nid]];
+            let html =
+                export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+            assert!(html.contains(attr), "missing {attr}");
+            assert!(html.contains(expected_radius), "missing {expected_radius}");
+        }
     }
 }

@@ -65,8 +65,8 @@ use super::edit_chrome::{
 };
 use super::icons::{
     decode_icon_file, icon_chevron_left, icon_chevron_right, icon_close, icon_minus, icon_moon,
-    icon_notes, icon_platform, icon_play, icon_plus, icon_redo, icon_search, icon_settings,
-    icon_sun, icon_undo, render_icon_image,
+    icon_notes, icon_palette, icon_platform, icon_play, icon_plus, icon_redo, icon_search,
+    icon_settings, icon_sun, icon_template_swatch, icon_undo, render_icon_image,
 };
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
@@ -160,6 +160,9 @@ actions!(
         PlayZoomOut,
         PlayResetCamera,
         TogglePresenterView,
+        SetTemplateBeige,
+        SetTemplateSlate,
+        SetTemplateEditorial,
     ]
 );
 
@@ -419,6 +422,8 @@ pub struct CanvasView {
     signature_popover_open: bool,
     /// Whether the left tool strip `+` atomic mini-cards popover is open.
     widgets_popover_open: bool,
+    /// Whether the top-right compact 3-dot canvas template picker popover is open.
+    template_popover_open: bool,
     /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
     shortcuts_modal_open: bool,
     /// Whether the single-file HTML presentation export modal (`⇧⌘E`) is open.
@@ -518,6 +523,7 @@ impl CanvasView {
             notes: None,
             signature_popover_open: false,
             widgets_popover_open: false,
+            template_popover_open: false,
             shortcuts_modal_open: false,
             export_modal_open: false,
             export_include_signature: true,
@@ -644,6 +650,7 @@ impl CanvasView {
         }
         self.commit_inline_edit(window, cx);
         self.active_menu = None;
+        self.template_popover_open = false;
         self.signature_popover_open = false;
 
         let lang = current_lang(cx);
@@ -779,7 +786,13 @@ impl CanvasView {
                 window.set_window_title(&self.doc_session.display_title_for(lang));
             }
         }
-        let theme_changed = self.last_theme_mode != self.template.mode;
+        let desired_tpl_id = self.store.board().template;
+        let template_changed = self.template.id != desired_tpl_id;
+        if template_changed {
+            self.template = Template::resolve(desired_tpl_id, self.ui_theme.mode);
+            self.dot_tile = build_dot_grid_tile(self.template.dot_color);
+        }
+        let theme_changed = self.last_theme_mode != self.template.mode || template_changed;
         if theme_changed {
             self.last_theme_mode = self.template.mode;
         }
@@ -937,6 +950,7 @@ impl CanvasView {
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
         self.active_menu = None;
+        self.template_popover_open = false;
         self.signature_popover_open = false;
         self.revisit_pick_after = None;
         self.revisit_hover_node = None;
@@ -1246,6 +1260,7 @@ impl CanvasView {
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
         self.active_menu = None;
+        self.template_popover_open = false;
         self.signature_popover_open = false;
 
         let already_on_target = self

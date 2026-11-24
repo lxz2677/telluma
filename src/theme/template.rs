@@ -373,6 +373,19 @@ impl Template {
         match (id, mode) {
             (TemplateId::Beige, ThemeMode::Light) => Self::beige(),
             (TemplateId::Beige, ThemeMode::Dark) => Self::beige_dark(),
+            (TemplateId::Slate, ThemeMode::Light) => Self::slate(),
+            (TemplateId::Slate, ThemeMode::Dark) => Self::slate_dark(),
+            (TemplateId::Editorial, ThemeMode::Light) => Self::editorial(),
+            (TemplateId::Editorial, ThemeMode::Dark) => Self::editorial_dark(),
+        }
+    }
+
+    /// Representative dual-tone `(primary_surface, accent)` pair for compact template swatch dots.
+    pub fn swatch_pair(id: TemplateId) -> (Hsla, Hsla) {
+        match id {
+            TemplateId::Beige => (hex(0xf3ede0), hex(0xb85c3f)),
+            TemplateId::Slate => (hex(0xeef2f7), hex(0x2563eb)),
+            TemplateId::Editorial => (hex(0x111113), hex(0xc83226)),
         }
     }
 
@@ -492,7 +505,7 @@ impl Template {
                     body: base.body,
                     link,
                     list_marker: tag,
-                    radius: 8.0,
+                    radius: style.radius.min(8.0),
                     is_dark_surface: is_dark_canvas,
                     is_accent_solid: false,
                     suppress_box_chrome: true,
@@ -523,7 +536,7 @@ impl Template {
                     body: base.body,
                     link,
                     list_marker: bar,
-                    radius: 10.0,
+                    radius: style.radius.min(10.0),
                     is_dark_surface: is_dark_canvas,
                     is_accent_solid: false,
                     suppress_box_chrome: false,
@@ -1117,5 +1130,47 @@ mod tests {
         // Contrast slot (`dark`) inverts to a warm light paper card in Dark mode.
         assert!(dark.card_style(&StyleId::dark()).bg.l > 0.85);
         assert!(dark.card_style(&StyleId::default_slot()).bg.l < 0.20);
+    }
+
+    #[test]
+    fn all_templates_are_isomorphic_across_light_and_dark_modes() {
+        let baseline = Template::beige();
+        for id in TemplateId::ALL {
+            let light = Template::resolve(id, ThemeMode::Light);
+            let dark = Template::resolve(id, ThemeMode::Dark);
+            assert_eq!(light.id, id);
+            assert_eq!(dark.id, id);
+            assert!(light.canvas_bg.l > 0.90);
+            assert!(dark.canvas_bg.l < 0.15);
+
+            // Identical typography & spacing metrics ensure zero layout drift on hot switch.
+            assert_eq!(light.text_metrics, baseline.text_metrics);
+            assert_eq!(dark.text_metrics, baseline.text_metrics);
+            assert_eq!(light.sticky_metrics, baseline.sticky_metrics);
+            assert_eq!(dark.sticky_metrics, baseline.sticky_metrics);
+            assert_eq!(light.card_styles.len(), 9);
+            assert_eq!(dark.card_styles.len(), 9);
+            assert_eq!(light.frame_styles.len(), 5);
+            assert_eq!(dark.frame_styles.len(), 5);
+            for (l, (d, b)) in light
+                .card_styles
+                .iter()
+                .zip(dark.card_styles.iter().zip(baseline.card_styles.iter()))
+            {
+                assert_eq!(l.id, b.id);
+                assert_eq!(d.id, b.id);
+                assert_eq!(l.radius, d.radius);
+            }
+            for (l, (d, b)) in light
+                .frame_styles
+                .iter()
+                .zip(dark.frame_styles.iter().zip(baseline.frame_styles.iter()))
+            {
+                assert_eq!(l.id, b.id);
+                assert_eq!(d.id, b.id);
+            }
+            assert!(dark.card_style(&StyleId::dark()).bg.l > 0.80);
+            assert!(dark.card_style(&StyleId::default_slot()).bg.l < 0.20);
+        }
     }
 }

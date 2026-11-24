@@ -1737,6 +1737,105 @@ pub fn icon_widget_stamp(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Minimalist palette icon for the top-right canvas template switcher button.
+pub fn icon_palette(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        // Outer palette silhouette (open bottom-right thumb notch)
+        let mut pb = stroke_builder(1.55);
+        let cx = 12.0_f32;
+        let cy = 12.0_f32;
+        let r = 8.4_f32;
+        // Trace circle from 35° to 335° (leaving a smooth palette cutout at bottom-right)
+        let steps = 28;
+        let start_deg = 38.0_f32;
+        let end_deg = 338.0_f32;
+        for i in 0..=steps {
+            let deg = start_deg + (end_deg - start_deg) * (i as f32 / steps as f32);
+            let rad = deg.to_radians();
+            let p = norm(b, cx + r * rad.cos(), cy + r * rad.sin());
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
+        }
+        // Smooth inward palette notch closing back to start
+        let notch_mid = norm(b, 16.0, 14.2);
+        let start_rad = start_deg.to_radians();
+        let start_pt = norm(b, cx + r * start_rad.cos(), cy + r * start_rad.sin());
+        pb.line_to(notch_mid);
+        pb.line_to(start_pt);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+
+        // Three crisp paint dots inside the palette
+        let mut dots = PathBuilder::fill();
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let w = f32::from(b.size.width);
+        let h = f32::from(b.size.height);
+        let dot_r = (w * (1.25 / 24.0)).max(1.0);
+        for (dx, dy) in [(8.8_f32, 9.6_f32), (13.6, 8.2), (8.4, 14.4)] {
+            push_circle(&mut dots, ox + w * (dx / 24.0), oy + h * (dy / 24.0), dot_r);
+        }
+        if let Ok(path) = dots.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Crisp diagonally-split dual-tone circular template swatch (top-left surface + bottom-right accent).
+pub fn icon_template_swatch(
+    size_px: f32,
+    surface_color: Hsla,
+    accent_color: Hsla,
+    border_color: Hsla,
+) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let w = f32::from(b.size.width);
+        let h = f32::from(b.size.height);
+        let cx = ox + w * 0.5;
+        let cy = oy + h * 0.5;
+        let r = (w.min(h) * 0.5 - 0.8).max(2.0);
+
+        // 1. Full circle filled with `surface_color`
+        let mut bg = PathBuilder::fill();
+        push_circle(&mut bg, cx, cy, r);
+        if let Ok(path) = bg.build() {
+            window.paint_path(path, surface_color);
+        }
+
+        // 2. Bottom-right diagonal half (-45° to +135° in screen Y-down coordinates) filled with `accent_color`
+        let mut half = PathBuilder::fill();
+        let steps = 24;
+        let start = -std::f32::consts::FRAC_PI_4;
+        let end = 3.0 * std::f32::consts::FRAC_PI_4;
+        for i in 0..=steps {
+            let a = start + (end - start) * (i as f32 / steps as f32);
+            let pt = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+            if i == 0 {
+                half.move_to(pt);
+            } else {
+                half.line_to(pt);
+            }
+        }
+        half.close();
+        if let Ok(path) = half.build() {
+            window.paint_path(path, accent_color);
+        }
+
+        // 3. Subtle 1px crisp outer hairline
+        let mut ring = stroke_builder(1.0);
+        push_circle(&mut ring, cx, cy, r);
+        if let Ok(path) = ring.build() {
+            window.paint_path(path, border_color);
+        }
+    })
+}
+
 fn push_circle(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32) {
     const KAPPA: f32 = 0.552_284_8;
     let k = r * KAPPA;

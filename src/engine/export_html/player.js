@@ -1612,13 +1612,19 @@
       }
 
       const isGhostEdge = (vis === 'pending_ghost' || vis === 'hidden') && ghost > 0.005;
+      const tplId = document.documentElement.dataset.template || 'beige';
+      const edgePal = tplId === 'slate'
+        ? { hlD: '#60a5fa', hlL: '#3b6fe8', revD: 'rgba(96, 165, 250, 0.50)', revL: 'rgba(59, 111, 232, 0.42)', pendD: '57, 70, 89', pendL: '203, 213, 225' }
+        : tplId === 'editorial'
+        ? { hlD: '#d4d4d8', hlL: '#18181b', revD: 'rgba(212, 212, 216, 0.48)', revL: 'rgba(24, 24, 27, 0.40)', pendD: '63, 63, 70', pendL: '212, 212, 216' }
+        : { hlD: '#d98468', hlL: '#cc785c', revD: 'rgba(217, 132, 104, 0.50)', revL: 'rgba(204, 120, 92, 0.42)', pendD: '73, 69, 62', pendL: '212, 202, 187' };
       let strokeColor;
-      if (vis === 'highlighted') strokeColor = isDark ? '#d98468' : '#cc785c';
+      if (vis === 'highlighted') strokeColor = isDark ? edgePal.hlD : edgePal.hlL;
       else if (isGhostEdge) {
-        const pendRgb = isDark ? '73, 69, 62' : '212, 202, 187';
+        const pendRgb = isDark ? edgePal.pendD : edgePal.pendL;
         strokeColor = `rgba(${pendRgb}, ${(0.55 * ghost).toFixed(4)})`;
       } else {
-        strokeColor = isDark ? 'rgba(217, 132, 104, 0.50)' : 'rgba(204, 120, 92, 0.42)';
+        strokeColor = isDark ? edgePal.revD : edgePal.revL;
       }
 
       if (draw <= 0.003) {

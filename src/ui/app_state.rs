@@ -20,8 +20,9 @@ use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 use super::canvas::{
     CanvasView, EditCopy, EditDelete, EditDuplicate, EditPaste, EditRedo, EditUndo, ExportHtml,
     FitToWindow, NewBoard, OpenBoard, OpenSearch, PlayFromSelected, PlayFromStart, RenameBoard,
-    ResizeMax16By9, SaveBoard, SaveBoardAs, SelectAll, ToggleFullscreen, ToggleOrderPanel,
-    TogglePresenterView, ToggleSpeakerNotes, ZoomIn, ZoomOut,
+    ResizeMax16By9, SaveBoard, SaveBoardAs, SelectAll, SetTemplateBeige, SetTemplateEditorial,
+    SetTemplateSlate, ToggleFullscreen, ToggleOrderPanel, TogglePresenterView, ToggleSpeakerNotes,
+    ZoomIn, ZoomOut,
 };
 use super::settings_window::{SettingsTab, SettingsView};
 use super::welcome::WelcomeView;
@@ -255,6 +256,12 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(lang.menu_toggle_order_panel(), ToggleOrderPanel),
             MenuItem::action(lang.menu_toggle_speaker_notes(), ToggleSpeakerNotes),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new(lang.tip_template_picker()).items([
+                MenuItem::action(lang.template_name(TemplateId::Beige), SetTemplateBeige),
+                MenuItem::action(lang.template_name(TemplateId::Slate), SetTemplateSlate),
+                MenuItem::action(lang.template_name(TemplateId::Editorial), SetTemplateEditorial),
+            ])),
             MenuItem::separator(),
             MenuItem::action(lang.menu_resize_16_9(), ResizeMax16By9),
             MenuItem::action(lang.menu_toggle_fullscreen(), ToggleFullscreen),

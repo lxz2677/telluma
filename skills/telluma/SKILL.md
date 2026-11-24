@@ -90,12 +90,18 @@ When calling `create_board`:
   - `stamp` *(Stamp Badge)*: `text` (short 2–6 character tag like `"核心结论"`, `"VERIFIED"`, `"已踩坑"`), compact micro-tilted pill (`-4°`, default `accent` style, supports all 9 swatches). Use sparingly (1–2 per deck) as a punchy verdict or status stamp.
 - **Subtle micro-tilt (`rotation`)**: Any card can take a gentle tilt like `-2.5` or `2.5` degrees (use sparingly on 1–2 highlights, Polaroids, stamps, or sticky notes so the canvas feels like tactile tabletop objects rather than rigid PowerPoint grids).
 
-### 4. Restrained Color Semantics (Cards & Frames)
-For the built-in `beige` template (always verify via `list_templates`):
+### 4. Multi-Template Selection & Restrained Color Semantics
+Telluma ships **3 isomorphic visual templates** (each supporting Light & Dark modes, sharing the exact same 9 `card_styles` + 5 `frame_styles` slots and identical typography metrics so switching produces zero layout drift—always check `list_templates` for the live list):
+- **`beige`** *(Warm Paper, default)*: Warm archival paper, soft corners, terracotta accent—ideal for storytelling, teaching walkthroughs, and general talks.
+- **`slate`** *(Cool Technical)*: Crisp daylight gray / midnight dark canvas, tighter corners, cobalt-blue accent—ideal for software architecture, code reviews, benchmarks, and engineering postmortems.
+- **`editorial`** *(Swiss Gallery)*: Clean white / obsidian canvas, razor corners, ink hairlines, vermilion accent—ideal for sharp manifestos, essays, product narratives, and design critiques.
+- Pass `template` in `create_board` (or switch an existing board anytime via `edit_board.template`) to match the topic's natural tone rather than defaulting blindly to `beige`.
+
+Across all templates, keep color semantics restrained:
 - **Cards (`card_styles`)**:
   - Opening / cover card: `soft` + `size: "l"`.
   - Guiding question / takeaway note: `sticky`.
-  - Standard content cards: `default` (clean white—should remain the majority of cards).
+  - Standard content cards: `default` (clean primary surface—should remain the majority of cards).
   - Turning point / climax / key conclusion: `dark` or `accent` (**limit `accent` to 1–2 cards per board** so it stays a genuine focal point).
   - Low-saturation semantic accents (use only when contrasting meaningfully—avoid rainbow clutter):
     - `sage`: pros, success, outputs, recommended path;
@@ -103,9 +109,9 @@ For the built-in `beige` template (always verify via `list_templates`):
     - `rose`: risks, bottlenecks, errors, counterexamples;
     - `lavender`: AI, prompts, mental models, external tools.
 - **Semantic Grouping Frames (`frame_styles`)**:
-  - Keep `default` (warm beige) as the calm baseline for neutral grouping.
+  - Keep `default` as the calm neutral baseline for grouping.
   - Use `sage`, `sky`, `rose`, `lavender` selectively to separate **2–3 major thematic zones** (e.g., Input vs. Core Engine vs. Pitfalls).
-  - Do not wrap every single card in a frame, and prefer neutral `default` white cards inside tinted frames so colors stay calm and legible.
+  - Do not wrap every single card in a frame, and prefer neutral `default` cards inside tinted frames so colors stay calm and legible.
 
 ### 5. Meaningful Edges, Parallel Steps & Revisit Steps
 - Connect cards only to show **causality, data flow, or decomposition**—never create a spiderweb of redundant arrows.

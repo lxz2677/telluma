@@ -556,6 +556,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_resize_max_16_9))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_toggle_shortcuts))
+            .on_action(cx.listener(Self::on_set_template_beige))
+            .on_action(cx.listener(Self::on_set_template_slate))
+            .on_action(cx.listener(Self::on_set_template_editorial))
             .on_action(cx.listener(Self::on_edit_undo))
             .on_action(cx.listener(Self::on_edit_redo))
             .on_action(cx.listener(Self::on_edit_copy))
@@ -1032,6 +1035,129 @@ impl Render for CanvasView {
                                         .child(icon_plus(13.0, ui.text)),
                                 ),
                         )
+                        // Compact canvas template picker (`Beige` / `Slate` / `Editorial`) with 3-dot capsule popover
+                        .child({
+                            let active_tpl = board.template;
+                            let tpl_open = self.template_popover_open;
+                            let dot_border = if ui.is_dark() {
+                                gpui::white().opacity(0.24)
+                            } else {
+                                gpui::black().opacity(0.20)
+                            };
+                            let mut anchor = div().relative().child(
+                                div()
+                                    .id("titlebar-template-btn")
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .rounded(px(9.0))
+                                    .bg(ui.panel.opacity(0.95))
+                                    .border_1()
+                                    .border_color(if tpl_open { accent } else { ui.border })
+                                    .shadow(pill_shadow.clone())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(hover_tooltip(lang.tip_template_picker(), None, ui))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.active_menu = None;
+                                            this.signature_popover_open = false;
+                                            this.widgets_popover_open = false;
+                                            this.template_popover_open = !this.template_popover_open;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(icon_palette(
+                                        15.5,
+                                        if tpl_open { accent } else { ui.text_2 },
+                                    )),
+                            );
+                            if tpl_open {
+                                let pop_shadows = vec![
+                                    BoxShadow {
+                                        color: gpui::black().opacity(0.06),
+                                        offset: point(px(0.0), px(2.0)),
+                                        blur_radius: px(4.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                    BoxShadow {
+                                        color: gpui::black().opacity(0.12),
+                                        offset: point(px(0.0), px(8.0)),
+                                        blur_radius: px(22.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                ];
+                                let mut pill = div()
+                                    .id("titlebar-template-popover")
+                                    .absolute()
+                                    .top(px(38.0))
+                                    .left(px(-33.0))
+                                    .px(px(6.0))
+                                    .py(px(5.0))
+                                    .rounded_full()
+                                    .bg(ui.panel.opacity(0.98))
+                                    .border_1()
+                                    .border_color(ui.border)
+                                    .shadow(pop_shadows)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    });
+                                for (idx, tpl_id) in TemplateId::ALL.into_iter().enumerate() {
+                                    let is_active = active_tpl == tpl_id;
+                                    let (c_surface, c_accent) = Template::swatch_pair(tpl_id);
+                                    pill = pill.child(
+                                        div()
+                                            .id(("tpl-swatch-dot", idx))
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor(CursorStyle::PointingHand)
+                                            .when(is_active, |el| {
+                                                el.border_2().border_color(accent)
+                                            })
+                                            .when(!is_active, |el| {
+                                                el.hover(move |s| s.bg(hover_bg))
+                                            })
+                                            .tooltip(hover_tooltip(
+                                                lang.template_name(tpl_id),
+                                                None,
+                                                ui,
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.set_board_template(tpl_id, cx);
+                                                }),
+                                            )
+                                            .child(icon_template_swatch(
+                                                18.0,
+                                                c_surface,
+                                                c_accent,
+                                                dot_border,
+                                            )),
+                                    );
+                                }
+                                anchor = anchor.child(pill);
+                            }
+                            anchor
+                        })
                         // Quick appearance toggle button (Light ↔ Dark; edit mode only, hidden in Play)
                         .child(
                             div()
@@ -1146,6 +1272,7 @@ impl Render for CanvasView {
                     let _ = weak_widgets.update(cx, |view, cx| {
                         view.active_menu = None;
                         view.signature_popover_open = false;
+                        view.template_popover_open = false;
                         view.widgets_popover_open = !view.widgets_popover_open;
                         cx.notify();
                     });

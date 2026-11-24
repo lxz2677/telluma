@@ -112,6 +112,7 @@ impl CanvasView {
         self.revisit_pick_after = None;
         self.revisit_hover_node = None;
         self.active_menu = None;
+        self.template_popover_open = false;
         self.signature_popover_open = false;
         self.shortcuts_modal_open = false;
         self.export_modal_open = false;

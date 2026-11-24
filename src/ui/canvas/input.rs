@@ -191,6 +191,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.template_popover_open {
+            self.template_popover_open = false;
+            cx.notify();
+            return;
+        }
         if self.revisit_pick_after.take().is_some() {
             self.revisit_hover_node = None;
             cx.notify();
@@ -212,6 +217,7 @@ impl CanvasView {
     pub(super) fn set_edit_tool(&mut self, tool: EditTool, cx: &mut Context<Self>) {
         self.active_menu = None;
         self.widgets_popover_open = false;
+        self.template_popover_open = false;
         if self.editor.tool != tool {
             self.editor.set_tool(tool);
             if tool.is_creation_tool() {
@@ -220,6 +226,41 @@ impl CanvasView {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn set_board_template(&mut self, template: TemplateId, cx: &mut Context<Self>) {
+        self.template_popover_open = false;
+        if self.store.board().template != template {
+            self.store.set_template(template);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_set_template_beige(
+        &mut self,
+        _: &SetTemplateBeige,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_board_template(TemplateId::Beige, cx);
+    }
+
+    pub(super) fn on_set_template_slate(
+        &mut self,
+        _: &SetTemplateSlate,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_board_template(TemplateId::Slate, cx);
+    }
+
+    pub(super) fn on_set_template_editorial(
+        &mut self,
+        _: &SetTemplateEditorial,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_board_template(TemplateId::Editorial, cx);
     }
 
     pub(super) fn on_tool_select(&mut self, _: &ToolSelect, _window: &mut Window, cx: &mut Context<Self>) {
@@ -673,6 +714,11 @@ impl CanvasView {
         }
         if self.widgets_popover_open {
             self.widgets_popover_open = false;
+            cx.notify();
+            return;
+        }
+        if self.template_popover_open {
+            self.template_popover_open = false;
             cx.notify();
             return;
         }

@@ -2,6 +2,7 @@
 //! - [`ui`]: fixed neutral App Chrome tokens + macOS system accent color;
 //! - [`template`]: per-board canvas template palette, typography, metrics, and motion timings.
 
+mod presets;
 pub mod template;
 pub mod ui;
 

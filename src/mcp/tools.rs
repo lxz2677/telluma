@@ -205,39 +205,64 @@ pub(super) fn style_recommended_use(id: &str) -> &'static str {
     }
 }
 
-pub(super) fn tool_list_templates() -> Result<Value, String> {
-    let beige = Template::for_id(TemplateId::Beige);
-    let styles: Vec<Value> = beige
-        .card_styles
-        .iter()
-        .map(|s| {
-            json!({
-                "id": s.id.as_str(),
-                "name": s.name,
-                "bg": hsla_to_hex(s.bg),
-                "text": hsla_to_hex(s.text),
-                "tag": hsla_to_hex(s.tag),
-                "body": hsla_to_hex(s.body),
-                "radius": s.radius,
-                "recommended_use": style_recommended_use(s.id.as_str())
-            })
-        })
-        .collect();
+pub(super) fn template_recommended_use(id: TemplateId) -> &'static str {
+    match id {
+        TemplateId::Beige => "暖米纸张（默认）：温润人文、柔和圆角与陶土红强调，适合演讲叙事、教学拆解与通用分享",
+        TemplateId::Slate => "工程岩灰：理性清爽的冷灰画布、利落圆角与钴蓝强调，适合技术架构、代码评审与工程复盘",
+        TemplateId::Editorial => "画报墨白：极简瑞士画报白底、锐利微圆角、墨黑线框与朱红强调，适合观点宣言、品牌叙事与设计评审",
+    }
+}
 
-    let frame_styles: Vec<Value> = beige
-        .frame_styles
+pub(super) fn tool_list_templates() -> Result<Value, String> {
+    let templates: Vec<Value> = TemplateId::ALL
         .iter()
-        .map(|s| {
+        .map(|&id| {
+            let tpl = Template::for_id(id);
+            let styles: Vec<Value> = tpl
+                .card_styles
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id.as_str(),
+                        "name": s.name,
+                        "bg": hsla_to_hex(s.bg),
+                        "text": hsla_to_hex(s.text),
+                        "tag": hsla_to_hex(s.tag),
+                        "body": hsla_to_hex(s.body),
+                        "radius": s.radius,
+                        "recommended_use": style_recommended_use(s.id.as_str())
+                    })
+                })
+                .collect();
+
+            let frame_styles: Vec<Value> = tpl
+                .frame_styles
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id.as_str(),
+                        "name": s.name,
+                        "border": hsla_to_hex(s.border),
+                        "swatch": hsla_to_hex(s.swatch),
+                        "recommended_use": if s.id.as_str() == StyleId::DEFAULT_ID {
+                            "默认中性背景分区"
+                        } else {
+                            style_recommended_use(s.id.as_str())
+                        }
+                    })
+                })
+                .collect();
+
             json!({
-                "id": s.id.as_str(),
-                "name": s.name,
-                "border": hsla_to_hex(s.border),
-                "swatch": hsla_to_hex(s.swatch),
-                "recommended_use": if s.id.as_str() == StyleId::DEFAULT_ID {
-                    "默认暖米：中性背景分区"
-                } else {
-                    style_recommended_use(s.id.as_str())
-                }
+                "id": id.as_str(),
+                "name": tpl.name,
+                "description": template_recommended_use(id),
+                "canvas_bg": hsla_to_hex(tpl.canvas_bg),
+                "default_text_style": tpl.default_text_style.as_str(),
+                "default_sticky_style": tpl.default_sticky_style.as_str(),
+                "default_image_style": tpl.default_image_style.as_str(),
+                "card_styles": styles,
+                "frame_styles": frame_styles
             })
         })
         .collect();
@@ -253,18 +278,7 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
         .collect();
 
     Ok(json!({
-        "templates": [
-            {
-                "id": "beige",
-                "name": beige.name,
-                "canvas_bg": hsla_to_hex(beige.canvas_bg),
-                "default_text_style": beige.default_text_style.as_str(),
-                "default_sticky_style": beige.default_sticky_style.as_str(),
-                "default_image_style": beige.default_image_style.as_str(),
-                "card_styles": styles,
-                "frame_styles": frame_styles
-            }
-        ],
+        "templates": templates,
         "node_kinds": [
             { "kind": "text", "description": "Markdown 文本卡片，支持 size (s/m/l)、surface (solid/outline/plain/callout)、align (left/center) 与微倾角 rotation" },
             { "kind": "sticky", "description": "便签卡（默认淡黄 + 轻微倾斜），适合提问/金句" },
@@ -528,6 +542,7 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
     let mut res = json!({
         "ok": true,
         "path": target_path.to_string_lossy(),
+        "template": board.template.as_str(),
         "layout": input.layout.as_str(),
         "node_count": board.nodes.len(),
         "edge_count": board.edges.len(),
@@ -759,7 +774,7 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
 
     Ok(json!({
         "path": path.to_string_lossy(),
-        "template": "beige",
+        "template": board.template.as_str(),
         "node_count": board.nodes.len(),
         "edge_count": board.edges.len(),
         "step_count": board.steps.len(),
@@ -777,6 +792,8 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
 #[derive(Deserialize)]
 pub(super) struct EditBoardInput {
     path: String,
+    #[serde(default, alias = "set_template")]
+    template: Option<TemplateId>,
     #[serde(default)]
     add_nodes: Vec<NodeInput>,
     #[serde(default)]
@@ -897,6 +914,9 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         serde_json::from_value(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let path = ensure_telluma_extension(&expand_tilde(&input.path));
     let mut archive = load_archive(&path).map_err(|e| format!("读取画布失败: {e}"))?;
+    if let Some(tpl) = input.template {
+        archive.board.template = tpl;
+    }
     let template = Template::for_id(archive.board.template);
     let mut image_dims = archive.assets.image_dimensions();
     let mut group_dirty = false;
@@ -1334,6 +1354,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
     let mut res = json!({
         "ok": true,
         "path": path.to_string_lossy(),
+        "template": archive.board.template.as_str(),
         "added_nodes": added_ids,
         "node_count": archive.board.nodes.len(),
         "edge_count": archive.board.edges.len(),

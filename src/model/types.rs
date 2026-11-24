@@ -2,13 +2,31 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Board template identifier. Chosen at creation time and immutable afterward.
+/// Board template identifier. Can be switched losslessly at any time because all templates share
+/// identical typography and layout metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TemplateId {
-    /// The sole v1 template ("beige").
+    /// Warm paper & terracotta aesthetic ("暖米纸张").
     #[default]
     Beige,
+    /// Cool technical slate & cobalt blue aesthetic ("工程岩灰").
+    Slate,
+    /// Crisp gallery ink & vermilion aesthetic ("画报墨白").
+    Editorial,
+}
+
+impl TemplateId {
+    /// All built-in canvas templates in UI display order.
+    pub const ALL: [Self; 3] = [Self::Beige, Self::Slate, Self::Editorial];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Beige => "beige",
+            Self::Slate => "slate",
+            Self::Editorial => "editorial",
+        }
+    }
 }
 
 /// User-selected global appearance preference (`settings.json`).

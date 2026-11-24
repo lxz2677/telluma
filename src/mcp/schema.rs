@@ -8,6 +8,7 @@ use super::*;
 
 pub(super) fn build_tools_schema() -> Value {
     let beige = Template::for_id(TemplateId::Beige);
+    let template_enum: Vec<&str> = TemplateId::ALL.iter().map(|t| t.as_str()).collect();
     let style_enum: Vec<&str> = beige.card_styles.iter().map(|s| s.id.as_str()).collect();
     let frame_style_enum: Vec<&str> = beige.frame_styles.iter().map(|s| s.id.as_str()).collect();
     let layout_enum: Vec<&str> = LayoutMode::ALL.iter().map(|m| m.as_str()).collect();
@@ -52,6 +53,32 @@ pub(super) fn build_tools_schema() -> Value {
         "rotation": { "type": "number", "description": "可选旋转角度（便签默认 -1.8°，印章默认 -4°）" }
     });
 
+    let update_node_props = json!({
+        "id": { "type": "string" },
+        "style": { "type": "string", "enum": style_enum },
+        "size": { "type": "string", "enum": ["s", "m", "l"] },
+        "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"] },
+        "align": { "type": "string", "enum": ["left", "center"] },
+        "markdown": { "type": "string" },
+        "code": { "type": "string" },
+        "title": { "type": "string" },
+        "file": { "type": "string" },
+        "lang": { "type": "string", "enum": lang_enum },
+        "line_numbers": { "type": "boolean" },
+        "image_path": { "type": "string", "description": "仅 image 卡片有效：替换内嵌本地图片路径（传空字符串清空图片）" },
+        "frame": { "type": "string", "enum": ["none", "window", "polaroid"] },
+        "label": { "type": "string", "description": "仅 stat 卡片有效" },
+        "value": { "type": "string", "description": "仅 stat 卡片有效" },
+        "note": { "type": "string", "description": "仅 stat 卡片有效" },
+        "items": bar_items_schema,
+        "text": { "type": "string", "description": "仅 stamp 卡片有效" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "w": { "type": "number" },
+        "min_h": { "type": "number" },
+        "rotation": { "type": "number" }
+    });
+
     Value::Array(vec![
         json!({
             "name": "list_templates",
@@ -83,7 +110,12 @@ pub(super) fn build_tools_schema() -> Value {
                 "required": ["path", "nodes"],
                 "properties": {
                     "path": { "type": "string", "description": "输出 .telluma 文件路径（推荐传入绝对路径，如当前项目目录下的 /path/to/project/xxx.telluma；支持 ~ 开头，自动创建缺失父目录并补全 .telluma 后缀）" },
-                    "template": { "type": "string", "enum": ["beige"], "default": "beige" },
+                    "template": {
+                        "type": "string",
+                        "enum": template_enum,
+                        "default": "beige",
+                        "description": "画布视觉模板（100% 同构可随时热切换）：beige（暖米纸张，默认）、slate（工程岩灰，适合技术/代码/架构）、editorial（画报墨白，适合观点宣言/设计评审）"
+                    },
                     "layout": {
                         "type": "string",
                         "enum": layout_enum,
@@ -197,12 +229,17 @@ pub(super) fn build_tools_schema() -> Value {
         }),
         json!({
             "name": "edit_board",
-            "description": "对已有 .telluma 画布做批量增量修改（增删改卡片、连线、自由元素、编组锁定与播放步序），可选在改完后重新自动布局。",
+            "description": "对已有 .telluma 画布做批量增量修改（切换视觉模板、增删改卡片、连线、自由元素、编组锁定与播放步序），可选在改完后重新自动布局。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
                 "properties": {
                     "path": { "type": "string", "description": ".telluma 文件路径" },
+                    "template": {
+                        "type": "string",
+                        "enum": template_enum,
+                        "description": "可选：切换画布视觉模板（beige 暖米纸张 / slate 工程岩灰 / editorial 画报墨白，同构零布局漂移）"
+                    },
                     "add_nodes": { "type": "array", "items": { "type": "object" }, "description": "新增卡片（结构同 create_board.nodes）" },
                     "update_nodes": {
                         "type": "array",
@@ -210,31 +247,7 @@ pub(super) fn build_tools_schema() -> Value {
                         "items": {
                             "type": "object",
                             "required": ["id"],
-                            "properties": {
-                                "id": { "type": "string" },
-                                "style": { "type": "string", "enum": style_enum },
-                                "size": { "type": "string", "enum": ["s", "m", "l"] },
-                                "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"] },
-                                "align": { "type": "string", "enum": ["left", "center"] },
-                                "markdown": { "type": "string" },
-                                "code": { "type": "string" },
-                                "title": { "type": "string" },
-                                "file": { "type": "string" },
-                                "lang": { "type": "string", "enum": lang_enum },
-                                "line_numbers": { "type": "boolean" },
-                                "image_path": { "type": "string", "description": "仅 image 卡片有效：替换内嵌本地图片路径（传空字符串清空图片）" },
-                                "frame": { "type": "string", "enum": ["none", "window", "polaroid"] },
-                                "label": { "type": "string", "description": "仅 stat 卡片有效" },
-                                "value": { "type": "string", "description": "仅 stat 卡片有效" },
-                                "note": { "type": "string", "description": "仅 stat 卡片有效" },
-                                "items": bar_items_schema,
-                                "text": { "type": "string", "description": "仅 stamp 卡片有效" },
-                                "x": { "type": "number" },
-                                "y": { "type": "number" },
-                                "w": { "type": "number" },
-                                "min_h": { "type": "number" },
-                                "rotation": { "type": "number" }
-                            }
+                            "properties": update_node_props
                         }
                     },
                     "delete_nodes": { "type": "array", "items": { "type": "string" }, "description": "待删除的节点 UUID 列表（自动清理关联连线、步骤与孤立编组）" },

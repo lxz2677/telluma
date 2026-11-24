@@ -374,6 +374,7 @@ impl CanvasView {
             return;
         }
         self.active_menu = None;
+        self.template_popover_open = false;
         self.signature_popover_open = false;
         self.shortcuts_modal_open = false;
         let has_sig = self.has_configured_signature(cx);
