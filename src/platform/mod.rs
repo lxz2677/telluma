@@ -1,17 +1,28 @@
 //! OS-native platform abstraction layer.
 //!
-//! Isolates macOS CoreText / CoreGraphics / AppKit integrations behind clean Rust types
-//! so future platforms (e.g. Windows) can drop in a sibling implementation without touching UI code.
+//! Architecture:
+//! - [`common`]: 100% cross-platform geometry, text-decoration metrics, and pixel/PNG helpers.
+//! - [`icon`]: cross-platform Telluma brand icon vector recipe rendered via [`rasterize_surface_png`].
+//! - `mac/` (and future `win/`): strictly OS-native rendering (`renderer`) and desktop shell (`shell`).
+//!
+//! Every other module (`model/`, `engine/`, `ui/`, `mcp/`) calls only this facade and contains
+//! zero `#[cfg(target_os)]` platform branches.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Hsla, RenderImage, Window};
 
 use crate::engine::{Rect, is_safe_link_url};
 
+mod common;
+mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
+
+pub use common::compute_max_16_9_rect;
+pub use icon::render_app_icon_png;
 
 /// Styled span within a rasterized text block (UTF-8 byte range).
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +50,7 @@ pub struct TextSpanStyle {
 /// Parameters for measuring or baking a world-space (`s = 1.0`) styled text block.
 pub struct TextRasterSpec<'a> {
     pub text: &'a str,
-    /// `true` for monospace (`Menlo`), `false` for system UI sans-serif.
+    /// `true` for monospace (`Menlo` on macOS, `Cascadia Mono`/`Consolas` on Windows), `false` for UI sans-serif.
     pub mono: bool,
     /// World font size in points (`s = 1.0`).
     pub font_size: f32,
@@ -139,7 +150,7 @@ pub enum DrawOp {
         radius: f32,
         image: Arc<RenderImage>,
     },
-    /// Raw encoded image bytes (PNG/JPEG/WebP/GIF/BMP) decoded natively via OS ImageIO and drawn
+    /// Raw encoded image bytes (PNG/JPEG/WebP/GIF/BMP) decoded via `image` and drawn
     /// with aspect-fit + rounded-corner clipping (used by offscreen board snapshot rendering).
     EncodedImage {
         x: f32,
@@ -192,6 +203,13 @@ pub struct BakedSurface {
     pub tex_w: f32,
     pub tex_h: f32,
     pub image: Arc<RenderImage>,
+}
+
+/// Whether the active platform provides real native text layout metrics (`CoreText` on macOS,
+/// future `DirectWrite` on Windows). Callers such as MCP layout fall back to heuristic estimation
+/// only when this returns `false`.
+pub const fn has_native_text_metrics() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// Measure exact world-space `(width, height)` of a styled text block using the native text engine.
@@ -265,42 +283,16 @@ pub fn rasterize_surface(
 }
 
 /// Bake a list of [`DrawOp`]s directly into a Retina PNG byte buffer (`world_w*scale × world_h*scale`).
+///
+/// Cross-platform wrapper built directly on [`rasterize_surface`] + [`common::bgra_render_image_to_png`].
 pub fn rasterize_surface_png(
     world_w: f32,
     world_h: f32,
     scale: f32,
     ops: &[DrawOp],
 ) -> Option<Vec<u8>> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::rasterize_surface_png(world_w, world_h, scale, ops)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (world_w, world_h, scale, ops);
-        None
-    }
-}
-
-/// Compute the largest exact integer-pixel `16:9` rectangle centered inside a screen's usable area.
-///
-/// Floors to an integer multiple of `16 × 9` logical pixels so window recording tools (OBS, Screen
-/// Studio) capture a mathematically exact `16:9` frame with zero 1px rounding artifacts.
-pub fn compute_max_16_9_rect(
-    visible_x: f64,
-    visible_y: f64,
-    visible_w: f64,
-    visible_h: f64,
-) -> (f64, f64, f64, f64) {
-    let k = (visible_w / 16.0)
-        .floor()
-        .min((visible_h / 9.0).floor())
-        .max(1.0);
-    let w = 16.0 * k;
-    let h = 9.0 * k;
-    let x = (visible_x + (visible_w - w) * 0.5).round();
-    let y = (visible_y + (visible_h - h) * 0.5).round();
-    (x, y, w, h)
+    let baked = rasterize_surface(world_w, world_h, 0.0, scale, ops)?;
+    common::bgra_render_image_to_png(&baked.image)
 }
 
 /// Detect the operating system's preferred UI language (`NSLocale.preferredLanguages` on macOS,
@@ -367,9 +359,8 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
 
 /// Configure native Presenter window attributes:
 /// - `stealth`: when `true`, excludes the window from OS screen capture & screen sharing
-///   (`NSWindowSharingNone` on macOS) so OBS / QuickTime / Zoom / Tencent Meeting never record it;
-/// - `floating`: when `true`, pins the window above normal and fullscreen playback windows
-///   (`NSFloatingWindowLevel` + `CanJoinAllSpaces | FullScreenAuxiliary`).
+///   (`NSWindowSharingNone` on macOS, `WDA_EXCLUDEFROMCAPTURE` on Windows);
+/// - `floating`: when `true`, pins the window above normal and fullscreen playback windows.
 pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool) {
     #[cfg(target_os = "macos")]
     {
@@ -396,19 +387,6 @@ pub fn reframe_presenter_window(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, target_w, target_h, anchor_top_center);
-    }
-}
-
-/// Render Telluma's `dim × dim` square brand app icon as PNG bytes.
-pub fn render_app_icon_png(dim: usize) -> Option<Vec<u8>> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::render_telluma_app_icon_png(dim)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = dim;
-        None
     }
 }
 
@@ -440,8 +418,20 @@ pub fn set_cursor_always_hidden(hidden: bool) {
     }
 }
 
-/// 在系统默认浏览器中打开指定本地 HTML 文件（跨平台封装）。
-pub fn open_file_in_browser(path: &std::path::Path) {
+/// Open (or focus & hot-reload) a `.telluma` board file in the desktop Telluma app.
+pub fn open_file_in_telluma(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::open_file_in_telluma(path);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        open_file_in_browser(path);
+    }
+}
+
+/// Open a local file (such as an exported HTML deck) in the OS default handler / browser.
+pub fn open_file_in_browser(path: &Path) {
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open").arg(path).spawn();
@@ -459,7 +449,7 @@ pub fn open_file_in_browser(path: &std::path::Path) {
     }
 }
 
-/// 在系统默认浏览器中打开经过安全协议校验的外链（仅允许 `http://`、`https://`、`mailto:`）。
+/// Open a validated external URL (`http://`, `https://`, or `mailto:`) in the OS default browser.
 pub fn open_url(url: &str) {
     if !is_safe_link_url(url) {
         return;
@@ -485,23 +475,163 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_max_16_9_rect_fits_and_centers_exact_ratio_across_display_shapes() {
-        // 16:10 MacBook Pro usable area (1512x944) -> width-limited exact 16:9 (1504x846).
-        let (x, y, w, h) = compute_max_16_9_rect(0.0, 40.0, 1512.0, 944.0);
-        assert_eq!((w as u32, h as u32), (1504, 846));
-        assert_eq!(w as u32 * 9, h as u32 * 16);
-        assert_eq!(x, 4.0);
-        assert_eq!(y, 89.0);
+    fn rasterizes_chinese_wrapped_text_and_matches_measure() {
+        if !has_native_text_metrics() {
+            return;
+        }
+        let text = "AI Agent 是怎么工作的？\n从一个问题开始，拆成三块。";
+        let spans = [TextSpanStyle {
+            byte_range: 0..8,
+            color: Some([0.8, 0.4, 0.2, 1.0]),
+            background: Some([0.9, 0.9, 0.85, 1.0]),
+            border: None,
+            font_scale: None,
+            bold: true,
+            italic: false,
+            strikethrough: false,
+            underline: true,
+        }];
+        let spec = TextRasterSpec {
+            text,
+            mono: false,
+            font_size: 24.0,
+            font_weight: 600.0,
+            line_height: 30.0,
+            color: [0.1, 0.1, 0.1, 1.0],
+            max_width: Some(260.0),
+            spans: &spans,
+            scale: 2.0,
+        };
+        let (mw, mh) = measure_text_block(&spec);
+        let (sw, sh, link_rects) =
+            measure_text_block_with_span_rects(&spec, &[0..8], DrawTextAlign::Left);
+        assert_eq!((mw, mh), (sw, sh));
+        assert_eq!(link_rects.len(), 1);
+        assert!(link_rects[0].1.w > 20.0 && link_rects[0].1.h >= 24.0);
+        let out = rasterize_text_block(&spec).expect("should rasterize Chinese wrapped text");
 
-        // Ultrawide 3440x1415 -> height-limited exact 16:9 (2512x1413).
-        let (ux, uy, uw, uh) = compute_max_16_9_rect(0.0, 25.0, 3440.0, 1415.0);
-        assert_eq!((uw as u32, uh as u32), (2512, 1413));
-        assert_eq!(uw as u32 * 9, uh as u32 * 16);
-        assert!(ux > 0.0 && uy >= 25.0);
+        assert_eq!((mw, mh), (out.world_w, out.world_h));
+        assert!(out.world_h >= 60.0);
+        let raw = out.image.as_bytes(0).expect("frame 0 bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 200));
+    }
 
-        // Portrait 1080x1895 -> width-limited exact 16:9 (1072x603).
-        let (_, _, pw, ph) = compute_max_16_9_rect(0.0, 0.0, 1080.0, 1895.0);
-        assert_eq!((pw as u32, ph as u32), (1072, 603));
-        assert_eq!(pw as u32 * 9, ph as u32 * 16);
+    #[test]
+    fn rasterizes_upright_and_rotated_card_surfaces() {
+        if !has_native_text_metrics() {
+            return;
+        }
+        let ops = vec![
+            DrawOp::RoundedRect {
+                x: 0.0,
+                y: 0.0,
+                w: 340.0,
+                h: 210.0,
+                radius: 14.0,
+                fill: Some([0.97, 0.95, 0.87, 1.0]),
+                stroke: Some(([0.88, 0.84, 0.72, 1.0], 1.0)),
+            },
+            DrawOp::Text {
+                x: 24.0,
+                y: 24.0,
+                max_width: Some(292.0),
+                clip_width: None,
+                align: DrawTextAlign::Left,
+                text: "聊天机器人只会回答，Agent 为什么能把事做完？".into(),
+                mono: false,
+                font_size: 20.0,
+                font_weight: 500.0,
+                line_height: 28.0,
+                color: [0.15, 0.15, 0.14, 1.0],
+                spans: Vec::new(),
+            },
+        ];
+
+        let upright = rasterize_surface(340.0, 210.0, 0.0, 2.0, &ops).expect("upright card");
+        assert_eq!(upright.pad_x, 0.0);
+        assert_eq!(upright.pad_y, 0.0);
+        assert_eq!(upright.tex_w, 340.0);
+        assert_eq!(upright.tex_h, 210.0);
+
+        let rotated = rasterize_surface(340.0, 210.0, -2.5, 2.0, &ops).expect("rotated sticky");
+        assert!(rotated.pad_x > 2.0 && rotated.pad_y > 2.0);
+        assert!(rotated.tex_w > 340.0 && rotated.tex_h > 210.0);
+        let raw = rotated.image.as_bytes(0).expect("rotated bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 240));
+    }
+
+    #[test]
+    fn renders_telluma_app_icon_png() {
+        if !has_native_text_metrics() {
+            return;
+        }
+        let png = render_app_icon_png(512).expect("icon png should render");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.len() > 2_000, "unexpectedly tiny icon png: {} bytes", png.len());
+    }
+
+    #[test]
+    fn rasterizes_bare_link_pill_badge_with_scaled_arrow_cleanly() {
+        if !has_native_text_metrics() {
+            return;
+        }
+        let text = "教程：x.\u{2060}com/\u{2060}RayAlwaysDay1\u{2060}\u{202F}\u{2060}↗";
+        let pill_start = "教程：".len();
+        let arrow_start = text.find('↗').unwrap();
+        let arrow_end = arrow_start + '↗'.len_utf8();
+        let spans = [
+            TextSpanStyle {
+                byte_range: pill_start..text.len(),
+                color: Some([0.35, 0.27, 0.50, 1.0]),
+                background: Some([0.35, 0.27, 0.50, 0.085]),
+                border: Some([0.35, 0.27, 0.50, 0.18]),
+                font_scale: Some(0.90),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            },
+            TextSpanStyle {
+                byte_range: arrow_start..arrow_end,
+                color: Some([0.35, 0.27, 0.50, 0.68]),
+                background: None,
+                border: None,
+                font_scale: Some(0.76),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            },
+        ];
+        let spec = TextRasterSpec {
+            text,
+            mono: false,
+            font_size: 18.0,
+            font_weight: 500.0,
+            line_height: 27.0,
+            color: [0.21, 0.18, 0.26, 1.0],
+            max_width: Some(360.0),
+            spans: &spans,
+            scale: 2.0,
+        };
+        let (w, h, rects) = measure_text_block_with_span_rects(
+            &spec,
+            &[pill_start..text.len()],
+            DrawTextAlign::Left,
+        );
+        // Entire pill stays on one single line at normal card width.
+        assert_eq!(rects.len(), 1);
+        assert!(h <= 28.0 && w > 120.0);
+        assert!(rects[0].1.w > 100.0);
+        let out = rasterize_text_block(&spec).expect("should rasterize pill text block");
+        let raw = out.image.as_bytes(0).expect("frame 0 bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 200));
+
+        // Even at a very narrow width, native text layout wraps safely without panicking.
+        let narrow = TextRasterSpec {
+            max_width: Some(90.0),
+            ..spec
+        };
+        assert!(rasterize_text_block(&narrow).is_some());
     }
 }

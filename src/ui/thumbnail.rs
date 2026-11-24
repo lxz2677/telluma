@@ -35,9 +35,7 @@ const HOME_LOGICAL_W: f32 = 300.0;
 const HOME_LOGICAL_H: f32 = 187.5;
 const HOME_SCALE: f32 = 2.0;
 
-#[cfg(not(target_os = "macos"))]
 const FALLBACK_W: u32 = 1200;
-#[cfg(not(target_os = "macos"))]
 const FALLBACK_H: u32 = 750;
 
 /// Compute `(world_center_x, world_center_y, logical_scale)` for a `16:10` viewport `(vw, vh)`.
@@ -181,14 +179,7 @@ pub fn render_board_thumbnail_png(
     if let Some(png) = rasterize_surface_png(COVER_LOGICAL_W, COVER_LOGICAL_H, COVER_SCALE, &ops) {
         return Some(png);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        return render_software_fallback_png(board, node_rects, template);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        None
-    }
+    render_software_fallback_png(board, node_rects, template)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -523,7 +514,6 @@ fn hsla_rgba(color: Hsla) -> [f32; 4] {
     [rgba.r, rgba.g, rgba.b, rgba.a]
 }
 
-#[cfg(not(target_os = "macos"))]
 fn render_software_fallback_png(
     board: &Board,
     node_rects: &HashMap<NodeId, Rect>,

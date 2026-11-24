@@ -1505,20 +1505,7 @@ pub(super) fn tool_open_in_telluma(args: Value) -> Result<Value, String> {
         return Err(format!("文件不存在: {}", path.to_string_lossy()));
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let status = std::process::Command::new("open")
-            .args(["-a", "Telluma"])
-            .arg(&path)
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
-            let _ = std::process::Command::new("open").arg(&path).spawn();
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        platform::open_file_in_browser(&path);
-    }
+    platform::open_file_in_telluma(&path);
 
     Ok(json!({
         "ok": true,

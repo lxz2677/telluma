@@ -384,13 +384,21 @@ pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// 在 macOS 上直接调用 CoreText 精确测高（与客户端 `card_cache.rs` 同度规），非 macOS 自动兜底估算。
+/// 优先调用当前平台原生文字引擎精确测高（与客户端 `card_cache.rs` 同度规），无原生引擎时自动兜底估算。
 pub(super) fn measure_node_height_accurate(
     node: &Node,
     template: &Template,
     image_dims: &HashMap<String, (u32, u32)>,
 ) -> f32 {
-    #[cfg(target_os = "macos")]
+    if !platform::has_native_text_metrics() {
+        let dims = match &node.content {
+            NodeContent::Image { asset, .. } => {
+                asset.as_deref().and_then(|k| image_dims.get(k).copied())
+            }
+            _ => None,
+        };
+        return estimate_node_height(node, dims);
+    }
     {
         use crate::platform::{TextRasterSpec, measure_text_block};
         let content_h = match &node.content {
@@ -619,20 +627,8 @@ pub(super) fn measure_node_height_accurate(
             .max(node.min_h)
             .max(min_node_height_floor(&node.content))
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = template;
-        let dims = match &node.content {
-            NodeContent::Image { asset, .. } => {
-                asset.as_deref().and_then(|k| image_dims.get(k).copied())
-            }
-            _ => None,
-        };
-        estimate_node_height(node, dims)
-    }
 }
 
-#[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn measure_markdown_coretext(
     markdown: &str,

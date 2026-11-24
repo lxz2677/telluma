@@ -27,10 +27,10 @@
 | **Phase 14（阶段 A + B）** | 桌面播放态追平离线 HTML（自由缩放/平移与一键归位、顶部章节条悬停预览与跳章、长画布 >24 步紧凑进度胶囊）+ 编辑态顺手操作（`Shift + 拖空白` 叠加交叉框选、`⌘F` 顶部轻悬浮画布搜索与飞镜聚焦） | ✅ 完成 | `b901275` |
 | **Phase 15（阶段 C 全闭环）** | 演讲讲稿（`step_notes` + 底部悬浮讲稿栏 `⌥⌘N` + MCP 同步）+ 桌面独立演讲者窗口（`PresenterWindow`：`NSWindowSharingNone` 隐身、单屏提词条 / 多屏实时双画面预览、满血 120 FPS）+ 离线 HTML `#presenter` 双屏同步、隐私讲稿勾选与首页深浅色实时缩略图 | ✅ 完成 | `31a9c04` |
 | **Phase 16（阶段 D1a 全量）** | 卡片表面形态（`Solid`/`Outline`/`Plain`/`Callout`）、居中对齐、图片外框（`Window`/`Polaroid`）、微倾角与组复访 + 3 种原子小组件（`Stat`/`Bar`/`Stamp`，左侧 `+` 轻弹层）+ `1200×750` 真实画布高清封面缩略图（智能聚焦开篇）+ 全工具栏地道中英双语悬停提示 | ✅ 完成 | `00d7000` |
-| **Phase 17（阶段 D1b 全量）** | 3 套 100% 同构多模板（`Beige` 暖米纸张 / `Slate` 工程岩灰 / `Editorial` 画报墨白，均配浅/深双色共 6 套主题、零排版漂移）+ 右上角极简调色盘 3 圆点轻胶囊热切换（500ms 悬停风格提示、支持 `⌘Z` 撤销与顶部菜单栏 `显示 › 画布模板`）+ 离线 HTML 导出 / 首页缩略图 / MCP / Skill 全链路同步 | ✅ 完成 | *(待提交)* |
+| **Phase 17（阶段 D1b 全量）** | 3 套 100% 同构多模板（`Beige` 暖米纸张 / `Slate` 工程岩灰 / `Editorial` 画报墨白，均配浅/深双色共 6 套主题、零排版漂移）+ 右上角极简调色盘 3 圆点轻胶囊热切换（500ms 悬停风格提示、支持 `⌘Z` 撤销与顶部菜单栏 `显示 › 画布模板`）+ 离线 HTML 导出 / 首页缩略图 / MCP / Skill 全链路同步 + 新版双语使用指南 + `platform/` 跨平台架构重构 | ✅ 完成 | `10221c6` / `c17bb5c` |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，133/133 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，135/135 单元测试全绿**。
 
 ---
 
@@ -198,10 +198,16 @@ src/
     storage.rs            跨平台单文件 ZIP .telluma 归档读写、多格式图片宽高嗅探与外部变更检测
   theme/
     ui.rs                 应用界面 token（浅/深双色，与画布模板解耦）
-    template.rs           Beige 模板（浅色 + 暖炭深色）配色、排版度量、进度条与动效曲线
+    template.rs           模板体系结构、Beige 浅/深主题、配色槽位与动效曲线
+    presets.rs            Slate（工程岩灰）与 Editorial（画报墨白）同构浅/深主题
   platform/
-    mod.rs                跨平台原生能力抽象
-    mac.rs                CoreText + CoreGraphics Retina 卡片/文本烘焙与 macOS 原生能力
+    mod.rs                跨平台门面 API、DrawOp / TextRasterSpec 类型与跨平台渲染契约测试
+    common.rs             纯跨平台通用计算（16:9/提词窗定位、旋转留白、纹理限幅、UTF-16/文字装饰几何、BGRA↔PNG）
+    icon.rs               Telluma 品牌 Logo 跨平台 DrawOp 绘制配方（复用 rasterize_surface_png）
+    mac/
+      mod.rs              macOS 后端导出入口
+      renderer.rs         CoreText + CoreGraphics 离屏光栅化与测高后端
+      shell.rs            纯 AppKit 桌面壳层（语言、强调色监听、16:9 窗口、隐身提词窗、Dock 图标、光标、open）
   ui/                     GPUI 视图层
     app_state.rs          SettingsStore / UiThemeStore 全局实体、多窗口协调与 macOS 原生菜单栏
     welcome.rs            880×560「首页 / Home」窗口（新矢量 Logo + 带缩略图最近文件列表）
@@ -401,7 +407,7 @@ src/
   - [ ] **Step D2 — 多风格模块化 Skill 架构、MCP 视觉自检（`render_preview`）与「去 AI 味」专项打磨**：将单一 `SKILL.md` 升级为「薄核心 + `references/styles/*.md` 多套差异化风格按需路由 + 创作前风格确认与用户自定义风格扩展」（同步更新 `installer.rs` 支持目录级 Skill 安装）；新增离屏预览渲染 MCP 工具 `render_preview` 供多模态 Agent 自检排版；结合用户深度实测样本打磨卡片节奏与呼吸感。
 - **远期保留项**
   - Apple Developer ID 正式签名与公证（`scripts/package-macos.sh` 已预留 `SIGN_IDENTITY` / `NOTARY_PROFILE`）；
-  - Windows 平台适配（补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）。
+  - Windows 平台适配（在 `src/platform/win/{renderer,shell}.rs` 对接 Direct2D/DirectWrite 与 Win32 壳层即可复用全部 `platform/{common,icon}`、`model/`、`engine/`、`ui/`、`mcp/`）。
 
 ---
 

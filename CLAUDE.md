@@ -14,7 +14,7 @@ macOS 上的无限画布工具：把要点摆在画布上、用箭头连起来�
 
 - gpui 和 gpui_platform 都锁定在 zed 的同一个 commit（见 `Cargo.toml` 的 `rev`）。升级时两个一起改，并单独提交。
 - gpui 几乎没有文档。写代码前，先查锁定版本的源码和示例：`~/.cargo/git/checkouts/zed-*/<rev 前缀>/crates/gpui/`（其中 `examples/` 最有用），不要凭记忆假设 API。
-- gpui 没有提供的 macOS 原生能力（系统强调色、16:9 窗口尺寸、鼠标隐藏）通过 `objc2` 调用，集中放在 `src/platform/mac.rs`。播放时隐藏标题栏直接用 gpui 的 `Window::set_native_titlebar_visibility`。
+- gpui 没有提供的原生桌面能力（系统强调色、16:9 窗口尺寸、隐身提词窗、鼠标隐藏）通过 `src/platform/` 抽象，macOS 专属实现集中放在 `src/platform/mac/{renderer,shell}.rs`（通用计算与 Logo 配方在 `src/platform/{common,icon}.rs`）。播放时隐藏标题栏直接用 gpui 的 `Window::set_native_titlebar_visibility`。
 
 ## 模块分工（目标结构）
 
@@ -30,7 +30,7 @@ src/
   player.rs      播放状态机
   editor.rs      编辑状态
   highlight.rs   代码高亮
-  platform/      mac.rs
+  platform/      mod.rs · common.rs · icon.rs · mac/{renderer,shell}.rs
   view/          gpui 视图
 ```
 
