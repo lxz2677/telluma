@@ -690,6 +690,20 @@ mod tests {
             "attached label must be comfortably visible: y={}",
             label_screen.y
         );
+
+        // Step 4: templates & atomic widgets cluster wrapped by frame 102.
+        let step4 = PlayerState::start(&board, 4).unwrap();
+        let cam4 = step4.target_camera(&board, &rects, viewport);
+        let style_frame = board
+            .frees
+            .iter()
+            .find(|f| f.id == sample_free_id(102))
+            .expect("guide style frame");
+        let style_screen = cam4.world_rect_to_screen(free_visual_rect(style_frame));
+        assert!(
+            style_screen.y >= 31.5 && style_screen.bottom() <= viewport.h - 31.5,
+            "style frame must stay cleanly inside vertical safe band: {style_screen:?}"
+        );
     }
 
     #[test]

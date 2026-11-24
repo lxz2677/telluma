@@ -2696,25 +2696,30 @@ mod tests {
                 }
             }
 
-            // 2. Verify workflow cards (2, 3, 4) fit comfortably inside the wrapping frame (100).
-            let frame = board
-                .free(sample_free_id(100))
-                .expect("guide board must contain workflow frame");
-            let frame_right = frame.x + frame.w;
-            let frame_bottom = frame.y + frame.h;
-            for idx in [2u128, 3, 4] {
-                let r = rects[&sample_node_id(idx)];
-                assert!(
-                    r.x >= frame.x + 20.0
-                        && r.right() <= frame_right - 20.0
-                        && r.y >= frame.y + 30.0
-                        && r.bottom() <= frame_bottom - 20.0,
-                    "guide_board({lang:?}) card {idx} ({r:?}) overflows frame ({}, {}, {}, {})",
-                    frame.x,
-                    frame.y,
-                    frame_right,
-                    frame_bottom
-                );
+            // 2. Verify workflow cards (2, 3, 4) fit comfortably inside frame 100, and
+            // template/widget showcase cards (9, 10, 11, 12) fit comfortably inside frame 102.
+            for (frame_idx, card_indices) in
+                [(100u128, &[2u128, 3, 4][..]), (102u128, &[9u128, 10, 11, 12][..])]
+            {
+                let frame = board
+                    .free(sample_free_id(frame_idx))
+                    .expect("guide board must contain expected frame");
+                let frame_right = frame.x + frame.w;
+                let frame_bottom = frame.y + frame.h;
+                for &idx in card_indices {
+                    let r = rects[&sample_node_id(idx)];
+                    assert!(
+                        r.x >= frame.x + 20.0
+                            && r.right() <= frame_right - 20.0
+                            && r.y >= frame.y + 30.0
+                            && r.bottom() <= frame_bottom - 20.0,
+                        "guide_board({lang:?}) card {idx} ({r:?}) overflows frame {frame_idx} ({}, {}, {}, {})",
+                        frame.x,
+                        frame.y,
+                        frame_right,
+                        frame_bottom
+                    );
+                }
             }
         }
     }
