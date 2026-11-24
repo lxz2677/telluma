@@ -168,6 +168,13 @@ impl Lang {
         }
     }
 
+    pub const fn menu_find(self) -> &'static str {
+        match self {
+            Self::Zh => "查找…",
+            Self::En => "Find…",
+        }
+    }
+
     pub const fn menu_view(self) -> &'static str {
         match self {
             Self::Zh => "显示",

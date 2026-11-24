@@ -63,6 +63,10 @@ pub struct PlayerState {
     /// `true` when `overview` was reached naturally by advancing past the final step (so `Esc`
     /// exits playback directly instead of flying back to the last card).
     pub ending_overview: bool,
+    /// `true` when the presenter has manually zoomed or panned off the automatic playback camera
+    /// track (never spoils unrevealed steps; cleared automatically on step changes, `0`, `Esc`,
+    /// double-click empty, or clicking the zoom readout).
+    pub free_camera: bool,
 }
 
 impl PlayerState {
@@ -78,6 +82,7 @@ impl PlayerState {
             peek: None,
             preview_all: false,
             ending_overview: false,
+            free_camera: false,
         })
     }
 
@@ -91,9 +96,21 @@ impl PlayerState {
         Self::start(board, start_step)
     }
 
+    /// Mark the camera as manually detached from the automatic playback track.
+    pub fn enter_free_camera(&mut self) {
+        self.free_camera = true;
+    }
+
+    /// Return to the automatic playback camera track. Returns `true` if previously detached.
+    pub fn reset_free_camera(&mut self) -> bool {
+        let was = self.free_camera;
+        self.free_camera = false;
+        was
+    }
+
     /// Whether pressing "previous" has any effect (used to dim the HUD ‹ button).
     pub fn can_prev(&self) -> bool {
-        self.step > 0 || self.overview || self.peek.is_some()
+        self.step > 0 || self.overview || self.peek.is_some() || self.free_camera
     }
 
     /// Advance playback (`→`, `↓`, `Space`, `PageDown`, `Enter`).
@@ -101,6 +118,7 @@ impl PlayerState {
         if board.steps.is_empty() {
             return;
         }
+        self.free_camera = false;
 
         // 1. Peeking (and not in overview): clear peek first, then advance unless already finished.
         if self.peek.is_some() && !self.overview {
@@ -141,11 +159,30 @@ impl PlayerState {
             self.overview = false;
             self.preview_all = false;
             self.ending_overview = false;
+            self.free_camera = false;
         } else if self.peek.is_some() {
             self.peek = None;
+            self.free_camera = false;
         } else if self.step > 0 {
             self.step -= 1;
+            self.free_camera = false;
+        } else {
+            self.free_camera = false;
         }
+    }
+
+    /// Jump directly to a specific step (e.g. clicking a chapter segment in the top progress bar).
+    pub fn jump_to_step(&mut self, board: &Board, step: usize) -> bool {
+        if step >= board.steps.len() {
+            return false;
+        }
+        self.step = step;
+        self.overview = false;
+        self.peek = None;
+        self.preview_all = false;
+        self.ending_overview = false;
+        self.free_camera = false;
+        true
     }
 
     /// Jump to the first step (`Home`).
@@ -155,6 +192,7 @@ impl PlayerState {
         self.peek = None;
         self.preview_all = false;
         self.ending_overview = false;
+        self.free_camera = false;
     }
 
     /// Jump to the last step (`End`).
@@ -167,10 +205,12 @@ impl PlayerState {
         self.peek = None;
         self.preview_all = false;
         self.ending_overview = false;
+        self.free_camera = false;
     }
 
     /// Short-press `F` (triggered on key release `< 450ms`): toggle overview (also exits latched preview-all).
     pub fn toggle_overview(&mut self) {
+        self.free_camera = false;
         if self.overview || self.preview_all {
             self.overview = false;
             self.preview_all = false;
@@ -186,21 +226,27 @@ impl PlayerState {
     ///
     /// Returns `true` if state changed.
     pub fn enter_preview_all(&mut self) -> bool {
-        if self.preview_all && self.overview {
+        if self.preview_all && self.overview && !self.free_camera {
             return false;
         }
         self.preview_all = true;
         self.overview = true;
         self.ending_overview = false;
+        self.free_camera = false;
         true
     }
 
     /// Handle `Esc`:
+    /// - While manually zoomed/panned off-track -> glide smoothly back onto track;
     /// - At the natural closing overview after the final step -> exit playback immediately;
     /// - During manual overview / long-press `F` preview -> dismiss overview back to current step;
     /// - While peeking an earlier node -> clear peek;
     /// - Otherwise -> exit playback mode.
     pub fn escape(&mut self) -> EscapeOutcome {
+        if self.free_camera {
+            self.free_camera = false;
+            return EscapeOutcome::Handled;
+        }
         if self.ending_overview && !self.preview_all {
             return EscapeOutcome::ExitPlayMode;
         }
@@ -231,6 +277,7 @@ impl PlayerState {
             self.overview = false;
             self.ending_overview = false;
             self.peek = None;
+            self.free_camera = false;
             return true;
         }
 
@@ -240,23 +287,30 @@ impl PlayerState {
         }
 
         if board.is_node_in_step(self.step, node_id) {
-            let changed = self.peek.is_some() || self.overview;
+            let changed = self.peek.is_some() || self.overview || self.free_camera;
             self.peek = None;
             self.overview = false;
             self.ending_overview = false;
+            self.free_camera = false;
             changed
         } else {
-            let changed = self.overview || self.peek != Some(node_id);
+            let changed = self.overview || self.peek != Some(node_id) || self.free_camera;
             self.overview = false;
             self.ending_overview = false;
             self.peek = Some(node_id);
+            self.free_camera = false;
             changed
         }
     }
 
     /// Handle clicking empty canvas space during playback (clears peek).
     pub fn click_empty(&mut self) -> bool {
-        self.peek.take().is_some()
+        if self.peek.take().is_some() {
+            self.free_camera = false;
+            true
+        } else {
+            false
+        }
     }
 
     // =========================================================================
@@ -682,5 +736,65 @@ mod tests {
         player.next(&board); // step 3: n2
         assert_eq!(player.node_visual(&board, n0), NodePlayVisual::Revealed);
         assert_eq!(player.node_visual(&board, n2), NodePlayVisual::Current);
+    }
+
+    #[test]
+    fn free_camera_roam_reset_escape_and_chapter_jump() {
+        let board = sample_board();
+        let n0 = sample_node_id(0);
+        let future = sample_node_id(10);
+        let mut player = PlayerState::start(&board, 0).unwrap();
+
+        assert!(!player.free_camera);
+        assert!(!player.can_prev());
+
+        // Entering free camera does not reveal future nodes, enables prev-reset on step 0, and
+        // consumes one Esc before exiting playback mode.
+        player.enter_free_camera();
+        assert!(player.free_camera);
+        assert!(player.can_prev());
+        assert_eq!(player.node_visual(&board, future), NodePlayVisual::Hidden);
+        assert!(!player.click_empty()); // single empty click does not break free roaming
+        assert!(player.free_camera);
+        assert_eq!(player.escape(), EscapeOutcome::Handled);
+        assert!(!player.free_camera);
+        assert_eq!(player.escape(), EscapeOutcome::ExitPlayMode);
+
+        // Clicking the already-current card while in free camera smoothly snaps back.
+        player.enter_free_camera();
+        assert!(player.click_node(&board, n0));
+        assert!(!player.free_camera);
+
+        // Prev on step 0 resets free camera without underflowing.
+        player.enter_free_camera();
+        player.prev();
+        assert_eq!(player.step, 0);
+        assert!(!player.free_camera);
+
+        // Next clears free camera and advances normally.
+        player.enter_free_camera();
+        player.next(&board);
+        assert_eq!(player.step, 1);
+        assert!(!player.free_camera);
+
+        // Chapter jump lands on target step, clears overview/peek/free_camera, rejects out-of-range.
+        player.toggle_overview();
+        player.enter_free_camera();
+        assert!(!player.jump_to_step(&board, 999));
+        assert!(player.jump_to_step(&board, 4));
+        assert_eq!(player.step, 4);
+        assert!(!player.overview);
+        assert!(!player.free_camera);
+        assert_eq!(player.peek, None);
+
+        // Ending overview + free camera requires one Esc to re-center overview, then second Esc exits.
+        player.go_end(&board);
+        player.next(&board);
+        assert!(player.ending_overview);
+        player.enter_free_camera();
+        assert_eq!(player.escape(), EscapeOutcome::Handled);
+        assert!(!player.free_camera);
+        assert!(player.ending_overview);
+        assert_eq!(player.escape(), EscapeOutcome::ExitPlayMode);
     }
 }

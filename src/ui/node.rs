@@ -774,6 +774,32 @@ pub fn render_wire_preview_layer(
     .into_any_element()
 }
 
+/// Render the translucent accent marquee selection box (`Shift + drag empty`) in screen space.
+pub fn render_marquee_layer(rect_screen: Rect, accent: Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let quad_bounds = Bounds::new(
+                point(px(ox + rect_screen.x), px(oy + rect_screen.y)),
+                size(px(rect_screen.w.max(1.0)), px(rect_screen.h.max(1.0))),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: quad_bounds,
+                corner_radii: Corners::all(px(2.0)),
+                background: accent.opacity(0.10).into(),
+                border_widths: Edges::all(px(1.5)),
+                border_color: accent.opacity(0.85),
+                border_style: BorderStyle::Solid,
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_card_chrome_and_base(
     ox: f32,

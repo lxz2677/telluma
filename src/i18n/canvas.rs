@@ -170,6 +170,34 @@ impl Lang {
         }
     }
 
+    pub const fn sc_marquee_select(self) -> &'static str {
+        match self {
+            Self::Zh => "叠加框选元素",
+            Self::En => "Additive marquee select",
+        }
+    }
+
+    pub const fn sc_marquee_select_keys(self) -> &'static str {
+        match self {
+            Self::Zh => "Shift + 拖空白",
+            Self::En => "Shift + Drag",
+        }
+    }
+
+    pub const fn sc_search_board(self) -> &'static str {
+        match self {
+            Self::Zh => "画布内搜索",
+            Self::En => "Find on canvas",
+        }
+    }
+
+    pub const fn search_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "搜索画布内容…",
+            Self::En => "Search board…",
+        }
+    }
+
     pub const fn sc_hold_cmd(self) -> &'static str {
         match self {
             Self::Zh => "按住 ⌘",
@@ -237,6 +265,13 @@ impl Lang {
         match self {
             Self::Zh => "长按 F",
             Self::En => "Hold F",
+        }
+    }
+
+    pub const fn sc_play_zoom_reset(self) -> &'static str {
+        match self {
+            Self::Zh => "自由缩放 / 视角归位",
+            Self::En => "Zoom / reset view",
         }
     }
 

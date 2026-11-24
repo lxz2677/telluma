@@ -1,4 +1,6 @@
-//! Compact macOS-style floating playback control bar (HUD).
+//! Compact macOS-style floating playback control bar (HUD) and interactive top chapter progress bar.
+
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent, Window, div,
@@ -13,6 +15,10 @@ use super::icons::{
     icon_chapter_progress, icon_chevron_left, icon_chevron_right, icon_overview, icon_pencil,
 };
 
+/// Maximum step count that displays individual progress dots in the bottom HUD before collapsing
+/// into a compact progress capsule (prevents overflow on long decks and narrow windows).
+pub const HUD_DOTS_MAX_STEPS: usize = 24;
+
 /// Callbacks wired from [`super::CanvasView`] into the playback HUD controls.
 pub struct HudCallbacks {
     pub on_prev: Box<dyn Fn(&mut Window, &mut gpui::App)>,
@@ -20,10 +26,17 @@ pub struct HudCallbacks {
     pub on_overview: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_toggle_progress: Box<dyn Fn(&mut Window, &mut gpui::App)>,
     pub on_exit: Box<dyn Fn(&mut Window, &mut gpui::App)>,
-    pub on_hover: Box<dyn Fn(bool, &mut Window, &mut gpui::App)>,
+    pub on_reset_zoom: Box<dyn Fn(&mut Window, &mut gpui::App)>,
+    pub on_hover: Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>,
 }
 
-/// Render the sleek bottom-center playback bar and bottom-right zoom readout.
+/// Callbacks wired from [`super::CanvasView`] into the top chapter progress bar segments.
+pub struct ChapterProgressCallbacks {
+    pub on_jump: Rc<dyn Fn(usize, &mut Window, &mut gpui::App)>,
+    pub on_hover: Rc<dyn Fn(usize, bool, &mut Window, &mut gpui::App)>,
+}
+
+/// Render the sleek bottom-center playback bar and bottom-right clickable zoom readout.
 #[allow(clippy::too_many_arguments)]
 pub fn render_play_hud(
     player: &PlayerState,
@@ -42,30 +55,64 @@ pub fn render_play_hud(
         on_overview,
         on_toggle_progress,
         on_exit,
+        on_reset_zoom,
         on_hover,
     } = callbacks;
+    let on_hover_zoom = on_hover.clone();
 
     let can_prev = player.can_prev();
     let page_num = format!("{:02}", player.step + 1);
     let page_total = format!(" / {:02}", total_steps);
 
-    let dots: Vec<AnyElement> = (0..total_steps)
-        .map(|idx| {
-            let (width, color) = if idx == player.step {
-                (14.0, ui.accent)
-            } else if idx < player.step {
-                (5.0, ui.progress_done)
-            } else {
-                (5.0, ui.progress_todo)
-            };
-            div()
-                .w(px(width))
-                .h(px(5.0))
-                .rounded_full()
-                .bg(color)
-                .into_any_element()
-        })
-        .collect();
+    let progress_indicator: AnyElement = if total_steps <= HUD_DOTS_MAX_STEPS {
+        let dots: Vec<AnyElement> = (0..total_steps)
+            .map(|idx| {
+                let (width, color) = if idx == player.step {
+                    (14.0, ui.accent)
+                } else if idx < player.step {
+                    (5.0, ui.progress_done)
+                } else {
+                    (5.0, ui.progress_todo)
+                };
+                div()
+                    .w(px(width))
+                    .h(px(5.0))
+                    .rounded_full()
+                    .bg(color)
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(6.0))
+            .children(dots)
+            .into_any_element()
+    } else {
+        let frac = ((player.step + 1) as f32 / total_steps.max(1) as f32).clamp(0.0, 1.0);
+        div()
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(px(120.0))
+                    .h(px(5.0))
+                    .rounded_full()
+                    .bg(ui.progress_todo)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(frac))
+                            .rounded_full()
+                            .bg(ui.accent),
+                    ),
+            )
+            .into_any_element()
+    };
 
     let hud_shadows = vec![
         BoxShadow {
@@ -129,16 +176,8 @@ pub fn render_play_hud(
                 })
                 .child(icon_chevron_left(icon_size, ui.text)),
         )
-        // Progress dots
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .children(dots),
-        )
+        // Progress dots (<= 24 steps) or compact progress capsule (25+ steps)
+        .child(progress_indicator)
         // Compact page counter ("01 / 08")
         .child(
             div()
@@ -237,6 +276,33 @@ pub fn render_play_hud(
                 .child(icon_pencil(icon_size, ui.text)),
         );
 
+    let zoom_readout = div()
+        .id("hud-zoom")
+        .absolute()
+        .right(px(16.0))
+        .bottom(px(26.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .font_family(template.fonts.mono)
+        .text_size(px(11.0))
+        .cursor(CursorStyle::PointingHand)
+        .when(player.free_camera, |el| {
+            el.bg(ui.panel.opacity(0.92))
+                .border_1()
+                .border_color(ui.border)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui.accent)
+        })
+        .when(!player.free_camera, |el| el.text_color(ui.text_2))
+        .hover(move |s| s.bg(hover_bg))
+        .on_hover(move |hovered, window, cx| on_hover_zoom(*hovered, window, cx))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            on_reset_zoom(window, cx);
+        })
+        .child(format!("{zoom_percent}%"));
+
     div()
         .absolute()
         .left_0()
@@ -255,17 +321,8 @@ pub fn render_play_hud(
                 .justify_center()
                 .child(bar),
         )
-        // Bottom-right zoom percentage synced with HUD visibility
-        .child(
-            div()
-                .absolute()
-                .right(px(20.0))
-                .bottom(px(30.0))
-                .font_family(template.fonts.mono)
-                .text_size(px(11.0))
-                .text_color(ui.text_2)
-                .child(format!("{zoom_percent}%")),
-        )
+        // Bottom-right clickable zoom percentage synced with HUD visibility (click to reset view)
+        .child(zoom_readout)
         .into_any_element()
 }
 
@@ -274,13 +331,26 @@ pub fn render_play_hud(
 /// Strictly driven by `PlaybackProgressSnapshot` (only mounted when `board.show_progress == true`
 /// and at least one non-empty chapter exists):
 /// - Edge-to-edge ultra-thin segmented bar weighted by steps per chapter;
+/// - Hovering any segment thickens its track and previews its chapter title; clicking jumps right there;
 /// - Subtle indicator dot + active chapter title on the top-left, zero right-side numbers.
 pub fn render_play_chapter_progress(
     snapshot: &PlaybackProgressSnapshot,
     animated_fills: &[f32],
+    hovered_segment: Option<usize>,
+    ui: &UiTheme,
     template: &Template,
+    callbacks: ChapterProgressCallbacks,
 ) -> AnyElement {
     let pb = template.progress_bar;
+    let total_segs = snapshot.segments.len();
+
+    let tip_shadow = vec![BoxShadow {
+        color: gpui::black().opacity(if ui.mode.is_dark() { 0.36 } else { 0.10 }),
+        offset: point(px(0.0), px(4.0)),
+        blur_radius: px(12.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
 
     let mut tracks_row = div()
         .w_full()
@@ -290,6 +360,7 @@ pub fn render_play_chapter_progress(
         .gap(px(6.0));
 
     for (idx, seg) in snapshot.segments.iter().enumerate() {
+        let is_hovered = hovered_segment == Some(idx);
         let fill = animated_fills
             .get(idx)
             .copied()
@@ -300,9 +371,13 @@ pub fn render_play_chapter_progress(
         } else {
             pb.fill_done
         };
-        let track_h = if seg.is_active { 2.5 } else { 2.0 };
+        let track_h = if seg.is_active || is_hovered { 2.5 } else { 2.0 };
+        let start_step = seg.start_step;
+        let on_jump = callbacks.on_jump.clone();
+        let on_hover = callbacks.on_hover.clone();
 
-        let mut seg_track = div()
+        let track = div()
+            .w_full()
             .h(px(track_h))
             .rounded_full()
             .bg(pb.track)
@@ -314,10 +389,60 @@ pub fn render_play_chapter_progress(
                     .rounded_full()
                     .bg(fill_color),
             );
-        seg_track.style().flex_grow = Some(seg.step_count.max(1) as f32);
-        seg_track.style().flex_shrink = Some(1.0);
-        seg_track.style().flex_basis = Some(px(0.0).into());
-        tracks_row = tracks_row.child(seg_track);
+
+        let mut seg_hit = div()
+            .id(("play-cp-seg", idx))
+            .relative()
+            .py(px(8.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .cursor(CursorStyle::PointingHand)
+            .on_hover(move |hovered, window, cx| on_hover(idx, *hovered, window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_jump(start_step, window, cx);
+            })
+            .child(track);
+
+        if is_hovered && !seg.title.trim().is_empty() {
+            let pill = div()
+                .flex_shrink_0()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .bg(ui.panel.opacity(0.96))
+                .border_1()
+                .border_color(ui.border)
+                .shadow(tip_shadow.clone())
+                .font_family(template.fonts.sans)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui.text)
+                .whitespace_nowrap()
+                .child(seg.title.clone());
+
+            let tip_anchor = if idx == 0 {
+                div().absolute().top(px(20.0)).left_0().child(pill)
+            } else if idx + 1 == total_segs && total_segs > 1 {
+                div().absolute().top(px(20.0)).right_0().child(pill)
+            } else {
+                div()
+                    .absolute()
+                    .top(px(20.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(pill)
+            };
+            seg_hit = seg_hit.child(tip_anchor);
+        }
+
+        seg_hit.style().flex_grow = Some(seg.step_count.max(1) as f32);
+        seg_hit.style().flex_shrink = Some(1.0);
+        seg_hit.style().flex_basis = Some(px(0.0).into());
+        tracks_row = tracks_row.child(seg_hit);
     }
 
     let mut bar = div()
@@ -326,10 +451,9 @@ pub fn render_play_chapter_progress(
         .left_0()
         .right_0()
         .px(px(24.0))
-        .pt(px(12.0))
+        .pt(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(7.0))
         .child(tracks_row);
 
     if let Some(title) = &snapshot.active_title {

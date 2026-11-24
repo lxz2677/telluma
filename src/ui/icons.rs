@@ -81,6 +81,31 @@ pub fn icon_close(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Render a crisp magnifying-glass search icon.
+pub fn icon_search(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        let cx = 10.5_f32;
+        let cy = 10.5_f32;
+        let r = 5.8_f32;
+        let steps = 20;
+        for i in 0..=steps {
+            let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+            let p = norm(b, cx + r * a.cos(), cy + r * a.sin());
+            if i == 0 {
+                pb.move_to(p);
+            } else {
+                pb.line_to(p);
+            }
+        }
+        pb.move_to(norm(b, 14.8, 14.8));
+        pb.line_to(norm(b, 19.2, 19.2));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Render a clean `✓` confirmation checkmark icon.
 pub fn icon_check(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {

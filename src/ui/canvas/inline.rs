@@ -137,7 +137,7 @@ impl CanvasView {
             tf
         });
         let sub = cx.subscribe_in(&field, window, |this, _tf, ev, window, cx| match ev {
-            TextFieldEvent::SubmitEnter => {
+            TextFieldEvent::SubmitEnter | TextFieldEvent::SubmitShiftEnter => {
                 this.commit_order_edit(window, cx);
             }
             TextFieldEvent::CommitEdit => {
@@ -243,7 +243,7 @@ impl CanvasView {
                 TextFieldEvent::Changed(_) => {
                     view.sync_inline_edit_to_store(cx);
                 }
-                TextFieldEvent::SubmitEnter => {
+                TextFieldEvent::SubmitEnter | TextFieldEvent::SubmitShiftEnter => {
                     if let Some(next) = &next_focus {
                         let fh = next.read(cx).focus_handle(cx);
                         window.focus(&fh, cx);
@@ -265,6 +265,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.commit_inline_edit(window, cx);
+        self.search = None;
         self.active_menu = None;
         self.order_drag = None;
         self.drag = None;
@@ -444,6 +445,7 @@ impl CanvasView {
             return;
         }
         self.commit_inline_edit(window, cx);
+        self.search = None;
         self.active_menu = None;
         self.order_drag = None;
         self.drag = None;
@@ -541,6 +543,7 @@ impl CanvasView {
             return;
         };
         self.commit_inline_edit(window, cx);
+        self.search = None;
         self.active_menu = None;
         self.order_drag = None;
         self.drag = None;

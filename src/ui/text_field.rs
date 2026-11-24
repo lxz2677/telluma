@@ -38,6 +38,7 @@ actions!(
         TfHome,
         TfEnd,
         TfEnter,
+        TfShiftEnter,
         TfTab,
         TfShiftTab,
         TfPaste,
@@ -67,6 +68,7 @@ pub fn register_text_field_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-right", TfEnd, Some("TextField")),
         KeyBinding::new("end", TfEnd, Some("TextField")),
         KeyBinding::new("enter", TfEnter, Some("TextField")),
+        KeyBinding::new("shift-enter", TfShiftEnter, Some("TextField")),
         KeyBinding::new("tab", TfTab, Some("TextField")),
         KeyBinding::new("shift-tab", TfShiftTab, Some("TextField")),
         KeyBinding::new("cmd-v", TfPaste, Some("TextField")),
@@ -91,6 +93,7 @@ pub enum EnterMode {
 pub enum TextFieldEvent {
     Changed(String),
     SubmitEnter,
+    SubmitShiftEnter,
     CommitEdit,
 }
 
@@ -570,6 +573,20 @@ impl TextField {
         }
     }
 
+    fn on_shift_enter(&mut self, _: &TfShiftEnter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
+        match self.cfg.enter_mode {
+            EnterMode::Newline => {
+                self.replace_text_in_range(None, "\n", window, cx);
+            }
+            EnterMode::EmitEvent => {
+                cx.emit(TextFieldEvent::SubmitShiftEnter);
+            }
+        }
+    }
+
     fn on_tab(&mut self, _: &TfTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_some() {
             return;
@@ -895,6 +912,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::on_home))
             .on_action(cx.listener(Self::on_end))
             .on_action(cx.listener(Self::on_enter))
+            .on_action(cx.listener(Self::on_shift_enter))
             .on_action(cx.listener(Self::on_tab))
             .on_action(cx.listener(Self::on_shift_tab))
             .on_action(cx.listener(Self::on_paste))

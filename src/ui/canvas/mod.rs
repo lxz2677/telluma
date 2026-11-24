@@ -33,16 +33,17 @@ use crate::engine::{
     DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, DocumentSession, EditTool, EdgeGeometry,
     EdgePlayVisual, EditorState, EscapeOutcome, ExternalChangeStatus, HitTarget, HtmlExportOptions,
     PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
-    Selectable, Size2, SnapGuide, active_port_source, are_nodes_connected_chain,
-    are_nodes_in_same_step, classify_pasted_text, compute_align_deltas,
+    SearchMatch, SearchTarget, Selectable, Size2, SnapGuide, active_port_source,
+    are_nodes_connected_chain, are_nodes_in_same_step, classify_pasted_text, compute_align_deltas,
     compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
-    compute_snap, decode_base64, default_documents_dir, default_free_for_tool,
-    default_node_for_tool, display_name_from_path, ensure_html_extension, ensure_telluma_extension,
-    expand_item_group, extract_clipboard_payload, highlight_code_lines, hit_test, is_draft_path,
+    compute_snap,
+    decode_base64, default_documents_dir, default_free_for_tool, default_node_for_tool,
+    display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
+    extract_clipboard_payload, highlight_code_lines, hit_test, hit_test_marquee, is_draft_path,
     is_supported_image_extension, load_archive, lock_group_anchor_node, lock_group_bounds,
-    node_port_world_pos, parse_clipboard_payload, point_in_rotated_rect, read_disk_fingerprint,
-    rename_board_file_for, save_archive, selection_shared_group, suggested_html_filename_for,
-    write_board_html,
+    merge_additive_selection, node_port_world_pos, parse_clipboard_payload, point_in_rotated_rect,
+    read_disk_fingerprint, rename_board_file_for, save_archive, search_board,
+    selection_shared_group, suggested_html_filename_for, write_board_html,
 };
 use crate::i18n::Lang;
 use crate::model::{
@@ -63,8 +64,9 @@ use super::edit_chrome::{
     render_floating_toolbar, render_popup_menu, render_tool_strip,
 };
 use super::icons::{
-    decode_icon_file, icon_close, icon_minus, icon_moon, icon_platform, icon_play, icon_plus,
-    icon_redo, icon_settings, icon_sun, icon_undo, render_icon_image,
+    decode_icon_file, icon_chevron_left, icon_chevron_right, icon_close, icon_minus, icon_moon,
+    icon_platform, icon_play, icon_plus, icon_redo, icon_search, icon_settings, icon_sun,
+    icon_undo, render_icon_image,
 };
 use super::inline_editor::{
     InlineEditFields, InlineEditSession, make_inline_field_config, markdown_card_metrics,
@@ -72,8 +74,8 @@ use super::inline_editor::{
 };
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
-    render_ports_layer, render_resize_affordance_layer, render_snap_guides_layer,
-    render_wire_preview_layer,
+    render_marquee_layer, render_ports_layer, render_resize_affordance_layer,
+    render_snap_guides_layer, render_wire_preview_layer,
 };
 use super::order_panel::{
     ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
@@ -82,7 +84,9 @@ use super::order_panel::{
     render_order_toggle_pill, render_revisit_pick_cursor,
 };
 use super::play_anim::PlayAnimState;
-use super::play_hud::{HudCallbacks, render_play_chapter_progress, render_play_hud};
+use super::play_hud::{
+    ChapterProgressCallbacks, HudCallbacks, render_play_chapter_progress, render_play_hud,
+};
 use super::settings_window::SettingsTab;
 use super::text_field::{
     EnterMode, TextField, TextFieldConfig, TextFieldEvent, register_text_field_keybindings,
@@ -127,6 +131,7 @@ actions!(
         EditDuplicate,
         EditDelete,
         SelectAll,
+        OpenSearch,
         EditEscape,
         EditText,
         ToolSelect,
@@ -144,6 +149,9 @@ actions!(
         PlayHome,
         PlayEnd,
         PlayEscape,
+        PlayZoomIn,
+        PlayZoomOut,
+        PlayResetCamera,
     ]
 );
 
@@ -159,6 +167,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("shift-cmd-e", ExportHtml, Some("Canvas")),
         KeyBinding::new("alt-cmd-r", ResizeMax16By9, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
+        KeyBinding::new("cmd-f", OpenSearch, Some("Canvas")),
         // Edit mode
         KeyBinding::new("cmd-=", ZoomIn, Some("Edit")),
         KeyBinding::new("cmd-+", ZoomIn, Some("Edit")),
@@ -199,6 +208,15 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("home", PlayHome, Some("Play")),
         KeyBinding::new("end", PlayEnd, Some("Play")),
         KeyBinding::new("escape", PlayEscape, Some("Play")),
+        KeyBinding::new("=", PlayZoomIn, Some("Play")),
+        KeyBinding::new("+", PlayZoomIn, Some("Play")),
+        KeyBinding::new("cmd-=", PlayZoomIn, Some("Play")),
+        KeyBinding::new("cmd-+", PlayZoomIn, Some("Play")),
+        KeyBinding::new("-", PlayZoomOut, Some("Play")),
+        KeyBinding::new("_", PlayZoomOut, Some("Play")),
+        KeyBinding::new("cmd--", PlayZoomOut, Some("Play")),
+        KeyBinding::new("0", PlayResetCamera, Some("Play")),
+        KeyBinding::new("cmd-0", PlayResetCamera, Some("Play")),
     ]);
 }
 
@@ -206,6 +224,13 @@ pub fn register_canvas_keybindings(cx: &mut App) {
 enum DragSession {
     /// Dragging empty canvas space pans the viewport.
     Pan { last_screen: Point<Pixels> },
+    /// `Shift + dragging` empty canvas space draws an additive intersecting marquee selection box.
+    Marquee {
+        start_screen: Point<Pixels>,
+        current_screen: Point<Pixels>,
+        base_selected: Vec<Selectable>,
+        started: bool,
+    },
     /// Dragging selected nodes/frees moves them together with alignment snapping.
     MoveSelection {
         start_screen: Point<Pixels>,
@@ -256,6 +281,25 @@ enum ActiveMenu {
     },
 }
 
+/// Active floating edit-mode canvas search bar state (`⌘F`).
+struct CanvasSearchState {
+    field: Entity<TextField>,
+    _subs: Vec<Subscription>,
+    query: String,
+    matches: Vec<SearchMatch>,
+    active_index: usize,
+}
+
+/// Active left-button gesture in playback mode (distinguishes drag-to-pan from card/link click).
+struct PlayDragState {
+    start_screen: Point<Pixels>,
+    last_screen: Point<Pixels>,
+    dragging: bool,
+    hit_node: Option<NodeId>,
+    hit_link: Option<String>,
+    was_preview_all: bool,
+}
+
 /// Active playback runtime state (present only while in playback mode).
 struct PlayRuntime {
     player: PlayerState,
@@ -267,6 +311,8 @@ struct PlayRuntime {
     f_hold_triggered: bool,
     f_hold_task: Option<Task<()>>,
     hovering_clickable_node: bool,
+    drag: Option<PlayDragState>,
+    hovered_chapter: Option<usize>,
 }
 
 /// Decoded GPU texture + natural pixel dimensions for one embedded `.telluma` image asset.
@@ -342,6 +388,8 @@ pub struct CanvasView {
     _toast_timer: Option<Task<()>>,
     /// Active inline board-title rename field mounted inside the top titlebar.
     title_rename_field: Option<(Entity<TextField>, Vec<Subscription>)>,
+    /// Active floating canvas search bar (`⌘F`, edit mode only).
+    search: Option<CanvasSearchState>,
     /// Whether the per-canvas signature settings popover is open (edit mode only).
     signature_popover_open: bool,
     /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
@@ -433,6 +481,7 @@ impl CanvasView {
             toast_message: None,
             _toast_timer: None,
             title_rename_field: None,
+            search: None,
             signature_popover_open: false,
             shortcuts_modal_open: false,
             export_modal_open: false,
@@ -449,6 +498,12 @@ impl CanvasView {
         if let Some(settings_store) = global_settings(cx) {
             let sub = cx.observe(&settings_store, |this, _, cx| {
                 this.sync_signature_custom_icons(cx);
+                let lang = current_lang(cx);
+                if let Some(search) = &this.search {
+                    search.field.update(cx, |f, cx| {
+                        f.set_placeholder(lang.search_placeholder(), cx);
+                    });
+                }
                 if this.play.is_some() {
                     let always_hide = global_settings(cx)
                         .is_some_and(|s| s.read(cx).settings().playback.always_hide_cursor);
@@ -488,6 +543,18 @@ impl CanvasView {
                             next_ui.accent,
                             next_ui.control_bg,
                             next_ui.accent,
+                            cx,
+                        );
+                    });
+                }
+                if let Some(search) = &this.search {
+                    search.field.update(cx, |f, cx| {
+                        f.update_colors(
+                            next_ui.text,
+                            next_ui.text_3,
+                            next_ui.accent,
+                            gpui::transparent_black(),
+                            gpui::transparent_black(),
                             cx,
                         );
                     });
@@ -551,7 +618,7 @@ impl CanvasView {
             tf
         });
         let sub = cx.subscribe_in(&field, window, |this, _tf, ev, window, cx| match ev {
-            TextFieldEvent::SubmitEnter => {
+            TextFieldEvent::SubmitEnter | TextFieldEvent::SubmitShiftEnter => {
                 this.commit_title_rename(window, cx);
             }
             TextFieldEvent::CommitEdit => {
@@ -675,6 +742,13 @@ impl CanvasView {
             );
             self.edge_cache = compute_edges(self.store.board(), &self.node_rects_cache);
             self.editor.prune_missing(self.store.board());
+            if let Some(search) = &mut self.search {
+                let prev_target = search.matches.get(search.active_index).map(|m| m.target);
+                search.matches = search_board(self.store.board(), &search.query);
+                search.active_index = prev_target
+                    .and_then(|t| search.matches.iter().position(|m| m.target == t))
+                    .unwrap_or(0);
+            }
             self.caches_rev = rev;
         }
     }
@@ -722,20 +796,14 @@ impl CanvasView {
         }
     }
 
-    /// Smoothly fly the edit-mode camera (`600ms`) so `node_ids` occupy ~60% of the visible canvas.
-    fn focus_nodes_in_edit_mode(
+    /// Smoothly fly the edit-mode camera so `bounds` occupies ~60% of the visible canvas.
+    fn focus_bounds_in_edit_mode(
         &mut self,
-        node_ids: &[NodeId],
+        bounds: Rect,
+        duration_secs: f64,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(bounds) = Rect::union_all(
-            node_ids
-                .iter()
-                .filter_map(|id| self.node_rects_cache.get(id).copied()),
-        ) else {
-            return;
-        };
         let viewport = Self::viewport_size2(window);
         let left_inset = if self.order_panel_open {
             ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0
@@ -758,10 +826,199 @@ impl CanvasView {
             target,
             viewport,
             now,
-            0.60,
+            duration_secs,
             self.template.motion.camera_easing,
         );
         cx.notify();
+    }
+
+    /// Smoothly fly the edit-mode camera (`600ms`) so `node_ids` occupy ~60% of the visible canvas.
+    fn focus_nodes_in_edit_mode(
+        &mut self,
+        node_ids: &[NodeId],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds) = Rect::union_all(
+            node_ids
+                .iter()
+                .filter_map(|id| self.node_rects_cache.get(id).copied()),
+        ) else {
+            return;
+        };
+        self.focus_bounds_in_edit_mode(bounds, 0.60, window, cx);
+    }
+
+    pub(super) fn on_open_search(
+        &mut self,
+        _: &OpenSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search(window, cx);
+    }
+
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            return;
+        }
+        if let Some(search) = &self.search {
+            let field = search.field.clone();
+            field.update(cx, |f, cx| f.select_all(cx));
+            let fh = field.focus_handle(cx);
+            window.focus(&fh, cx);
+            cx.notify();
+            return;
+        }
+
+        self.commit_title_rename(window, cx);
+        self.commit_order_edit(window, cx);
+        self.commit_inline_edit(window, cx);
+        self.active_menu = None;
+        self.signature_popover_open = false;
+        self.revisit_pick_after = None;
+        self.revisit_hover_node = None;
+
+        let ui = self.ui_theme;
+        let lang = current_lang(cx);
+        let cfg = TextFieldConfig {
+            placeholder: lang.search_placeholder().into(),
+            multiline: false,
+            enter_mode: EnterMode::EmitEvent,
+            tab_spaces: None,
+            font_family: ".SystemUIFont",
+            font_size_px: 13.0,
+            font_weight: FontWeight::NORMAL,
+            line_height_ratio: 1.3,
+            text_color: ui.text,
+            placeholder_color: ui.text_3,
+            accent_color: ui.accent,
+            borderless: true,
+            field_bg: gpui::transparent_black(),
+            field_border: gpui::transparent_black(),
+            wrap_width_px: None,
+            markdown_theme: None,
+        };
+        let field = cx.new(|cx| TextField::new(String::new(), cfg, cx));
+        let sub = cx.subscribe_in(&field, window, |this, _tf, ev, window, cx| match ev {
+            TextFieldEvent::Changed(q) => {
+                this.update_search_query(q.clone(), window, cx);
+            }
+            TextFieldEvent::SubmitEnter => {
+                this.step_search_match(1, window, cx);
+            }
+            TextFieldEvent::SubmitShiftEnter => {
+                this.step_search_match(-1, window, cx);
+            }
+            TextFieldEvent::CommitEdit => {
+                this.close_search(window, cx);
+            }
+        });
+        let fh = field.focus_handle(cx);
+        self.search = Some(CanvasSearchState {
+            field,
+            _subs: vec![sub],
+            query: String::new(),
+            matches: Vec::new(),
+            active_index: 0,
+        });
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn update_search_query(
+        &mut self,
+        query: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let matches = search_board(self.store.board(), &query);
+        let target_to_focus = if let Some(search) = &mut self.search {
+            let prev_target = search.matches.get(search.active_index).map(|m| m.target);
+            search.query = query;
+            search.matches = matches;
+            if search.matches.is_empty() {
+                search.active_index = 0;
+                None
+            } else if let Some(idx) = prev_target
+                .and_then(|t| search.matches.iter().position(|m| m.target == t))
+            {
+                search.active_index = idx;
+                None
+            } else {
+                search.active_index = 0;
+                Some(search.matches[0].target)
+            }
+        } else {
+            None
+        };
+        if let Some(target) = target_to_focus {
+            self.focus_search_target(target, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn step_search_match(
+        &mut self,
+        delta: isize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if let Some(search) = &mut self.search {
+            let len = search.matches.len();
+            if len == 0 {
+                return;
+            }
+            let next = ((search.active_index as isize + delta).rem_euclid(len as isize)) as usize;
+            search.active_index = next;
+            search.matches[next].target
+        } else {
+            return;
+        };
+        self.focus_search_target(target, window, cx);
+    }
+
+    fn focus_search_target(
+        &mut self,
+        target: SearchTarget,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.set_tool(EditTool::Select);
+        let bounds = match target {
+            SearchTarget::Node(nid) => {
+                let grp = expand_item_group(self.store.board(), Selectable::Node(nid));
+                self.editor.select_many(grp);
+                self.node_rects_cache.get(&nid).copied()
+            }
+            SearchTarget::Free(fid) => {
+                let grp = expand_item_group(self.store.board(), Selectable::Free(fid));
+                self.editor.select_many(grp);
+                self.store
+                    .board()
+                    .free(fid)
+                    .map(|f| Rect::new(f.x, f.y, f.w.max(120.0), f.h.max(44.0)))
+            }
+            SearchTarget::Edge(eid) => {
+                self.editor.select_edge(eid);
+                self.edge_cache.iter().find(|g| g.edge_id == eid).map(|g| {
+                    Rect::new(g.label_center.x - 140.0, g.label_center.y - 80.0, 280.0, 160.0)
+                })
+            }
+        };
+        if let Some(rect) = bounds {
+            self.focus_bounds_in_edit_mode(rect, 0.42, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn is_dragging_selection(&self) -> bool {

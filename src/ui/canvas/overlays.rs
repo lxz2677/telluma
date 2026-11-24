@@ -3,6 +3,175 @@
 use super::*;
 
 impl CanvasView {
+    /// Render the lightweight top-center floating canvas search bar (`⌘F`, edit mode only).
+    pub(super) fn render_search_bar_overlay(
+        &self,
+        viewport: Size2,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let search = self.search.as_ref()?;
+        let ui = self.ui_theme;
+        let hover_bg = ui.hover;
+        let has_query = !search.query.trim().is_empty();
+        let total = search.matches.len();
+        let can_step = total > 1;
+        let bar_w = 344.0_f32;
+        let bar_left = ((viewport.w - bar_w) * 0.5).max(16.0);
+        let bar_shadow = vec![
+            BoxShadow {
+                color: gpui::black().opacity(0.06),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: gpui::black().opacity(0.12),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ];
+
+        let mut bar = div()
+            .id("canvas-search-bar")
+            .absolute()
+            .top(px(30.0))
+            .left(px(bar_left))
+            .w(px(bar_w))
+            .h(px(36.0))
+            .px(px(10.0))
+            .rounded(px(10.0))
+            .bg(ui.panel.opacity(0.96))
+            .border_1()
+            .border_color(ui.border)
+            .shadow(bar_shadow)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(icon_search(14.0, ui.text_3)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(40.0))
+                    .overflow_hidden()
+                    .child(search.field.clone()),
+            );
+
+        if has_query {
+            let count_text = if total == 0 {
+                "0 / 0".to_string()
+            } else {
+                format!("{} / {}", search.active_index + 1, total)
+            };
+            bar = bar.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .font_family(self.template.fonts.mono)
+                    .text_size(px(11.0))
+                    .text_color(if total == 0 { ui.text_3 } else { ui.text_2 })
+                    .whitespace_nowrap()
+                    .child(count_text),
+            );
+        }
+
+        bar = bar
+            .child(
+                div()
+                    .id("canvas-search-prev")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if can_step { 1.0 } else { 0.3 })
+                    .cursor(if can_step {
+                        CursorStyle::PointingHand
+                    } else {
+                        CursorStyle::Arrow
+                    })
+                    .when(can_step, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if can_step {
+                                this.step_search_match(-1, window, cx);
+                            }
+                        }),
+                    )
+                    .child(icon_chevron_left(13.0, ui.text_2)),
+            )
+            .child(
+                div()
+                    .id("canvas-search-next")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if can_step { 1.0 } else { 0.3 })
+                    .cursor(if can_step {
+                        CursorStyle::PointingHand
+                    } else {
+                        CursorStyle::Arrow
+                    })
+                    .when(can_step, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if can_step {
+                                this.step_search_match(1, window, cx);
+                            }
+                        }),
+                    )
+                    .child(icon_chevron_right(13.0, ui.text_2)),
+            )
+            .child(
+                div()
+                    .id("canvas-search-close")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_search(window, cx);
+                        }),
+                    )
+                    .child(icon_close(12.5, ui.text_2)),
+            );
+
+        Some(bar)
+    }
+
     /// Toggle the centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键`).
     pub fn toggle_shortcuts_modal(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.active_menu = None;
@@ -432,10 +601,12 @@ impl CanvasView {
         };
 
         let lang = current_lang(cx);
-        let edit_rows: [(&str, &str); 11] = [
+        let edit_rows: [(&str, &str); 13] = [
             (lang.sc_select_tool(), "V"),
             (lang.sc_new_cards(), "T / I / C / S"),
             (lang.sc_edit_card(), "⏎ (⌘⏎)"),
+            (lang.sc_marquee_select(), lang.sc_marquee_select_keys()),
+            (lang.sc_search_board(), "⌘F"),
             (lang.sc_connect_order(), "L"),
             (lang.sc_group_step(), "G"),
             (lang.sc_lock_group(), "⌘G / ⇧⌘G"),
@@ -446,13 +617,14 @@ impl CanvasView {
             (lang.sc_disable_snap(), lang.sc_hold_cmd()),
         ];
 
-        let play_rows: [(&str, &str); 8] = [
+        let play_rows: [(&str, &str); 9] = [
             (lang.sc_play_start(), "⌘⏎"),
             (lang.sc_play_selected(), "⌥⌘⏎"),
             (lang.sc_next_step(), lang.sc_next_step_keys()),
             (lang.sc_prev_step(), "← / ⌫"),
             (lang.sc_toggle_overview(), lang.sc_tap_f()),
             (lang.sc_hold_overview(), lang.sc_hold_f()),
+            (lang.sc_play_zoom_reset(), "+ / − / 0"),
             (lang.sc_home_end(), "Home / End"),
             (lang.sc_exit_play(), "Esc"),
         ];

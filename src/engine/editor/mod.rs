@@ -4,10 +4,12 @@
 
 mod factory;
 mod hit_test;
+mod search;
 mod snap;
 
 pub use factory::*;
 pub use hit_test::*;
+pub use search::*;
 pub use snap::*;
 
 use std::collections::{HashMap, HashSet};
@@ -941,5 +943,91 @@ mod tests {
         assert!((ox).abs() < 0.01 && (oy).abs() < 0.01 && (dw - 400.0).abs() < 0.01 && (dh - 200.0).abs() < 0.01);
         let (ox2, oy2, dw2, dh2) = aspect_fit_rect(400.0, 200.0, 500.0, 500.0);
         assert!((ox2 - 100.0).abs() < 0.01 && (oy2).abs() < 0.01 && (dw2 - 200.0).abs() < 0.01 && (dh2 - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn marquee_selection_intersects_edges_skips_enclosing_frame_interior_and_merges_additively() {
+        let mut board = sample_board();
+        let rects = crate::engine::node_rects_from_min_h(&board);
+        // Frame 100 encloses nodes 2, 3, 4 ("三件套").
+        let frame_id = sample_free_id(100);
+        let n2 = sample_node_id(2);
+        let n3 = sample_node_id(3);
+        let n0 = sample_node_id(0);
+        let r2 = rects[&n2];
+
+        // 1. Marquee drawn strictly inside Frame 100 touching only n2's edge hits n2 without grabbing Frame 100.
+        let inner_marquee = Rect::new(r2.x - 10.0, r2.y - 10.0, 20.0, 20.0);
+        let inner_hits = hit_test_marquee(&board, &rects, inner_marquee);
+        assert_eq!(inner_hits, vec![Selectable::Node(n2)]);
+
+        // 2. Additive merge keeps pre-existing selection n0 in original order and appends n2.
+        let merged = merge_additive_selection(&[Selectable::Node(n0)], &inner_hits);
+        assert_eq!(merged, vec![Selectable::Node(n0), Selectable::Node(n2)]);
+
+        // 3. Marquee crossing Frame 100's left border grabs Frame 100 as well.
+        let frame = board.free(frame_id).unwrap();
+        let border_marquee = Rect::new(frame.x - 20.0, frame.y + 40.0, 35.0, 40.0);
+        let border_hits = hit_test_marquee(&board, &rects, border_marquee);
+        assert!(border_hits.contains(&Selectable::Free(frame_id)));
+
+        // 4. Touching one member of a locked group pulls in the entire locked group.
+        let gid = uuid::Uuid::new_v4();
+        board.nodes.iter_mut().find(|n| n.id == n2).unwrap().group_id = Some(gid);
+        board.nodes.iter_mut().find(|n| n.id == n3).unwrap().group_id = Some(gid);
+        let group_hits = hit_test_marquee(&board, &rects, inner_marquee);
+        assert!(group_hits.contains(&Selectable::Node(n2)));
+        assert!(group_hits.contains(&Selectable::Node(n3)));
+    }
+
+    #[test]
+    fn search_board_matches_cards_code_frees_and_edges_in_step_order() {
+        let board = sample_board();
+
+        // Empty / whitespace query yields no matches.
+        assert!(search_board(&board, "   ").is_empty());
+
+        // Case-insensitive search matches code card by filename / language / code body.
+        let code_hits = search_board(&board, "tools.ts");
+        assert_eq!(
+            code_hits,
+            vec![SearchMatch {
+                target: SearchTarget::Node(sample_node_id(9))
+            }]
+        );
+
+        // Multi-token search matches a card containing all tokens regardless of case.
+        let multi = search_board(&board, "typescript tools");
+        assert!(
+            multi
+                .iter()
+                .any(|m| m.target == SearchTarget::Node(sample_node_id(9)))
+        );
+
+        // Frame title and Label text match as Free targets.
+        let frame_hits = search_board(&board, "三块拼图");
+        assert!(
+            frame_hits
+                .iter()
+                .any(|m| m.target == SearchTarget::Free(sample_free_id(100)))
+        );
+        let label_hits = search_board(&board, "拼回去");
+        assert!(
+            label_hits
+                .iter()
+                .any(|m| m.target == SearchTarget::Free(sample_free_id(101)))
+        );
+
+        // Matches spanning multiple steps are ordered by playback step rank (nodes before frees/edges).
+        let broad = search_board(&board, "Agent");
+        let node_ranks: Vec<usize> = broad
+            .iter()
+            .filter_map(|m| match m.target {
+                SearchTarget::Node(nid) => board.rank(nid),
+                _ => None,
+            })
+            .collect();
+        assert!(!node_ranks.is_empty());
+        assert!(node_ranks.windows(2).all(|w| w[0] <= w[1]));
     }
 }

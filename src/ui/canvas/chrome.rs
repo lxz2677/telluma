@@ -492,6 +492,7 @@ impl CanvasView {
             Some(DragSession::ConnectWire { started: true, .. })
         );
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
+        let is_marqueeing = matches!(self.drag, Some(DragSession::Marquee { started: true, .. }));
         if self.play.is_some()
             || self.inline_edit.is_some()
             || self.active_menu.is_some()
@@ -501,6 +502,7 @@ impl CanvasView {
             || is_resizing
             || is_wiring
             || is_panning
+            || is_marqueeing
         {
             return None;
         }

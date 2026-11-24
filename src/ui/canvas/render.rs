@@ -19,12 +19,21 @@ impl Render for CanvasView {
             let prev_viewport = self.last_viewport;
             self.last_viewport = viewport;
             if let Some(play) = &self.play {
-                let target = play.player.target_camera(
-                    self.store.board(),
-                    &self.node_rects_cache,
-                    viewport,
-                );
-                self.camera.snap_to(target);
+                if play.player.free_camera {
+                    let now = self.now_secs();
+                    let rescaled = self
+                        .camera
+                        .sample(now)
+                        .scale_for_viewport_resize(prev_viewport, viewport);
+                    self.camera.snap_to(rescaled);
+                } else {
+                    let target = play.player.target_camera(
+                        self.store.board(),
+                        &self.node_rects_cache,
+                        viewport,
+                    );
+                    self.camera.snap_to(target);
+                }
             } else {
                 let now = self.now_secs();
                 let rescaled = self
@@ -61,6 +70,7 @@ impl Render for CanvasView {
         let grid_opacity = cam.dot_grid().opacity;
         let zoom_percent = (cam.s * 100.0).round() as i32;
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
+        let is_marqueeing = matches!(self.drag, Some(DragSession::Marquee { started: true, .. }));
         let is_dragging_cards = self.is_dragging_selection();
         let is_inline_editing = self.inline_edit.is_some()
             || self.title_rename_field.is_some()
@@ -439,8 +449,31 @@ impl Render for CanvasView {
             None
         };
 
+        let marquee_layer = if !is_playing
+            && let Some(DragSession::Marquee {
+                start_screen,
+                current_screen,
+                started: true,
+                ..
+            }) = self.drag
+        {
+            let rect_screen = Rect::from_points(
+                Point2::new(f32::from(start_screen.x), f32::from(start_screen.y)),
+                Point2::new(f32::from(current_screen.x), f32::from(current_screen.y)),
+            );
+            Some(render_marquee_layer(rect_screen, accent))
+        } else {
+            None
+        };
+
         let cursor = if is_playing {
             if self
+                .play
+                .as_ref()
+                .is_some_and(|p| p.drag.as_ref().is_some_and(|d| d.dragging))
+            {
+                CursorStyle::ClosedHand
+            } else if self
                 .play
                 .as_ref()
                 .is_some_and(|p| p.hovering_clickable_node)
@@ -457,6 +490,7 @@ impl Render for CanvasView {
         } else if self.revisit_pick_after.is_some()
             || self.editor.tool.is_creation_tool()
             || is_wiring
+            || is_marqueeing
             || self.editor.hovered_port.is_some()
         {
             CursorStyle::Crosshair
@@ -466,11 +500,16 @@ impl Render for CanvasView {
             CursorStyle::Arrow
         };
 
+        let search_focused = self
+            .search
+            .as_ref()
+            .is_some_and(|s| s.field.focus_handle(cx).is_focused(window));
+
         let mut root = div()
             .id("telluma-canvas-root")
             .key_context(if is_playing {
                 "Canvas Play"
-            } else if is_inline_editing {
+            } else if is_inline_editing || search_focused {
                 "Canvas"
             } else {
                 "Canvas Edit"
@@ -503,6 +542,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_edit_duplicate))
             .on_action(cx.listener(Self::on_edit_delete))
             .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_open_search))
             .on_action(cx.listener(Self::on_edit_escape))
             .on_action(cx.listener(Self::on_edit_text))
             .on_action(cx.listener(Self::on_tool_select))
@@ -520,6 +560,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_play_home))
             .on_action(cx.listener(Self::on_play_end))
             .on_action(cx.listener(Self::on_play_escape))
+            .on_action(cx.listener(Self::on_play_zoom_in))
+            .on_action(cx.listener(Self::on_play_zoom_out))
+            .on_action(cx.listener(Self::on_play_reset_camera))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -563,6 +606,9 @@ impl Render for CanvasView {
         }
         if let Some(wire) = wire_preview_layer {
             root = root.child(wire);
+        }
+        if let Some(marquee) = marquee_layer {
+            root = root.child(marquee);
         }
         if !is_playing
             && let Some(session) = &self.inline_edit
@@ -617,10 +663,38 @@ impl Render for CanvasView {
                     .iter()
                     .map(|seg| play.anim.chapter_fill(seg.id, seg.fill, now, &motion))
                     .collect();
+                let cp_jump_entity = cx.entity().downgrade();
+                let cp_hover_entity = cx.entity().downgrade();
                 root = root.child(render_play_chapter_progress(
                     &progress_snap,
                     &anim_fills,
+                    play.hovered_chapter,
+                    &self.ui_theme,
                     &self.template,
+                    ChapterProgressCallbacks {
+                        on_jump: Rc::new(move |start_step, window, cx| {
+                            let _ = cp_jump_entity.update(cx, |view, cx| {
+                                view.jump_to_play_step(start_step, window, cx);
+                            });
+                        }),
+                        on_hover: Rc::new(move |seg_idx, hovered, _window, cx| {
+                            let _ = cp_hover_entity.update(cx, |view, cx| {
+                                if let Some(p) = &mut view.play {
+                                    let next = if hovered {
+                                        Some(seg_idx)
+                                    } else if p.hovered_chapter == Some(seg_idx) {
+                                        None
+                                    } else {
+                                        p.hovered_chapter
+                                    };
+                                    if p.hovered_chapter != next {
+                                        p.hovered_chapter = next;
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        }),
+                    },
                 ));
             }
             let hud_op = play.anim.hud_opacity(now, &motion);
@@ -631,6 +705,7 @@ impl Render for CanvasView {
                 let entity_over = entity.clone();
                 let entity_prog = entity.clone();
                 let entity_exit = entity.clone();
+                let entity_reset = entity.clone();
                 let entity_hover = entity;
 
                 let has_chapters = board.has_effective_chapters();
@@ -648,7 +723,9 @@ impl Render for CanvasView {
                     HudCallbacks {
                         on_prev: Box::new(move |window, cx| {
                             let _ = entity_prev.update(cx, |view, cx| {
-                                if let Some(p) = &mut view.play {
+                                if let Some(p) = &mut view.play
+                                    && p.player.can_prev()
+                                {
                                     p.player.prev();
                                     view.sync_playback(window, cx);
                                 }
@@ -674,7 +751,11 @@ impl Render for CanvasView {
                             let _ = entity_prog.update(cx, |view, cx| {
                                 let next = !view.store.board().show_progress;
                                 view.store.set_show_progress(next);
-                                view.sync_playback(window, cx);
+                                if view.play.as_ref().is_some_and(|p| p.player.free_camera) {
+                                    cx.notify();
+                                } else {
+                                    view.sync_playback(window, cx);
+                                }
                             });
                         }),
                         on_exit: Box::new(move |window, cx| {
@@ -682,7 +763,12 @@ impl Render for CanvasView {
                                 view.exit_play_mode(window, cx);
                             });
                         }),
-                        on_hover: Box::new(move |hovered, _window, cx| {
+                        on_reset_zoom: Box::new(move |window, cx| {
+                            let _ = entity_reset.update(cx, |view, cx| {
+                                view.reset_play_camera(window, cx);
+                            });
+                        }),
+                        on_hover: Rc::new(move |hovered, _window, cx| {
                             let _ = entity_hover.update(cx, |view, cx| {
                                 if let Some(p) = &mut view.play {
                                     p.hud_hovered = hovered;
@@ -1210,6 +1296,11 @@ impl Render for CanvasView {
             // Floating selection toolbar (hidden while dragging, wiring, panning, or menu open).
             if let Some(toolbar) = self.build_floating_toolbar(cam, viewport, cx) {
                 root = root.child(toolbar);
+            }
+
+            // Lightweight floating canvas search bar (`⌘F`, edit mode only).
+            if let Some(search_bar) = self.render_search_bar_overlay(viewport, cx) {
+                root = root.child(search_bar);
             }
 
             // Floating popup / right-click context menu (clamped inside viewport).

@@ -948,6 +948,20 @@ html, body {
   border-radius: 999px;
   transition: width 0.2s ease, background-color 0.2s ease;
 }
+.hud-bar-track {
+  width: 120px;
+  height: 5px;
+  border-radius: 999px;
+  background: #d1d1d6;
+  overflow: hidden;
+}
+.hud-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  transition: width 0.22s ease;
+}
 #hud-counter {
   padding: 0 6px;
   font-family: var(--font-mono);
@@ -979,6 +993,12 @@ html, body {
 #hud-zoom:hover {
   background: rgba(20, 20, 19, 0.06);
   color: #1d1d1f;
+}
+#hud-zoom.free {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(20, 20, 19, 0.10);
+  color: var(--ui-accent);
+  font-weight: 500;
 }
 #empty-hint {
   position: fixed;
@@ -1201,4 +1221,10 @@ html[data-theme="dark"] #hud-total { color: #8e8e93; }
 html[data-theme="dark"] .hud-sep { background: rgba(255, 255, 255, 0.10); }
 html[data-theme="dark"] #hud-zoom { color: #aeaeb2; }
 html[data-theme="dark"] #hud-zoom:hover { background: rgba(255, 255, 255, 0.08); color: #f5f5f7; }
+html[data-theme="dark"] #hud-zoom.free {
+  background: rgba(38, 38, 41, 0.92);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--ui-accent);
+}
+html[data-theme="dark"] .hud-bar-track { background: #48484a; }
 html[data-theme="dark"] #empty-hint { color: #9e9a90; }

@@ -44,6 +44,85 @@ fn world_to_local_unrotated(world_pt: Point2, rect: Rect, rotation_deg: f32) -> 
     )
 }
 
+/// Axis-aligned bounding box enclosing `rect` after clockwise rotation by `rotation_deg`.
+pub fn rotated_rect_aabb(rect: Rect, rotation_deg: f32) -> Rect {
+    if rotation_deg.abs() <= 0.01 {
+        return rect;
+    }
+    let center = rect.center();
+    let hw = rect.w * 0.5;
+    let hh = rect.h * 0.5;
+    let (sin_a, cos_a) = rotation_deg.to_radians().sin_cos();
+    let ext_x = hw * cos_a.abs() + hh * sin_a.abs();
+    let ext_y = hw * sin_a.abs() + hh * cos_a.abs();
+    Rect::new(center.x - ext_x, center.y - ext_y, ext_x * 2.0, ext_y * 2.0)
+}
+
+/// Find all canvas items intersected by an edit-mode marquee rectangle (`Shift + drag empty`),
+/// expanding locked groups cleanly so group members never split.
+///
+/// - Cards (`Node`), `Label`, and `Shape`: touching any edge selects the item.
+/// - Background `Frame`: touching the frame border, title pill, or enclosing the frame selects it,
+///   while drawing a marquee strictly inside a frame's interior only grabs inner cards without
+///   accidentally pulling in the huge background frame.
+pub fn hit_test_marquee(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    marquee_world: Rect,
+) -> Vec<Selectable> {
+    let mut hits: Vec<Selectable> = Vec::new();
+    let mut push_with_group = |item: Selectable| {
+        for member in expand_item_group(board, item) {
+            if !hits.contains(&member) {
+                hits.push(member);
+            }
+        }
+    };
+
+    for node in &board.nodes {
+        let Some(&rect) = node_rects.get(&node.id) else {
+            continue;
+        };
+        if rotated_rect_aabb(rect, node.rotation).intersects(marquee_world) {
+            push_with_group(Selectable::Node(node.id));
+        }
+    }
+
+    for free in &board.frees {
+        let rect = Rect::new(free.x, free.y, free.w.max(1.0), free.h.max(1.0));
+        let touched = match free.content {
+            FreeContent::Frame { .. } => {
+                frame_title_pill_rect(free).is_some_and(|p| p.intersects(marquee_world))
+                    || (rect.intersects(marquee_world)
+                        && !rect.strictly_contains_rect(marquee_world))
+            }
+            FreeContent::Label { .. } | FreeContent::Shape { .. } => rect.intersects(marquee_world),
+        };
+        if touched {
+            push_with_group(Selectable::Free(free.id));
+        }
+    }
+
+    hits
+}
+
+/// Merge `newly_hit` marquee items additively onto `base` selection (preserving existing order
+/// and avoiding duplicates).
+pub fn merge_additive_selection(base: &[Selectable], newly_hit: &[Selectable]) -> Vec<Selectable> {
+    let mut out = Vec::with_capacity(base.len() + newly_hit.len());
+    for &item in base {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    for &item in newly_hit {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// Test whether `world_pt` falls inside a rectangle rotated clockwise by `rotation_deg` around its center.
 pub fn point_in_rotated_rect(world_pt: Point2, rect: Rect, rotation_deg: f32) -> bool {
     rect.contains(world_to_local_unrotated(world_pt, rect, rotation_deg))

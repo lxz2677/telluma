@@ -156,7 +156,7 @@ impl CanvasView {
         self.delete_selected(cx);
     }
 
-    pub(super) fn on_edit_escape(&mut self, _: &EditEscape, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_edit_escape(&mut self, _: &EditEscape, window: &mut Window, cx: &mut Context<Self>) {
         if self.export_modal_open {
             self.export_modal_open = false;
             cx.notify();
@@ -165,6 +165,10 @@ impl CanvasView {
         if self.shortcuts_modal_open {
             self.shortcuts_modal_open = false;
             cx.notify();
+            return;
+        }
+        if self.search.is_some() {
+            self.close_search(window, cx);
             return;
         }
         if self.signature_popover_open {
@@ -483,7 +487,30 @@ impl CanvasView {
     // =========================================================================
 
     pub(super) fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.play.is_some() {
+        if let Some(play) = &mut self.play {
+            let current = self.camera.sample(self.epoch.elapsed().as_secs_f64());
+            let anchor = Point2::new(f32::from(event.position.x), f32::from(event.position.y));
+            let next = if event.modifiers.platform || event.modifiers.control {
+                let factor = match event.delta {
+                    ScrollDelta::Pixels(delta) => (f32::from(delta.y) * 0.008).exp(),
+                    ScrollDelta::Lines(delta) => (delta.y * 0.12).exp(),
+                };
+                current.zoom_around(anchor, factor)
+            } else {
+                match event.delta {
+                    // External mouse wheel zooms smoothly around the pointer (1:1 with HTML player).
+                    ScrollDelta::Lines(delta) => {
+                        current.zoom_around(anchor, (delta.y * 0.12).exp())
+                    }
+                    // Trackpad two-finger swipe pans freely without spoiling unrevealed cards.
+                    ScrollDelta::Pixels(delta) => {
+                        current.pan(f32::from(delta.x), f32::from(delta.y))
+                    }
+                }
+            };
+            play.player.enter_free_camera();
+            self.camera.snap_to(next);
+            cx.notify();
             return;
         }
         self.active_menu = None;
@@ -506,7 +533,14 @@ impl CanvasView {
     }
 
     pub(super) fn on_pinch(&mut self, event: &PinchEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.play.is_some() {
+        if let Some(play) = &mut self.play {
+            let current = self.camera.sample(self.epoch.elapsed().as_secs_f64());
+            let anchor = Point2::new(f32::from(event.position.x), f32::from(event.position.y));
+            let factor = event.delta.exp();
+            let next = current.zoom_around(anchor, factor);
+            play.player.enter_free_camera();
+            self.camera.snap_to(next);
+            cx.notify();
             return;
         }
         self.active_menu = None;
@@ -574,30 +608,29 @@ impl CanvasView {
         window.focus(&self.focus_handle, cx);
 
         if self.play.is_some() {
-            // 播放态：优先触发已揭示卡片上的 Markdown 链接点击（预览全部全景时仍可点卡片跳转）
+            // 播放态：双击空白直接丝滑归位；其余按住拖出阈值后自由平移，纯点击则触发链接或卡片窥视/跳转
             let in_preview_all = self.play.as_ref().is_some_and(|p| p.player.preview_all);
-            if !in_preview_all
-                && let Some(url) = self.hit_test_card_link(event.position, true)
-            {
-                platform::open_url(&url);
+            let hit_link = if !in_preview_all {
+                self.hit_test_card_link(event.position, true)
+            } else {
+                None
+            };
+            let hit_node = self.hit_test_play_node(event.position);
+            if event.click_count == 2 && hit_node.is_none() && hit_link.is_none() {
+                if self.play.as_ref().is_some_and(|p| p.player.free_camera) {
+                    self.reset_play_camera(window, cx);
+                }
                 return;
             }
-            let hit = self.hit_test_play_node(event.position);
-            let was_preview_all = self.play.as_ref().is_some_and(|p| p.player.preview_all);
-            let changed = if let Some(play) = &mut self.play {
-                match hit {
-                    Some(node_id) => play.player.click_node(self.store.board(), node_id),
-                    None => play.player.click_empty(),
-                }
-            } else {
-                false
-            };
-            if changed {
-                if was_preview_all && hit.is_some() {
-                    self.sync_playback_jump(window, cx);
-                } else {
-                    self.sync_playback(window, cx);
-                }
+            if let Some(play) = &mut self.play {
+                play.drag = Some(PlayDragState {
+                    start_screen: event.position,
+                    last_screen: event.position,
+                    dragging: false,
+                    hit_node,
+                    hit_link,
+                    was_preview_all: in_preview_all,
+                });
             }
             return;
         }
@@ -727,12 +760,19 @@ impl CanvasView {
                     self.place_tool_at(EditTool::Text, world_pt, window, cx);
                     return;
                 }
-                if !shift {
+                if shift {
+                    self.drag = Some(DragSession::Marquee {
+                        start_screen: event.position,
+                        current_screen: event.position,
+                        base_selected: self.editor.selected.clone(),
+                        started: false,
+                    });
+                } else {
                     self.editor.clear_selection();
+                    self.drag = Some(DragSession::Pan {
+                        last_screen: event.position,
+                    });
                 }
-                self.drag = Some(DragSession::Pan {
-                    last_screen: event.position,
-                });
             }
         }
         cx.notify();
@@ -894,6 +934,42 @@ impl CanvasView {
     ) {
         self.last_pointer_screen = Some(event.position);
         if self.play.is_some() {
+            // Left-button drag to freely pan in playback mode (matches offline HTML player).
+            if self.play.as_ref().is_some_and(|p| p.drag.is_some()) {
+                if !event.dragging() {
+                    if let Some(play) = &mut self.play {
+                        play.drag = None;
+                    }
+                    cx.notify();
+                } else {
+                    let cam = self.current_camera();
+                    let mut panned = None;
+                    if let Some(play) = &mut self.play
+                        && let Some(drag) = &mut play.drag
+                    {
+                        if !drag.dragging {
+                            let dx = f32::from(event.position.x - drag.start_screen.x);
+                            let dy = f32::from(event.position.y - drag.start_screen.y);
+                            if dx.hypot(dy) >= DRAG_MOVE_THRESHOLD_SCREEN_PX {
+                                drag.dragging = true;
+                            }
+                        }
+                        if drag.dragging {
+                            let dx = f32::from(event.position.x - drag.last_screen.x);
+                            let dy = f32::from(event.position.y - drag.last_screen.y);
+                            drag.last_screen = event.position;
+                            play.player.enter_free_camera();
+                            panned = Some(cam.pan(dx, dy));
+                        }
+                    }
+                    if let Some(next_cam) = panned {
+                        self.camera.snap_to(next_cam);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+
             let vh = f32::from(window.viewport_size().height);
             let near_bottom = f32::from(event.position.y) >= (vh - HUD_TRIGGER_BOTTOM_PX);
             let hovering_node = self.hit_test_play_node(event.position).is_some();
@@ -980,6 +1056,40 @@ impl CanvasView {
                     *last_screen = event.position;
                     let next = cam.pan(dx, dy);
                     self.camera.snap_to(next);
+                    cx.notify();
+                }
+                Some(DragSession::Marquee {
+                    start_screen,
+                    current_screen,
+                    base_selected,
+                    started,
+                }) => {
+                    *current_screen = event.position;
+                    if !*started {
+                        let dx = f32::from(event.position.x - start_screen.x);
+                        let dy = f32::from(event.position.y - start_screen.y);
+                        if dx.hypot(dy) >= DRAG_MOVE_THRESHOLD_SCREEN_PX {
+                            *started = true;
+                        }
+                    }
+                    if *started {
+                        let w0 = cam.screen_to_world(Point2::new(
+                            f32::from(start_screen.x),
+                            f32::from(start_screen.y),
+                        ));
+                        let w1 = cam.screen_to_world(Point2::new(
+                            f32::from(current_screen.x),
+                            f32::from(current_screen.y),
+                        ));
+                        let marquee_world = Rect::from_points(w0, w1);
+                        let hits = hit_test_marquee(
+                            self.store.board(),
+                            &self.node_rects_cache,
+                            marquee_world,
+                        );
+                        let merged = merge_additive_selection(base_selected, &hits);
+                        self.editor.select_many(merged);
+                    }
                     cx.notify();
                 }
                 Some(DragSession::MoveSelection {
@@ -1263,6 +1373,35 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.play.is_some() {
+            let Some(drag) = self.play.as_mut().and_then(|p| p.drag.take()) else {
+                return;
+            };
+            if drag.dragging {
+                cx.notify();
+                return;
+            }
+            if let Some(url) = drag.hit_link {
+                platform::open_url(&url);
+                return;
+            }
+            let changed = if let Some(play) = &mut self.play {
+                match drag.hit_node {
+                    Some(node_id) => play.player.click_node(self.store.board(), node_id),
+                    None => play.player.click_empty(),
+                }
+            } else {
+                false
+            };
+            if changed {
+                if drag.was_preview_all && drag.hit_node.is_some() {
+                    self.sync_playback_jump(window, cx);
+                } else {
+                    self.sync_playback(window, cx);
+                }
+            }
+            return;
+        }
         if let Some(drag) = &mut self.order_drag {
             drag.copy_revisit = event.modifiers.alt
                 && !matches!(drag.kind, OrderDragKind::Chapter { .. });
@@ -1413,7 +1552,7 @@ impl CanvasView {
         };
         self.snap_guides.clear();
         match session {
-            DragSession::Pan { .. } => {}
+            DragSession::Pan { .. } | DragSession::Marquee { .. } => {}
             DragSession::MoveSelection {
                 clicked_item,
                 was_multi_before_click,

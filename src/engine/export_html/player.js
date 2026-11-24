@@ -364,13 +364,25 @@
     edgeDom.set(e.id, { path, arrow, labelEl });
   }
 
-  // 构建 HUD 进度圆点
+  // 构建 HUD 进度圆点（超过 24 步自动收敛为紧凑进度胶囊，防止窄窗溢出）
+  const HUD_DOTS_MAX_STEPS = 24;
   const hudDotEls = [];
-  for (let i = 0; i < DATA.steps.length; i++) {
-    const dot = document.createElement('div');
-    dot.className = 'hud-dot';
-    hudDotsEl.appendChild(dot);
-    hudDotEls.push(dot);
+  let hudBarFillEl = null;
+  if (DATA.steps.length <= HUD_DOTS_MAX_STEPS) {
+    for (let i = 0; i < DATA.steps.length; i++) {
+      const dot = document.createElement('div');
+      dot.className = 'hud-dot';
+      hudDotsEl.appendChild(dot);
+      hudDotEls.push(dot);
+    }
+  } else {
+    const track = document.createElement('div');
+    track.className = 'hud-bar-track';
+    const fill = document.createElement('div');
+    fill.className = 'hud-bar-fill';
+    track.appendChild(fill);
+    hudDotsEl.appendChild(track);
+    hudBarFillEl = fill;
   }
   hudTotalEl.textContent = ' / ' + String(DATA.steps.length).padStart(2, '0');
 
@@ -1021,21 +1033,27 @@
   // 5. 帧渲染
   // =========================================================================
   function updateHudControls() {
-    const canPrev = player.step > 0 || player.overview || player.peek !== null;
+    const canPrev = player.step > 0 || player.overview || player.peek !== null || freeCamera;
     hudPrevBtn.disabled = !canPrev;
     hudCurEl.textContent = String(player.step + 1).padStart(2, '0');
     hudOverviewBtn.classList.toggle('active', player.overview);
-    for (let i = 0; i < hudDotEls.length; i++) {
-      const dot = hudDotEls[i];
-      if (i === player.step) {
-        dot.style.width = '14px';
-        dot.style.background = 'var(--ui-accent)';
-      } else if (i < player.step) {
-        dot.style.width = '5px';
-        dot.style.background = isDark ? '#aeaeb2' : '#8e8e93';
-      } else {
-        dot.style.width = '5px';
-        dot.style.background = isDark ? '#48484a' : '#d1d1d6';
+    hudZoomEl.classList.toggle('free', freeCamera);
+    if (hudBarFillEl) {
+      const pct = clamp(((player.step + 1) / Math.max(1, DATA.steps.length)) * 100, 0, 100);
+      hudBarFillEl.style.width = pct.toFixed(2) + '%';
+    } else {
+      for (let i = 0; i < hudDotEls.length; i++) {
+        const dot = hudDotEls[i];
+        if (i === player.step) {
+          dot.style.width = '14px';
+          dot.style.background = 'var(--ui-accent)';
+        } else if (i < player.step) {
+          dot.style.width = '5px';
+          dot.style.background = isDark ? '#aeaeb2' : '#8e8e93';
+        } else {
+          dot.style.width = '5px';
+          dot.style.background = isDark ? '#48484a' : '#d1d1d6';
+        }
       }
     }
   }
@@ -1264,8 +1282,10 @@
     return isEmbedded && !isFullscreen();
   }
   function setFreeCamera(next) {
+    const changed = freeCamera !== next;
     freeCamera = next;
     stageEl.style.touchAction = (isEmbeddedPassive() && !freeCamera) ? 'pan-y' : 'none';
+    if (changed) updateHudControls();
   }
   setFreeCamera(false);
 
@@ -1644,6 +1664,8 @@
 
   hudBar.addEventListener('mouseenter', () => { hudHovered = true; refreshHud(); });
   hudBar.addEventListener('mouseleave', () => { hudHovered = false; refreshHud(); });
+  hudZoomEl.addEventListener('mouseenter', () => { hudHovered = true; refreshHud(); });
+  hudZoomEl.addEventListener('mouseleave', () => { hudHovered = false; refreshHud(); });
   hudBar.addEventListener('click', (ev) => ev.stopPropagation());
   hudPrevBtn.addEventListener('click', (ev) => { ev.currentTarget.blur(); doPrev(); });
   hudNextBtn.addEventListener('click', (ev) => { ev.currentTarget.blur(); doNext(); });

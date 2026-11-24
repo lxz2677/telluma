@@ -94,6 +94,7 @@ impl CanvasView {
         self.commit_title_rename(window, cx);
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
+        self.search = None;
         if self.store.is_editing_transaction() {
             self.store.cancel_edit();
         }
@@ -143,6 +144,8 @@ impl CanvasView {
             f_hold_triggered: false,
             f_hold_task: None,
             hovering_clickable_node: false,
+            drag: None,
+            hovered_chapter: None,
         });
 
         let duration = saved_edit_camera.recommended_play_duration(
@@ -293,11 +296,99 @@ impl CanvasView {
     }
 
     pub(super) fn on_play_prev(&mut self, _: &PlayPrev, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(play) = &mut self.play {
+        if let Some(play) = &mut self.play
+            && play.player.can_prev()
+        {
             play.player.prev();
             self.on_keyboard_play_flip(cx);
             self.sync_playback(window, cx);
         }
+    }
+
+    pub(super) fn play_zoom_by_step(
+        &mut self,
+        factor: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        play.player.enter_free_camera();
+        let now = self.now_secs();
+        let vp = Self::viewport_size2(window);
+        let center = Point2::new(vp.w * 0.5, vp.h * 0.5);
+        let target = self.camera.sample(now).zoom_around(center, factor);
+        self.camera.animate_to_viewport(
+            target,
+            vp,
+            now,
+            self.template.motion.camera_edit_secs,
+            self.template.motion.camera_easing,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn reset_play_camera(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = self.now_secs();
+        let viewport = Self::viewport_size2(window);
+        let motion = self.template.motion;
+        let board = self.store.board();
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        play.player.reset_free_camera();
+        let target = play
+            .player
+            .target_camera(board, &self.node_rects_cache, viewport);
+        let current = self.camera.sample(now);
+        let duration =
+            current.recommended_play_duration(target, viewport, motion.camera_play_secs);
+        self.camera
+            .animate_to_viewport(target, viewport, now, duration, motion.camera_easing);
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_play_step(
+        &mut self,
+        step: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let jumped = self
+            .play
+            .as_mut()
+            .is_some_and(|p| p.player.jump_to_step(self.store.board(), step));
+        if jumped {
+            self.sync_playback_jump(window, cx);
+        }
+    }
+
+    pub(super) fn on_play_zoom_in(
+        &mut self,
+        _: &PlayZoomIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_zoom_by_step(1.25, window, cx);
+    }
+
+    pub(super) fn on_play_zoom_out(
+        &mut self,
+        _: &PlayZoomOut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_zoom_by_step(0.8, window, cx);
+    }
+
+    pub(super) fn on_play_reset_camera(
+        &mut self,
+        _: &PlayResetCamera,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_play_camera(window, cx);
     }
 
     pub(super) fn on_play_home(&mut self, _: &PlayHome, window: &mut Window, cx: &mut Context<Self>) {

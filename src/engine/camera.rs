@@ -71,6 +71,15 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    /// Build a normalized non-negative rectangle spanning any two opposite corner points.
+    pub fn from_points(a: Point2, b: Point2) -> Self {
+        let x0 = a.x.min(b.x);
+        let y0 = a.y.min(b.y);
+        let x1 = a.x.max(b.x);
+        let y1 = a.y.max(b.y);
+        Self::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     pub fn right(self) -> f32 {
         self.x + self.w
     }
@@ -85,6 +94,22 @@ impl Rect {
 
     pub fn contains(self, point: Point2) -> bool {
         point.x >= self.x && point.x <= self.right() && point.y >= self.y && point.y <= self.bottom()
+    }
+
+    /// Whether two axis-aligned rectangles overlap or touch along an edge.
+    pub fn intersects(self, other: Self) -> bool {
+        self.x <= other.right()
+            && self.right() >= other.x
+            && self.y <= other.bottom()
+            && self.bottom() >= other.y
+    }
+
+    /// Whether `inner` lies strictly inside `self` without touching or crossing any edge.
+    pub fn strictly_contains_rect(self, inner: Self) -> bool {
+        inner.x > self.x
+            && inner.right() < self.right()
+            && inner.y > self.y
+            && inner.bottom() < self.bottom()
     }
 
     /// Return the tight bounding box enclosing both rectangles.
