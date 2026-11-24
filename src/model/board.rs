@@ -9,7 +9,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::types::{CodeLang, Corner, CropRect, ShapeKind, Side, StyleId, TemplateId, TextSize};
+use super::types::{
+    BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame, ShapeKind, Side, StyleId,
+    TemplateId, TextAlign, TextSize,
+};
 
 /// Current supported board file format version.
 pub const BOARD_VERSION: u32 = 1;
@@ -172,6 +175,10 @@ pub enum NodeContent {
     Text {
         #[serde(default)]
         size: TextSize,
+        #[serde(default, skip_serializing_if = "CardSurface::is_default")]
+        surface: CardSurface,
+        #[serde(default, skip_serializing_if = "TextAlign::is_default")]
+        align: TextAlign,
         #[serde(default)]
         markdown: String,
     },
@@ -188,6 +195,8 @@ pub enum NodeContent {
         /// Optional normalized crop rectangle.
         #[serde(default)]
         crop: Option<CropRect>,
+        #[serde(default, skip_serializing_if = "ImageFrame::is_default")]
+        frame: ImageFrame,
         #[serde(default)]
         markdown: String,
     },
@@ -203,6 +212,27 @@ pub enum NodeContent {
         file: String,
         #[serde(default = "default_true")]
         line_numbers: bool,
+    },
+    /// Hero metric card spotlighting one key figure with an eyebrow label and optional footnote.
+    Stat {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        note: String,
+    },
+    /// Minimal horizontal proportional bar comparison card (2–6 rows, auto-normalized by max value).
+    Bar {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        items: Vec<BarItem>,
+    },
+    /// Compact tactile micro-tilted status badge / stamp sticker.
+    Stamp {
+        #[serde(default)]
+        text: String,
     },
 }
 
@@ -232,6 +262,30 @@ impl Node {
                     name.to_string()
                 }
             }
+            NodeContent::Stat { label, value, .. } => {
+                let v = first_line(value);
+                let l = first_line(label);
+                match (v.is_empty(), l.is_empty()) {
+                    (false, false) => format!("{v} · {l}"),
+                    (false, true) => v.to_string(),
+                    (true, false) => l.to_string(),
+                    (true, true) => String::new(),
+                }
+            }
+            NodeContent::Bar { title, items } => {
+                let t = first_line(title);
+                if !t.is_empty() {
+                    t.to_string()
+                } else {
+                    items
+                        .iter()
+                        .map(|i| first_line(&i.label))
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("")
+                        .to_string()
+                }
+            }
+            NodeContent::Stamp { text } => first_line(text).to_string(),
         }
     }
 }
@@ -810,6 +864,8 @@ mod tests {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md.trim_end().to_string(),
             },
         }
@@ -1070,5 +1126,143 @@ mod tests {
         let json = board.to_json_pretty().unwrap();
         let parsed = Board::from_json_str(&json).unwrap();
         assert_eq!(board, parsed);
+    }
+
+    #[test]
+    fn card_surface_align_and_image_frame_are_backward_compatible_in_json() {
+        // Legacy board JSON without `surface`, `align`, or `frame` must deserialize cleanly to defaults.
+        let legacy_json = r##"{
+          "version": 1,
+          "template": "beige",
+          "nodes": [
+            {
+              "id": "00000000-0000-0000-0000-000000000001",
+              "x": 0, "y": 0, "w": 400,
+              "kind": "text", "size": "m", "markdown": "# Legacy"
+            },
+            {
+              "id": "00000000-0000-0000-0000-000000000002",
+              "x": 500, "y": 0, "w": 420,
+              "kind": "image", "markdown": "# Shot"
+            }
+          ],
+          "edges": [],
+          "steps": [
+            ["00000000-0000-0000-0000-000000000001"],
+            ["00000000-0000-0000-0000-000000000002"]
+          ]
+        }"##;
+        let mut board = Board::from_json_str(legacy_json).expect("legacy json loads");
+        assert!(matches!(
+            board.nodes[0].content,
+            NodeContent::Text {
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
+                ..
+            }
+        ));
+        assert!(matches!(
+            board.nodes[1].content,
+            NodeContent::Image {
+                frame: ImageFrame::None,
+                ..
+            }
+        ));
+
+        // Default values are omitted on serialization.
+        let default_json = board.to_json_pretty().unwrap();
+        assert!(!default_json.contains("\"surface\""));
+        assert!(!default_json.contains("\"align\""));
+        assert!(!default_json.contains("\"frame\""));
+
+        // Non-default values round-trip cleanly.
+        if let NodeContent::Text { surface, align, .. } = &mut board.nodes[0].content {
+            *surface = CardSurface::Callout;
+            *align = TextAlign::Center;
+        }
+        if let NodeContent::Image { frame, .. } = &mut board.nodes[1].content {
+            *frame = ImageFrame::Polaroid;
+        }
+        let custom_json = board.to_json_pretty().unwrap();
+        assert!(custom_json.contains("\"surface\": \"callout\""));
+        assert!(custom_json.contains("\"align\": \"center\""));
+        assert!(custom_json.contains("\"frame\": \"polaroid\""));
+        let decoded = Board::from_json_str(&custom_json).unwrap();
+        assert_eq!(decoded, board);
+    }
+
+    #[test]
+    fn stat_bar_and_stamp_cards_roundtrip_and_display_names() {
+        let mut board = Board::empty(TemplateId::Beige);
+        let id_stat = NodeId::from_u128(101);
+        let id_bar = NodeId::from_u128(102);
+        let id_stamp = NodeId::from_u128(103);
+        board.nodes = vec![
+            Node {
+                id: id_stat,
+                x: 0.0,
+                y: 0.0,
+                w: 260.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::default_slot(),
+                group_id: None,
+                content: NodeContent::Stat {
+                    label: "渲染帧率".into(),
+                    value: "120 FPS".into(),
+                    note: "原生 Metal".into(),
+                },
+            },
+            Node {
+                id: id_bar,
+                x: 320.0,
+                y: 0.0,
+                w: 380.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::soft(),
+                group_id: None,
+                content: NodeContent::Bar {
+                    title: "启动耗时对比".into(),
+                    items: vec![
+                        BarItem {
+                            label: "Telluma".into(),
+                            value: 180.0,
+                            display: "180 ms".into(),
+                        },
+                        BarItem {
+                            label: "Electron".into(),
+                            value: 1400.0,
+                            display: "1.4 s".into(),
+                        },
+                    ],
+                },
+            },
+            Node {
+                id: id_stamp,
+                x: 760.0,
+                y: 0.0,
+                w: 160.0,
+                min_h: 0.0,
+                rotation: -4.0,
+                style: StyleId::accent(),
+                group_id: None,
+                content: NodeContent::Stamp {
+                    text: "已验证".into(),
+                },
+            },
+        ];
+        board.steps = vec![vec![id_stat], vec![id_bar], vec![id_stamp]];
+        assert!(board.validate().is_ok());
+        assert_eq!(board.nodes[0].display_name(), "120 FPS · 渲染帧率");
+        assert_eq!(board.nodes[1].display_name(), "启动耗时对比");
+        assert_eq!(board.nodes[2].display_name(), "已验证");
+
+        let json = board.to_json_pretty().unwrap();
+        assert!(json.contains("\"kind\": \"stat\""));
+        assert!(json.contains("\"kind\": \"bar\""));
+        assert!(json.contains("\"kind\": \"stamp\""));
+        let decoded = Board::from_json_str(&json).unwrap();
+        assert_eq!(decoded, board);
     }
 }

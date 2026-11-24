@@ -824,9 +824,14 @@ fn paint_card_chrome_and_base(
     let is_rotated = card.baked.rotation.abs() > 0.01;
 
     // 1. Focus ring, drag lift shadow, and playback drop shadow painted behind the card texture.
-    let hl = card.highlight_strength.clamp(0.0, 1.0);
+    //    Suppressed on frameless `CardSurface::Plain` text cards so bare typography floats cleanly.
+    let hl = if card.baked.suppress_box_chrome {
+        0.0
+    } else {
+        card.highlight_strength.clamp(0.0, 1.0)
+    };
     let is_peeking = card.play_visual == Some(NodePlayVisual::Peeking);
-    if !is_rotated {
+    if !is_rotated && !card.baked.suppress_box_chrome {
         let mut shadows = Vec::with_capacity(4);
         if card.dragging {
             shadows.push(BoxShadow {

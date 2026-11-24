@@ -1675,6 +1675,9 @@ fn node_chip_label(node: &Node, lang: Lang) -> String {
         NodeContent::Image { .. } => lang.order_node_fallback_image().to_string(),
         NodeContent::Code { .. } => lang.order_node_fallback_code().to_string(),
         NodeContent::Sticky { .. } => lang.order_node_fallback_sticky().to_string(),
+        NodeContent::Stat { .. } => lang.order_node_fallback_stat().to_string(),
+        NodeContent::Bar { .. } => lang.order_node_fallback_bar().to_string(),
+        NodeContent::Stamp { .. } => lang.order_node_fallback_stamp().to_string(),
     }
 }
 

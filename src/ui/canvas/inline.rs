@@ -292,8 +292,16 @@ impl CanvasView {
                 else {
                     return;
                 };
-                let style = self.template.card_style(&node.style);
-                let is_dark = style.bg.l < 0.35 || style.id.as_str() == StyleId::ACCENT_ID;
+                let is_dark = match &node.content {
+                    NodeContent::Text { surface, .. } => {
+                        let surf = self.template.resolve_text_surface(&node.style, *surface);
+                        surf.is_dark_surface || surf.is_accent_solid
+                    }
+                    _ => {
+                        let style = self.template.card_style(&node.style);
+                        style.bg.l < 0.35 || style.id.as_str() == StyleId::ACCENT_ID
+                    }
+                };
                 let lang = current_lang(cx);
                 let placeholder = match &node.content {
                     NodeContent::Image { .. } => lang.placeholder_image_caption(),
@@ -416,6 +424,207 @@ impl CanvasView {
                         code: code_f,
                     },
                     subs,
+                    focus,
+                )
+            }
+            NodeContent::Stat { label, value, note } => {
+                let lang = current_lang(cx);
+                let style = self.template.card_style(&node.style);
+                let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
+                let is_dark = style.bg.l < 0.35 || is_accent;
+                let inner_w = (node.w - 52.0).max(60.0) * s;
+                let label_color = if is_accent {
+                    style.text.opacity(0.84)
+                } else {
+                    style.tag
+                };
+                let note_color = if is_accent {
+                    style.text.opacity(0.86)
+                } else {
+                    style.body
+                };
+                let val_sz = crate::model::stat_value_font_size(value, node.w);
+
+                let label_f = cx.new(|cx| {
+                    TextField::new(
+                        label.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_stat_label(),
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            13.0 * s,
+                            FontWeight::SEMIBOLD,
+                            1.35,
+                            label_color,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let value_f = cx.new(|cx| {
+                    TextField::new(
+                        value.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_stat_value(),
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            val_sz * s,
+                            FontWeight::BOLD,
+                            1.08,
+                            style.text,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let note_f = cx.new(|cx| {
+                    TextField::new(
+                        note.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_stat_note(),
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            13.5 * s,
+                            FontWeight::NORMAL,
+                            1.45,
+                            note_color,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let subs = vec![
+                    self.subscribe_simple_field(&label_f, false, Some(value_f.clone()), window, cx),
+                    self.subscribe_simple_field(&value_f, false, Some(note_f.clone()), window, cx),
+                    self.subscribe_simple_field(&note_f, true, None, window, cx),
+                ];
+                let focus = value_f.clone();
+                (
+                    InlineEditFields::Stat {
+                        node_id: nid,
+                        label: label_f,
+                        value: value_f,
+                        note: note_f,
+                    },
+                    subs,
+                    focus,
+                )
+            }
+            NodeContent::Bar { title, items } => {
+                let lang = current_lang(cx);
+                let style = self.template.card_style(&node.style);
+                let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
+                let is_dark = style.bg.l < 0.35 || is_accent;
+                let inner_w = (node.w - 48.0).max(80.0) * s;
+
+                let title_f = cx.new(|cx| {
+                    TextField::new(
+                        title.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_bar_title(),
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            16.0 * s,
+                            FontWeight::SEMIBOLD,
+                            1.35,
+                            style.text,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let items_f = cx.new(|cx| {
+                    TextField::new(
+                        crate::model::format_bar_lines(items),
+                        make_inline_field_config(
+                            lang.placeholder_bar_items(),
+                            true,
+                            EnterMode::Newline,
+                            None,
+                            sans,
+                            13.5 * s,
+                            FontWeight::MEDIUM,
+                            1.6,
+                            style.text,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let subs = vec![
+                    self.subscribe_simple_field(&title_f, false, Some(items_f.clone()), window, cx),
+                    self.subscribe_simple_field(&items_f, false, None, window, cx),
+                ];
+                let focus = items_f.clone();
+                (
+                    InlineEditFields::Bar {
+                        node_id: nid,
+                        title: title_f,
+                        items: items_f,
+                    },
+                    subs,
+                    focus,
+                )
+            }
+            NodeContent::Stamp { text } => {
+                let lang = current_lang(cx);
+                let style = self.template.card_style(&node.style);
+                let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
+                let is_dark = style.bg.l < 0.35 || is_accent;
+                let inner_w = (node.w - 36.0).max(40.0) * s;
+
+                let text_f = cx.new(|cx| {
+                    TextField::new(
+                        text.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_stamp_text(),
+                            false,
+                            EnterMode::EmitEvent,
+                            None,
+                            sans,
+                            14.5 * s,
+                            FontWeight::BOLD,
+                            1.25,
+                            style.text,
+                            is_dark,
+                            accent,
+                            Some(inner_w),
+                            None,
+                        ),
+                        cx,
+                    )
+                });
+                let sub = self.subscribe_simple_field(&text_f, true, None, window, cx);
+                let focus = text_f.clone();
+                (
+                    InlineEditFields::Stamp {
+                        node_id: nid,
+                        text: text_f,
+                    },
+                    vec![sub],
                     focus,
                 )
             }
@@ -614,6 +823,34 @@ impl CanvasView {
                 let file_s = file.read(cx).text().to_string();
                 let code_s = code.read(cx).text().to_string();
                 self.store.set_code_fields(nid, title_s, file_s, code_s);
+            }
+            InlineEditFields::Stat {
+                node_id,
+                label,
+                value,
+                note,
+            } => {
+                let nid = *node_id;
+                let label_s = label.read(cx).text().to_string();
+                let value_s = value.read(cx).text().to_string();
+                let note_s = note.read(cx).text().to_string();
+                self.store.set_stat_fields(nid, label_s, value_s, note_s);
+            }
+            InlineEditFields::Bar {
+                node_id,
+                title,
+                items,
+            } => {
+                let nid = *node_id;
+                let title_s = title.read(cx).text().to_string();
+                let raw_items = items.read(cx).text().to_string();
+                let parsed = crate::model::parse_bar_lines(&raw_items);
+                self.store.set_bar_fields(nid, title_s, parsed);
+            }
+            InlineEditFields::Stamp { node_id, text } => {
+                let nid = *node_id;
+                let text_s = text.read(cx).text().to_string();
+                self.store.set_stamp_text(nid, text_s);
             }
             InlineEditFields::FreeLabel { free_id, text } => {
                 let fid = *free_id;

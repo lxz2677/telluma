@@ -12,6 +12,45 @@ pub(super) fn build_tools_schema() -> Value {
     let frame_style_enum: Vec<&str> = beige.frame_styles.iter().map(|s| s.id.as_str()).collect();
     let layout_enum: Vec<&str> = LayoutMode::ALL.iter().map(|m| m.as_str()).collect();
     let lang_enum = ["python", "typescript", "javascript", "rust", "shell", "json"];
+    let bar_items_schema = json!({
+        "type": "array",
+        "description": "仅 bar 卡片有效：2–6 行横向比例对比条",
+        "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "properties": {
+                "label": { "type": "string" },
+                "value": { "type": "number", "description": "用于归一化柱长的非负数值" },
+                "display": { "type": "string", "description": "可选右侧显示文本（如 120 FPS、92%）；省略时显示数值" }
+            }
+        }
+    });
+    let node_props = json!({
+        "key": { "type": "string" },
+        "kind": { "type": "string", "enum": ["text", "sticky", "code", "image", "stat", "bar", "stamp"] },
+        "style": { "type": "string", "enum": style_enum, "description": "卡片样式槽位，可通过 list_templates 查看全部" },
+        "size": { "type": "string", "enum": ["s", "m", "l"], "description": "仅 text 卡片有效" },
+        "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"], "description": "仅 text 卡片有效：solid（标准实底卡，默认）、outline（透明细线框）、plain（无框裸排大字，无播放框环）、callout（左竖线结论条）" },
+        "align": { "type": "string", "enum": ["left", "center"], "description": "仅 text 卡片有效：标题与段落水平对齐方式（默认 left，可选 center 居中大标题/金句）" },
+        "markdown": { "type": "string", "description": "text/sticky/image 卡片的 Markdown 正文" },
+        "lang": { "type": "string", "enum": lang_enum, "description": "仅 code 卡片有效" },
+        "code": { "type": "string", "description": "仅 code 卡片有效" },
+        "title": { "type": "string", "description": "code 或 bar 卡片标题" },
+        "file": { "type": "string", "description": "code 卡片文件名" },
+        "line_numbers": { "type": "boolean", "description": "code 卡片是否显示行号" },
+        "image_path": { "type": "string", "description": "仅 image 卡片有效：本地图片绝对路径，将自动内嵌进 .telluma" },
+        "frame": { "type": "string", "enum": ["none", "window", "polaroid"], "description": "仅 image 卡片有效：图片装饰外框（none 默认、window 极简 macOS 窗口顶栏、polaroid 拍立得相纸宽底边）" },
+        "label": { "type": "string", "description": "仅 stat 卡片有效：顶部指标眉标（如 渲染帧率）" },
+        "value": { "type": "string", "description": "仅 stat 卡片有效：超大核心数字（如 120 FPS、99.8%、3.2x）" },
+        "note": { "type": "string", "description": "仅 stat 卡片有效：底部可选简短补充说明" },
+        "items": bar_items_schema,
+        "text": { "type": "string", "description": "仅 stamp 卡片有效：印章贴纸短词（如 核心结论、VERIFIED）" },
+        "x": { "type": "number", "description": "可选：手动 X 坐标" },
+        "y": { "type": "number", "description": "可选：手动 Y 坐标" },
+        "w": { "type": "number", "description": "可选：自定义宽度（省略时按内容自动推荐）" },
+        "min_h": { "type": "number" },
+        "rotation": { "type": "number", "description": "可选旋转角度（便签默认 -1.8°，印章默认 -4°）" }
+    });
 
     Value::Array(vec![
         json!({
@@ -57,24 +96,7 @@ pub(super) fn build_tools_schema() -> Value {
                         "items": {
                             "type": "object",
                             "required": ["key", "kind"],
-                            "properties": {
-                                "key": { "type": "string" },
-                                "kind": { "type": "string", "enum": ["text", "sticky", "code", "image"] },
-                                "style": { "type": "string", "enum": style_enum, "description": "卡片样式槽位，可通过 list_templates 查看全部" },
-                                "size": { "type": "string", "enum": ["s", "m", "l"], "description": "仅 text 卡片有效" },
-                                "markdown": { "type": "string", "description": "text/sticky/image 卡片的 Markdown 正文" },
-                                "lang": { "type": "string", "enum": lang_enum, "description": "仅 code 卡片有效" },
-                                "code": { "type": "string", "description": "仅 code 卡片有效" },
-                                "title": { "type": "string", "description": "code 卡片标题" },
-                                "file": { "type": "string", "description": "code 卡片文件名" },
-                                "line_numbers": { "type": "boolean", "description": "code 卡片是否显示行号" },
-                                "image_path": { "type": "string", "description": "仅 image 卡片有效：本地图片绝对路径，将自动内嵌进 .telluma" },
-                                "x": { "type": "number", "description": "可选：手动 X 坐标" },
-                                "y": { "type": "number", "description": "可选：手动 Y 坐标" },
-                                "w": { "type": "number", "description": "可选：自定义宽度（省略时按内容自动推荐）" },
-                                "min_h": { "type": "number" },
-                                "rotation": { "type": "number", "description": "可选旋转角度（便签默认 -1.8°）" }
-                            }
+                            "properties": node_props
                         }
                     },
                     "edges": {
@@ -192,6 +214,8 @@ pub(super) fn build_tools_schema() -> Value {
                                 "id": { "type": "string" },
                                 "style": { "type": "string", "enum": style_enum },
                                 "size": { "type": "string", "enum": ["s", "m", "l"] },
+                                "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"] },
+                                "align": { "type": "string", "enum": ["left", "center"] },
                                 "markdown": { "type": "string" },
                                 "code": { "type": "string" },
                                 "title": { "type": "string" },
@@ -199,6 +223,12 @@ pub(super) fn build_tools_schema() -> Value {
                                 "lang": { "type": "string", "enum": lang_enum },
                                 "line_numbers": { "type": "boolean" },
                                 "image_path": { "type": "string", "description": "仅 image 卡片有效：替换内嵌本地图片路径（传空字符串清空图片）" },
+                                "frame": { "type": "string", "enum": ["none", "window", "polaroid"] },
+                                "label": { "type": "string", "description": "仅 stat 卡片有效" },
+                                "value": { "type": "string", "description": "仅 stat 卡片有效" },
+                                "note": { "type": "string", "description": "仅 stat 卡片有效" },
+                                "items": bar_items_schema,
+                                "text": { "type": "string", "description": "仅 stamp 卡片有效" },
                                 "x": { "type": "number" },
                                 "y": { "type": "number" },
                                 "w": { "type": "number" },

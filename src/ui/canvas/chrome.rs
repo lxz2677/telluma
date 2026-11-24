@@ -353,6 +353,21 @@ impl CanvasView {
                             false,
                             Box::new(|v, _, cx| v.merge_selected_into_step(cx)),
                         ));
+                        let group_ids = selected_nodes.clone();
+                        entries.push(make_action(
+                            "menu-add-revisit-group",
+                            lang.ctx_add_revisit_group(),
+                            None,
+                            false,
+                            Box::new(move |v, _, cx| {
+                                v.active_menu = None;
+                                let end = v.store.board().steps.len();
+                                if let Some(idx) = v.store.add_revisit_step(&group_ids, end, None) {
+                                    let lang = current_lang(cx);
+                                    v.show_toast(lang.toast_added_revisit(idx + 1), cx);
+                                }
+                            }),
+                        ));
                     }
 
                     if !entries.is_empty() {
@@ -535,18 +550,32 @@ impl CanvasView {
                     Selectable::Node(nid) => {
                         let node = board.node(nid)?;
                         match &node.content {
-                            NodeContent::Text { size, .. } => FloatingToolbarKind::SingleText {
+                            NodeContent::Text {
+                                size,
+                                surface,
+                                align,
+                                ..
+                            } => FloatingToolbarKind::SingleText {
                                 node_id: nid,
                                 style: node.style.clone(),
                                 size: *size,
+                                surface: *surface,
+                                align: *align,
+                                rotation: node.rotation,
                             },
-                            NodeContent::Sticky { .. } => FloatingToolbarKind::SingleStyledCard {
+                            NodeContent::Sticky { .. }
+                            | NodeContent::Stat { .. }
+                            | NodeContent::Bar { .. }
+                            | NodeContent::Stamp { .. } => FloatingToolbarKind::SingleStyledCard {
                                 node_id: nid,
                                 style: node.style.clone(),
+                                rotation: node.rotation,
                             },
-                            NodeContent::Image { .. } => FloatingToolbarKind::SingleImage {
+                            NodeContent::Image { frame, .. } => FloatingToolbarKind::SingleImage {
                                 node_id: nid,
                                 style: node.style.clone(),
+                                frame: *frame,
+                                rotation: node.rotation,
                             },
                             NodeContent::Code {
                                 lang, line_numbers, ..
@@ -554,6 +583,7 @@ impl CanvasView {
                                 node_id: nid,
                                 lang: *lang,
                                 line_numbers: *line_numbers,
+                                rotation: node.rotation,
                             },
                         }
                     }
@@ -605,6 +635,10 @@ impl CanvasView {
         let e_style = entity.clone();
         let e_frame_style = entity.clone();
         let e_size = entity.clone();
+        let e_surface = entity.clone();
+        let e_text_align = entity.clone();
+        let e_img_frame = entity.clone();
+        let e_tilt = entity.clone();
         let e_pick_img = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
@@ -644,6 +678,33 @@ impl CanvasView {
                     let _ = e_size.update(cx, |view, cx| {
                         view.store.set_text_size(nid, size);
                         cx.notify();
+                    });
+                }),
+                on_set_text_surface: Box::new(move |nid, surface, _window, cx| {
+                    let _ = e_surface.update(cx, |view, cx| {
+                        view.store.set_text_surface(nid, surface);
+                        cx.notify();
+                    });
+                }),
+                on_set_text_align: Box::new(move |nid, align, _window, cx| {
+                    let _ = e_text_align.update(cx, |view, cx| {
+                        view.store.set_text_align(nid, align);
+                        cx.notify();
+                    });
+                }),
+                on_set_image_frame: Box::new(move |nid, frame, _window, cx| {
+                    let _ = e_img_frame.update(cx, |view, cx| {
+                        view.store.set_image_frame(nid, frame);
+                        cx.notify();
+                    });
+                }),
+                on_cycle_tilt: Box::new(move |nid, _window, cx| {
+                    let _ = e_tilt.update(cx, |view, cx| {
+                        if let Some(cur) = view.store.board().node(nid).map(|n| n.rotation) {
+                            let next = crate::model::next_micro_tilt(cur);
+                            view.store.set_node_rotation(nid, next);
+                            cx.notify();
+                        }
                     });
                 }),
                 on_pick_image: Box::new(move |nid, window, cx| {

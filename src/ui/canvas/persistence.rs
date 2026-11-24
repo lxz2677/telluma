@@ -145,6 +145,7 @@ impl CanvasView {
             self.store.board(),
             &self.node_rects_cache,
             &self.edge_cache,
+            &self.assets,
             &thumb_template,
         );
         save_archive(
@@ -491,6 +492,7 @@ impl CanvasView {
                         view.store.board(),
                         &view.node_rects_cache,
                         &view.edge_cache,
+                        &view.assets,
                         &thumb_template,
                     );
                     match save_archive(
@@ -718,6 +720,8 @@ impl CanvasView {
                     group_id: None,
                     content: NodeContent::Text {
                         size: TextSize::M,
+                        surface: crate::model::CardSurface::Solid,
+                        align: crate::model::TextAlign::Left,
                         markdown,
                     },
                 },
@@ -761,6 +765,7 @@ impl CanvasView {
                 asset: Some(asset_key),
                 markdown: String::new(),
                 crop: None,
+                frame: crate::model::ImageFrame::None,
             },
         };
         let id = self.store.add_node(node);
@@ -834,6 +839,7 @@ impl CanvasView {
                     asset: Some(key),
                     markdown: String::new(),
                     crop: None,
+                    frame: crate::model::ImageFrame::None,
                 },
             };
             added_ids.push(self.store.add_node(node));

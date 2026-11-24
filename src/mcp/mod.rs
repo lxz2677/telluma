@@ -39,12 +39,15 @@ use crate::engine::{
     AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, apply_layout, compute_edges,
     default_node_width, display_name_from_path, drafts_dir, ensure_html_extension,
     ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps, load_archive,
-    save_archive, settings_file_path, sniff_image_dimensions, write_board_html,
+    min_node_height_floor, save_archive, settings_file_path, sniff_image_dimensions,
+    write_board_html,
 };
 use crate::model::{
-    AppSettings, BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, CodeLang, Edge, EdgeId,
-    FreeContent, FreeElement, FreeId, MarkdownBlock, Node, NodeContent, NodeId, ShapeKind, Side,
-    StyleId, TemplateId, TextSize, ThemeMode, parse_card_markdown,
+    AppSettings, BOARD_VERSION, BarItem, Board, CanvasSignature, CardSurface, Chapter, ChapterId,
+    CodeLang,
+    Edge, EdgeId, FreeContent, FreeElement, FreeId, ImageFrame, MarkdownBlock, Node, NodeContent,
+    NodeId, ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode,
+    parse_card_markdown,
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
@@ -629,6 +632,148 @@ mod tests {
         assert_eq!(exported["theme_mode"], "dark");
         let html = fs::read_to_string(&html_path).unwrap();
         assert!(html.contains("data-theme=\"dark\""));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_create_inspect_edit_supports_surface_align_frame_and_rotation() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-d1a1-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("d1a1.telluma");
+
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "nodes": [
+                    {
+                        "key": "hero",
+                        "kind": "text",
+                        "size": "l",
+                        "style": "accent",
+                        "surface": "plain",
+                        "align": "center",
+                        "markdown": "# 裸排居中大标题"
+                    },
+                    {
+                        "key": "shot",
+                        "kind": "image",
+                        "frame": "window",
+                        "rotation": -2.5,
+                        "markdown": "# 窗口截图"
+                    }
+                ]
+            }),
+        );
+        let hero_id = created["key_to_id"]["hero"].as_str().unwrap().to_string();
+        let shot_id = created["key_to_id"]["shot"].as_str().unwrap().to_string();
+
+        let inspected = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        assert_eq!(inspected["nodes"][0]["surface"], "plain");
+        assert_eq!(inspected["nodes"][0]["align"], "center");
+        assert_eq!(inspected["nodes"][1]["frame"], "window");
+        assert_eq!(inspected["nodes"][1]["rotation"], -2.5);
+
+        let _ = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "update_nodes": [
+                    { "id": hero_id, "surface": "callout", "align": "left", "rotation": 2.5 },
+                    { "id": shot_id, "frame": "polaroid" }
+                ]
+            }),
+        );
+
+        let updated = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        assert_eq!(updated["nodes"][0]["surface"], "callout");
+        assert_eq!(updated["nodes"][0]["align"], "left");
+        assert_eq!(updated["nodes"][0]["rotation"], 2.5);
+        assert_eq!(updated["nodes"][1]["frame"], "polaroid");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_create_inspect_edit_supports_stat_bar_and_stamp() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-d1a2-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("d1a2.telluma");
+
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "nodes": [
+                    {
+                        "key": "fps",
+                        "kind": "stat",
+                        "style": "soft",
+                        "label": "渲染帧率",
+                        "value": "120 FPS",
+                        "note": "原生 Metal 渲染"
+                    },
+                    {
+                        "key": "bench",
+                        "kind": "bar",
+                        "title": "启动速度对比",
+                        "items": [
+                            { "label": "Telluma", "value": 180, "display": "180 ms" },
+                            { "label": "Electron", "value": 1400, "display": "1.4 s" }
+                        ]
+                    },
+                    {
+                        "key": "badge",
+                        "kind": "stamp",
+                        "text": "实测通过"
+                    }
+                ],
+                "steps": [["fps", "badge"], ["bench"]]
+            }),
+        );
+        let fps_id = created["key_to_id"]["fps"].as_str().unwrap().to_string();
+        let bench_id = created["key_to_id"]["bench"].as_str().unwrap().to_string();
+        let badge_id = created["key_to_id"]["badge"].as_str().unwrap().to_string();
+
+        let full = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        assert_eq!(full["nodes"][0]["kind"], "stat");
+        assert_eq!(full["nodes"][0]["value"], "120 FPS");
+        assert_eq!(full["nodes"][1]["kind"], "bar");
+        assert_eq!(full["nodes"][1]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(full["nodes"][2]["kind"], "stamp");
+        assert_eq!(full["nodes"][2]["text"], "实测通过");
+        assert_eq!(full["nodes"][2]["rotation"], -4.0);
+
+        let _ = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "update_nodes": [
+                    { "id": fps_id, "value": "240 FPS" },
+                    { "id": bench_id, "title": "冷启动对比" },
+                    { "id": badge_id, "text": "已验证", "style": "sage" }
+                ]
+            }),
+        );
+
+        let after = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        assert_eq!(after["nodes"][0]["value"], "240 FPS");
+        assert_eq!(after["nodes"][1]["title"], "冷启动对比");
+        assert_eq!(after["nodes"][2]["text"], "已验证");
+        assert_eq!(after["nodes"][2]["style"], "sage");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

@@ -15,11 +15,16 @@ use core_foundation::base::{CFRange, TCFType};
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use core_graphics::base::kCGImageAlphaPremultipliedLast;
+use core_graphics::base::{
+    kCGBitmapByteOrder32Little, kCGImageAlphaFirst, kCGImageAlphaLast,
+    kCGImageAlphaPremultipliedLast, kCGRenderingIntentDefault,
+};
 use core_graphics::color::CGColor;
 use core_graphics::color_space::CGColorSpace;
-use core_graphics::context::{CGContext, CGTextDrawingMode};
+use core_graphics::context::{CGContext, CGLineCap, CGLineJoin, CGTextDrawingMode};
+use core_graphics::data_provider::CGDataProvider;
 use core_graphics::geometry::{CGAffineTransform, CGPoint, CGRect, CGSize};
+use core_graphics::image::CGImage;
 use core_graphics::path::CGPath;
 use core_text::font::{
     self as ct_font, CTFont, kCTFontEmphasizedSystemFontType, kCTFontSystemFontType,
@@ -46,7 +51,7 @@ use objc2_foundation::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::engine::Rect;
+use crate::engine::{Rect, aspect_fit_rect};
 
 use super::{
     BakedSurface, DrawOp, DrawTextAlign, RasterizedText, TextRasterSpec, TextSpanStyle,
@@ -251,112 +256,7 @@ pub fn rasterize_surface(
             ctx.rotate(-(rotation_deg as f64).to_radians());
             ctx.translate(-(world_w * 0.5) as f64, -(world_h * 0.5) as f64);
         }
-
-        for op in ops {
-            match op {
-                DrawOp::RoundedRect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    radius,
-                    fill,
-                    stroke,
-                } => {
-                    let cg_y = world_h - y - h;
-                    if let Some(rgba) = fill {
-                        ctx.set_rgb_fill_color(
-                            rgba[0] as f64,
-                            rgba[1] as f64,
-                            rgba[2] as f64,
-                            rgba[3] as f64,
-                        );
-                        trace_rounded_rect(
-                            ctx,
-                            *x as f64,
-                            cg_y as f64,
-                            *w as f64,
-                            *h as f64,
-                            *radius as f64,
-                        );
-                        ctx.fill_path();
-                    }
-                    if let Some((rgba, line_w)) = stroke {
-                        let inset = (*line_w * 0.5) as f64;
-                        let sw = (*w as f64 - inset * 2.0).max(0.5);
-                        let sh = (*h as f64 - inset * 2.0).max(0.5);
-                        let sr = (*radius as f64 - inset).max(0.0);
-                        ctx.set_rgb_stroke_color(
-                            rgba[0] as f64,
-                            rgba[1] as f64,
-                            rgba[2] as f64,
-                            rgba[3] as f64,
-                        );
-                        ctx.set_line_width(*line_w as f64);
-                        trace_rounded_rect(ctx, *x as f64 + inset, cg_y as f64 + inset, sw, sh, sr);
-                        ctx.stroke_path();
-                    }
-                }
-                DrawOp::HLine {
-                    x1,
-                    x2,
-                    y,
-                    color,
-                    width,
-                } => {
-                    let cg_y = (world_h - y) as f64;
-                    ctx.set_rgb_stroke_color(
-                        color[0] as f64,
-                        color[1] as f64,
-                        color[2] as f64,
-                        color[3] as f64,
-                    );
-                    ctx.set_line_width(*width as f64);
-                    ctx.begin_path();
-                    ctx.move_to_point(*x1 as f64, cg_y);
-                    ctx.add_line_to_point(*x2 as f64, cg_y);
-                    ctx.stroke_path();
-                }
-                DrawOp::Text {
-                    x,
-                    y,
-                    max_width,
-                    clip_width,
-                    align,
-                    text,
-                    mono,
-                    font_size,
-                    font_weight,
-                    line_height,
-                    color,
-                    spans,
-                } => {
-                    if text.is_empty() || text.chars().all(|c| c == ' ' || c == '\t') {
-                        continue;
-                    }
-                    if let Some(laid) = layout_text(
-                        text,
-                        *mono,
-                        (*font_size).max(1.0),
-                        *font_weight,
-                        (*line_height).max(*font_size),
-                        *color,
-                        *max_width,
-                        spans,
-                    ) {
-                        draw_laid_out_text(
-                            ctx,
-                            &laid,
-                            *x,
-                            *y,
-                            world_h,
-                            *clip_width,
-                            *align,
-                        );
-                    }
-                }
-            }
-        }
+        draw_surface_ops(ctx, world_h, ops);
         ctx.restore();
     });
 
@@ -368,6 +268,389 @@ pub fn rasterize_surface(
         tex_h,
         image: Arc::new(RenderImage::new(vec![Frame::new(img)])),
     })
+}
+
+fn draw_surface_ops(ctx: &CGContext, world_h: f32, ops: &[DrawOp]) {
+    for op in ops {
+        match op {
+            DrawOp::RoundedRect {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                fill,
+                stroke,
+            } => {
+                let cg_y = world_h - y - h;
+                if let Some(rgba) = fill {
+                    ctx.set_rgb_fill_color(
+                        rgba[0] as f64,
+                        rgba[1] as f64,
+                        rgba[2] as f64,
+                        rgba[3] as f64,
+                    );
+                    trace_rounded_rect(
+                        ctx,
+                        *x as f64,
+                        cg_y as f64,
+                        *w as f64,
+                        *h as f64,
+                        *radius as f64,
+                    );
+                    ctx.fill_path();
+                }
+                if let Some((rgba, line_w)) = stroke {
+                    let inset = (*line_w * 0.5) as f64;
+                    let sw = (*w as f64 - inset * 2.0).max(0.5);
+                    let sh = (*h as f64 - inset * 2.0).max(0.5);
+                    let sr = (*radius as f64 - inset).max(0.0);
+                    ctx.set_rgb_stroke_color(
+                        rgba[0] as f64,
+                        rgba[1] as f64,
+                        rgba[2] as f64,
+                        rgba[3] as f64,
+                    );
+                    ctx.set_line_width(*line_w as f64);
+                    trace_rounded_rect(ctx, *x as f64 + inset, cg_y as f64 + inset, sw, sh, sr);
+                    ctx.stroke_path();
+                }
+            }
+            DrawOp::DashedRoundedRect {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                fill,
+                stroke: (rgba, line_w),
+                dash,
+            } => {
+                let cg_y = world_h - y - h;
+                if let Some(f) = fill {
+                    ctx.set_rgb_fill_color(f[0] as f64, f[1] as f64, f[2] as f64, f[3] as f64);
+                    trace_rounded_rect(
+                        ctx,
+                        *x as f64,
+                        cg_y as f64,
+                        *w as f64,
+                        *h as f64,
+                        *radius as f64,
+                    );
+                    ctx.fill_path();
+                }
+                let inset = (*line_w * 0.5) as f64;
+                let sw = (*w as f64 - inset * 2.0).max(0.5);
+                let sh = (*h as f64 - inset * 2.0).max(0.5);
+                let sr = (*radius as f64 - inset).max(0.0);
+                ctx.save();
+                ctx.set_rgb_stroke_color(
+                    rgba[0] as f64,
+                    rgba[1] as f64,
+                    rgba[2] as f64,
+                    rgba[3] as f64,
+                );
+                ctx.set_line_width(*line_w as f64);
+                ctx.set_line_cap(CGLineCap::CGLineCapRound);
+                ctx.set_line_dash(0.0, &[dash[0] as f64, dash[1] as f64]);
+                trace_rounded_rect(ctx, *x as f64 + inset, cg_y as f64 + inset, sw, sh, sr);
+                ctx.stroke_path();
+                ctx.restore();
+            }
+            DrawOp::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry,
+                stroke_color,
+                stroke_width,
+            } => {
+                let cg_cy = (world_h - cy) as f64;
+                let rx = (*rx).max(0.5) as f64;
+                let ry = (*ry).max(0.5) as f64;
+                let kx = rx * KAPPA;
+                let ky = ry * KAPPA;
+                let cx = *cx as f64;
+                ctx.save();
+                ctx.set_rgb_stroke_color(
+                    stroke_color[0] as f64,
+                    stroke_color[1] as f64,
+                    stroke_color[2] as f64,
+                    stroke_color[3] as f64,
+                );
+                ctx.set_line_width(*stroke_width as f64);
+                ctx.begin_path();
+                ctx.move_to_point(cx + rx, cg_cy);
+                ctx.add_curve_to_point(cx + rx, cg_cy + ky, cx + kx, cg_cy + ry, cx, cg_cy + ry);
+                ctx.add_curve_to_point(cx - kx, cg_cy + ry, cx - rx, cg_cy + ky, cx - rx, cg_cy);
+                ctx.add_curve_to_point(cx - rx, cg_cy - ky, cx - kx, cg_cy - ry, cx, cg_cy - ry);
+                ctx.add_curve_to_point(cx + kx, cg_cy - ry, cx + rx, cg_cy - ky, cx + rx, cg_cy);
+                ctx.close_path();
+                ctx.stroke_path();
+                ctx.restore();
+            }
+            DrawOp::HLine {
+                x1,
+                x2,
+                y,
+                color,
+                width,
+            } => {
+                let cg_y = (world_h - y) as f64;
+                ctx.set_rgb_stroke_color(
+                    color[0] as f64,
+                    color[1] as f64,
+                    color[2] as f64,
+                    color[3] as f64,
+                );
+                ctx.set_line_width(*width as f64);
+                ctx.begin_path();
+                ctx.move_to_point(*x1 as f64, cg_y);
+                ctx.add_line_to_point(*x2 as f64, cg_y);
+                ctx.stroke_path();
+            }
+            DrawOp::Polyline {
+                points,
+                color,
+                width,
+            } => {
+                if points.len() < 2 {
+                    continue;
+                }
+                ctx.save();
+                ctx.set_rgb_stroke_color(
+                    color[0] as f64,
+                    color[1] as f64,
+                    color[2] as f64,
+                    color[3] as f64,
+                );
+                ctx.set_line_width(*width as f64);
+                ctx.set_line_cap(CGLineCap::CGLineCapRound);
+                ctx.set_line_join(CGLineJoin::CGLineJoinRound);
+                ctx.begin_path();
+                ctx.move_to_point(points[0].0 as f64, (world_h - points[0].1) as f64);
+                for &(px_x, px_y) in &points[1..] {
+                    ctx.add_line_to_point(px_x as f64, (world_h - px_y) as f64);
+                }
+                ctx.stroke_path();
+                ctx.restore();
+            }
+            DrawOp::Polygon { points, fill } => {
+                if points.len() < 3 {
+                    continue;
+                }
+                ctx.set_rgb_fill_color(
+                    fill[0] as f64,
+                    fill[1] as f64,
+                    fill[2] as f64,
+                    fill[3] as f64,
+                );
+                ctx.begin_path();
+                ctx.move_to_point(points[0].0 as f64, (world_h - points[0].1) as f64);
+                for &(px_x, px_y) in &points[1..] {
+                    ctx.add_line_to_point(px_x as f64, (world_h - px_y) as f64);
+                }
+                ctx.close_path();
+                ctx.fill_path();
+            }
+            DrawOp::Image {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                image,
+            } => {
+                let sz = image.size(0);
+                let iw = sz.width.0.max(0) as usize;
+                let ih = sz.height.0.max(0) as usize;
+                if iw > 0
+                    && ih > 0
+                    && let Some(bytes) = image.as_bytes(0)
+                    && bytes.len() >= iw * ih * 4
+                {
+                    let (dx, dy, dw, dh) = aspect_fit_rect(*w, *h, iw as f32, ih as f32);
+                    let draw_x = (*x + dx) as f64;
+                    let draw_cg_y = (world_h - (*y + dy) - dh) as f64;
+                    let draw_w = dw.max(1.0) as f64;
+                    let draw_h = dh.max(1.0) as f64;
+
+                    // SAFETY: `bytes` remains borrowed for the synchronous `draw_image` call
+                    // inside this block before `cg_img` and `provider` are dropped.
+                    let provider = unsafe { CGDataProvider::from_slice(bytes) };
+                    let cs = CGColorSpace::create_device_rgb();
+                    let cg_img = CGImage::new(
+                        iw,
+                        ih,
+                        8,
+                        32,
+                        iw * 4,
+                        &cs,
+                        kCGBitmapByteOrder32Little | kCGImageAlphaFirst,
+                        &provider,
+                        true,
+                        kCGRenderingIntentDefault,
+                    );
+                    ctx.save();
+                    trace_rounded_rect(ctx, draw_x, draw_cg_y, draw_w, draw_h, *radius as f64);
+                    ctx.clip();
+                    ctx.draw_image(
+                        CGRect::new(&CGPoint::new(draw_x, draw_cg_y), &CGSize::new(draw_w, draw_h)),
+                        &cg_img,
+                    );
+                    ctx.restore();
+                }
+            }
+            DrawOp::EncodedImage {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                bytes,
+            } => {
+                if let Ok(dyn_img) = image::load_from_memory(bytes) {
+                    let rgba = dyn_img.to_rgba8();
+                    let (iw, ih) = rgba.dimensions();
+                    let raw = rgba.into_raw();
+                    if iw > 0 && ih > 0 && raw.len() >= (iw * ih * 4) as usize {
+                        let (dx, dy, dw, dh) = aspect_fit_rect(*w, *h, iw as f32, ih as f32);
+                        let draw_x = (*x + dx) as f64;
+                        let draw_cg_y = (world_h - (*y + dy) - dh) as f64;
+                        let draw_w = dw.max(1.0) as f64;
+                        let draw_h = dh.max(1.0) as f64;
+                        // SAFETY: `raw` remains alive throughout the synchronous `draw_image` call.
+                        let provider = unsafe { CGDataProvider::from_slice(&raw) };
+                        let cs = CGColorSpace::create_device_rgb();
+                        let cg_img = CGImage::new(
+                            iw as usize,
+                            ih as usize,
+                            8,
+                            32,
+                            iw as usize * 4,
+                            &cs,
+                            kCGImageAlphaLast,
+                            &provider,
+                            true,
+                            kCGRenderingIntentDefault,
+                        );
+                        ctx.save();
+                        trace_rounded_rect(ctx, draw_x, draw_cg_y, draw_w, draw_h, *radius as f64);
+                        ctx.clip();
+                        ctx.draw_image(
+                            CGRect::new(
+                                &CGPoint::new(draw_x, draw_cg_y),
+                                &CGSize::new(draw_w, draw_h),
+                            ),
+                            &cg_img,
+                        );
+                        ctx.restore();
+                    }
+                }
+            }
+            DrawOp::SubSurface {
+                cx,
+                cy,
+                w,
+                h,
+                scale,
+                rotation_deg,
+                shadow,
+                ops: sub_ops,
+            } => {
+                ctx.save();
+                ctx.translate(*cx as f64, (world_h - *cy) as f64);
+                if rotation_deg.abs() > 0.01 {
+                    ctx.rotate(-(*rotation_deg as f64).to_radians());
+                }
+                ctx.scale(*scale as f64, *scale as f64);
+                ctx.translate(-(*w * 0.5) as f64, -(*h * 0.5) as f64);
+                if let Some((sh_rgba, dy, blur, radius)) = shadow {
+                    ctx.save();
+                    ctx.set_shadow_with_color(
+                        CGSize::new(0.0, -(*dy as f64)),
+                        *blur as f64,
+                        &cg_color(*sh_rgba),
+                    );
+                    ctx.set_rgb_fill_color(
+                        sh_rgba[0] as f64,
+                        sh_rgba[1] as f64,
+                        sh_rgba[2] as f64,
+                        1.0,
+                    );
+                    // Inset by 1.5px so anti-aliased dark silhouette edges never bleed out around
+                    // light borderless cards while still casting a smooth soft Gaussian shadow.
+                    let inset = 1.5_f64;
+                    trace_rounded_rect(
+                        ctx,
+                        inset,
+                        inset,
+                        (*w as f64 - inset * 2.0).max(1.0),
+                        (*h as f64 - inset * 2.0).max(1.0),
+                        (*radius as f64 - inset).max(0.0),
+                    );
+                    ctx.fill_path();
+                    ctx.restore();
+                }
+                draw_surface_ops(ctx, *h, sub_ops);
+                ctx.restore();
+            }
+            DrawOp::Text {
+                x,
+                y,
+                max_width,
+                clip_width,
+                align,
+                text,
+                mono,
+                font_size,
+                font_weight,
+                line_height,
+                color,
+                spans,
+            } => {
+                if text.is_empty() || text.chars().all(|c| c == ' ' || c == '\t') {
+                    continue;
+                }
+                if let Some(laid) = layout_text(
+                    text,
+                    *mono,
+                    (*font_size).max(1.0),
+                    *font_weight,
+                    (*line_height).max(*font_size),
+                    *color,
+                    *max_width,
+                    spans,
+                ) {
+                    draw_laid_out_text(ctx, &laid, *x, *y, world_h, *clip_width, *align);
+                }
+            }
+        }
+    }
+}
+
+/// Bake a list of [`DrawOp`]s directly into a Retina PNG byte buffer (`world_w*scale × world_h*scale`).
+pub fn rasterize_surface_png(
+    world_w: f32,
+    world_h: f32,
+    scale: f32,
+    ops: &[DrawOp],
+) -> Option<Vec<u8>> {
+    let baked = rasterize_surface(world_w, world_h, 0.0, scale, ops)?;
+    let sz = baked.image.size(0);
+    let w = sz.width.0.max(0) as u32;
+    let h = sz.height.0.max(0) as u32;
+    let bgra = baked.image.as_bytes(0)?;
+    let mut rgba = bgra.to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let mut out = Vec::with_capacity((w * h) as usize / 4);
+    let encoder = PngEncoder::new(&mut out);
+    encoder
+        .write_image(&rgba, w, h, ColorType::Rgba8.into())
+        .ok()?;
+    Some(out)
 }
 
 #[allow(clippy::too_many_arguments)]

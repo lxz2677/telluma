@@ -4,7 +4,7 @@
 use gpui::Hsla;
 
 use crate::engine::{CodeTokenKind, CubicBezier};
-use crate::model::{StyleId, TemplateId, TextSize, ThemeMode};
+use crate::model::{CardSurface, StyleId, TemplateId, TextSize, ThemeMode};
 
 use super::{hex, hex_alpha};
 
@@ -31,6 +31,25 @@ pub struct CardStyleDef {
     pub focus_ring: Hsla,
     /// Corner radius in world px.
     pub radius: f32,
+}
+
+/// Resolved paint colors for a text card combining its palette slot (`StyleId`) and [`CardSurface`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedSurfaceStyle {
+    pub bg: Option<Hsla>,
+    pub border: Option<(Hsla, f32)>,
+    /// Optional 4px left accent bar color (used by [`CardSurface::Callout`]).
+    pub left_bar: Option<Hsla>,
+    pub text: Hsla,
+    pub tag: Hsla,
+    pub body: Hsla,
+    pub link: Hsla,
+    pub list_marker: Hsla,
+    pub radius: f32,
+    pub is_dark_surface: bool,
+    pub is_accent_solid: bool,
+    /// Suppress play-mode box shadow & focus ring (used by [`CardSurface::Plain`]).
+    pub suppress_box_chrome: bool,
 }
 
 /// Visual definition for one grouping-frame semantic color slot in a [`Template`].
@@ -380,6 +399,136 @@ impl Template {
         match &node.content {
             crate::model::NodeContent::Code { .. } => self.code_theme.focus_ring,
             _ => self.card_style(&node.style).focus_ring,
+        }
+    }
+
+    /// Resolve exact surface fill, border, left bar, and canvas-readable ink colors for a text card.
+    pub fn resolve_text_surface(
+        &self,
+        style_id: &StyleId,
+        surface: CardSurface,
+    ) -> ResolvedSurfaceStyle {
+        let style = self.card_style(style_id);
+        let base = self.card_style(&StyleId::default_slot());
+        let is_dark_canvas = self.mode.is_dark();
+        let id = style.id.as_str();
+        let is_neutral = matches!(id, StyleId::DEFAULT_ID | StyleId::SOFT_ID);
+        let is_dark_slot = id == StyleId::DARK_ID;
+        let is_accent_slot = id == StyleId::ACCENT_ID;
+
+        match surface {
+            CardSurface::Solid => {
+                let list_marker = if is_accent_slot {
+                    style.text.opacity(0.85)
+                } else {
+                    style.tag
+                };
+                ResolvedSurfaceStyle {
+                    bg: Some(style.bg),
+                    border: style.border.map(|b| (b, 1.0)),
+                    left_bar: None,
+                    text: style.text,
+                    tag: style.tag,
+                    body: style.body,
+                    link: style.link,
+                    list_marker,
+                    radius: style.radius,
+                    is_dark_surface: style.bg.l < 0.45,
+                    is_accent_solid: is_accent_slot,
+                    suppress_box_chrome: false,
+                }
+            }
+            CardSurface::Outline => {
+                let stroke = if is_neutral {
+                    base.text.opacity(if is_dark_canvas { 0.24 } else { 0.22 })
+                } else if is_dark_slot {
+                    base.text.opacity(0.65)
+                } else {
+                    style.focus_ring.opacity(if is_dark_canvas { 0.72 } else { 0.65 })
+                };
+                let tag = if is_neutral || is_dark_slot {
+                    base.tag
+                } else if is_accent_slot {
+                    style.focus_ring
+                } else {
+                    style.tag
+                };
+                let link = if is_neutral || is_dark_slot {
+                    base.link
+                } else if is_accent_slot {
+                    style.focus_ring
+                } else {
+                    style.link
+                };
+                ResolvedSurfaceStyle {
+                    bg: None,
+                    border: Some((stroke, 1.5)),
+                    left_bar: None,
+                    text: base.text,
+                    tag,
+                    body: base.body,
+                    link,
+                    list_marker: tag,
+                    radius: style.radius,
+                    is_dark_surface: is_dark_canvas,
+                    is_accent_solid: false,
+                    suppress_box_chrome: false,
+                }
+            }
+            CardSurface::Plain => {
+                let (text, tag, link) = if is_accent_slot {
+                    (style.focus_ring, style.focus_ring.opacity(0.82), style.focus_ring)
+                } else if is_neutral || is_dark_slot {
+                    (base.text, base.tag, base.link)
+                } else {
+                    (base.text, style.tag, style.link)
+                };
+                ResolvedSurfaceStyle {
+                    bg: None,
+                    border: None,
+                    left_bar: None,
+                    text,
+                    tag,
+                    body: base.body,
+                    link,
+                    list_marker: tag,
+                    radius: 8.0,
+                    is_dark_surface: is_dark_canvas,
+                    is_accent_solid: false,
+                    suppress_box_chrome: true,
+                }
+            }
+            CardSurface::Callout => {
+                let bar = if is_neutral {
+                    self.highlight
+                } else if is_dark_slot {
+                    base.text.opacity(0.82)
+                } else {
+                    style.focus_ring
+                };
+                let bg = bar.opacity(if is_dark_canvas { 0.14 } else { 0.085 });
+                let link = if is_neutral || is_dark_slot {
+                    base.link
+                } else if is_accent_slot {
+                    style.focus_ring
+                } else {
+                    style.link
+                };
+                ResolvedSurfaceStyle {
+                    bg: Some(bg),
+                    border: None,
+                    left_bar: Some(bar),
+                    text: base.text,
+                    tag: bar,
+                    body: base.body,
+                    link,
+                    list_marker: bar,
+                    radius: 10.0,
+                    is_dark_surface: is_dark_canvas,
+                    is_accent_solid: false,
+                    suppress_box_chrome: false,
+                }
+            }
         }
     }
 

@@ -61,6 +61,19 @@ pub fn search_board(board: &Board, query: &str) -> Vec<SearchMatch> {
                 ],
                 &tokens,
             ),
+            NodeContent::Stat { label, value, note } => {
+                matches_all_tokens(&[label.as_str(), value.as_str(), note.as_str()], &tokens)
+            }
+            NodeContent::Bar { title, items } => {
+                let mut haystacks: Vec<&str> = Vec::with_capacity(1 + items.len() * 2);
+                haystacks.push(title.as_str());
+                for item in items {
+                    haystacks.push(item.label.as_str());
+                    haystacks.push(item.display.as_str());
+                }
+                matches_all_tokens(&haystacks, &tokens)
+            }
+            NodeContent::Stamp { text } => matches_all_tokens(&[text.as_str()], &tokens),
         };
         if hit {
             let rank = board.rank(node.id).unwrap_or(usize::MAX);

@@ -87,6 +87,7 @@ use super::play_anim::PlayAnimState;
 use super::play_hud::{
     ChapterProgressCallbacks, HudCallbacks, render_play_chapter_progress, render_play_hud,
 };
+use super::tooltip::hover_tooltip;
 use super::presenter::{
     PresenterBoardSnapshot, PresenterCommand, PresenterView, open_presenter_window,
 };
@@ -416,6 +417,8 @@ pub struct CanvasView {
     notes: Option<SpeakerNotesState>,
     /// Whether the per-canvas signature settings popover is open (edit mode only).
     signature_popover_open: bool,
+    /// Whether the left tool strip `+` atomic mini-cards popover is open.
+    widgets_popover_open: bool,
     /// Whether the centered keyboard-shortcuts cheatsheet overlay (`⌘/`) is open.
     shortcuts_modal_open: bool,
     /// Whether the single-file HTML presentation export modal (`⇧⌘E`) is open.
@@ -514,6 +517,7 @@ impl CanvasView {
             search: None,
             notes: None,
             signature_popover_open: false,
+            widgets_popover_open: false,
             shortcuts_modal_open: false,
             export_modal_open: false,
             export_include_signature: true,

@@ -186,6 +186,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.widgets_popover_open {
+            self.widgets_popover_open = false;
+            cx.notify();
+            return;
+        }
         if self.revisit_pick_after.take().is_some() {
             self.revisit_hover_node = None;
             cx.notify();
@@ -206,6 +211,7 @@ impl CanvasView {
 
     pub(super) fn set_edit_tool(&mut self, tool: EditTool, cx: &mut Context<Self>) {
         self.active_menu = None;
+        self.widgets_popover_open = false;
         if self.editor.tool != tool {
             self.editor.set_tool(tool);
             if tool.is_creation_tool() {
@@ -659,9 +665,14 @@ impl CanvasView {
         // Clicking back onto the canvas checkpoints any active speaker-notes typing batch.
         self.finish_notes_tx();
 
-        // Clicking outside an open signature popover or popup menu simply dismisses it.
+        // Clicking outside an open signature popover, widgets popover, or popup menu simply dismisses it.
         if self.signature_popover_open {
             self.signature_popover_open = false;
+            cx.notify();
+            return;
+        }
+        if self.widgets_popover_open {
+            self.widgets_popover_open = false;
             cx.notify();
             return;
         }

@@ -12,7 +12,10 @@ use gpui::{
 };
 
 use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
-use crate::model::{Board, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, StyleId};
+use crate::model::{
+    Board, EdgeId, FreeContent, FreeId, ImageFrame, Node, NodeContent, NodeId, StyleId,
+    stat_value_font_size,
+};
 use crate::theme::{Template, UiTheme};
 
 use super::text_field::{EnterMode, MarkdownLiveTheme, TextField, TextFieldConfig};
@@ -37,6 +40,21 @@ pub enum InlineEditFields {
         title: Entity<TextField>,
         file: Entity<TextField>,
         code: Entity<TextField>,
+    },
+    Stat {
+        node_id: NodeId,
+        label: Entity<TextField>,
+        value: Entity<TextField>,
+        note: Entity<TextField>,
+    },
+    Bar {
+        node_id: NodeId,
+        title: Entity<TextField>,
+        items: Entity<TextField>,
+    },
+    Stamp {
+        node_id: NodeId,
+        text: Entity<TextField>,
     },
     FreeLabel {
         free_id: FreeId,
@@ -64,7 +82,10 @@ impl InlineEditSession {
     pub fn target(&self) -> EditTarget {
         match &self.fields {
             InlineEditFields::MarkdownCard { node_id, .. }
-            | InlineEditFields::Code { node_id, .. } => EditTarget::Node(*node_id),
+            | InlineEditFields::Code { node_id, .. }
+            | InlineEditFields::Stat { node_id, .. }
+            | InlineEditFields::Bar { node_id, .. }
+            | InlineEditFields::Stamp { node_id, .. } => EditTarget::Node(*node_id),
             InlineEditFields::FreeLabel { free_id, .. }
             | InlineEditFields::FreeFrame { free_id, .. } => EditTarget::Free(*free_id),
             InlineEditFields::EdgeLabel { edge_id, .. } => EditTarget::Edge(*edge_id),
@@ -112,6 +133,41 @@ impl InlineEditSession {
                 file.update(cx, |f, _| f.sync_metrics(ct.file_size * s, None, None));
                 code.update(cx, |f, _| f.sync_metrics(ct.font_size * s, None, None));
             }
+            InlineEditFields::Stat {
+                node_id,
+                label,
+                value,
+                note,
+            } => {
+                let Some(node) = board.node(*node_id) else {
+                    return;
+                };
+                let inner_w = (node.w - 52.0).max(60.0) * s;
+                let val_text = value.read(cx).text().to_string();
+                let val_sz = stat_value_font_size(&val_text, node.w);
+                label.update(cx, |f, _| f.sync_metrics(13.0 * s, Some(inner_w), None));
+                value.update(cx, |f, _| f.sync_metrics(val_sz * s, Some(inner_w), None));
+                note.update(cx, |f, _| f.sync_metrics(13.5 * s, Some(inner_w), None));
+            }
+            InlineEditFields::Bar {
+                node_id,
+                title,
+                items,
+            } => {
+                let Some(node) = board.node(*node_id) else {
+                    return;
+                };
+                let inner_w = (node.w - 48.0).max(80.0) * s;
+                title.update(cx, |f, _| f.sync_metrics(16.0 * s, Some(inner_w), None));
+                items.update(cx, |f, _| f.sync_metrics(13.5 * s, Some(inner_w), None));
+            }
+            InlineEditFields::Stamp { node_id, text } => {
+                let Some(node) = board.node(*node_id) else {
+                    return;
+                };
+                let inner_w = (node.w - 36.0).max(40.0) * s;
+                text.update(cx, |f, _| f.sync_metrics(14.5 * s, Some(inner_w), None));
+            }
             InlineEditFields::FreeLabel { text, .. } => {
                 text.update(cx, |f, _| {
                     f.sync_metrics(template.free_label_size * s, Some(420.0 * s), None);
@@ -154,11 +210,20 @@ pub fn markdown_card_metrics(
     };
 
     match &node.content {
-        NodeContent::Text { size, .. } => {
+        NodeContent::Text { size, surface, .. } => {
+            let surf = template.resolve_text_surface(&node.style, *surface);
             let preset = tm.preset(*size);
-            let inner_w = (node.w - preset.padding * 2.0).max(20.0);
+            let (pad_l, pad_r, _) = surface.paddings(preset.padding);
+            let inner_w = (node.w - pad_l - pad_r).max(20.0);
             let h2_size = (preset.title_size * 0.78).max(preset.body_size + 1.5);
             let h3_size = (preset.title_size * 0.64).max(preset.body_size + 1.0);
+            let text_syntax_color = if surf.is_accent_solid {
+                gpui::white().opacity(0.45)
+            } else if surf.is_dark_surface {
+                gpui::white().opacity(0.32)
+            } else {
+                surf.tag.opacity(0.55)
+            };
             Some((
                 inner_w,
                 MarkdownLiveTheme {
@@ -171,11 +236,11 @@ pub fn markdown_card_metrics(
                     title_line_height: tm.title_line_height,
                     body_line_height: tm.body_line_height,
                     list_line_height: tm.list_line_height,
-                    tag_color: style.tag,
-                    title_color: style.text,
-                    body_color: style.body,
-                    syntax_color,
-                    list_marker_color,
+                    tag_color: surf.tag,
+                    title_color: surf.text,
+                    body_color: surf.body,
+                    syntax_color: text_syntax_color,
+                    list_marker_color: surf.list_marker,
                     block_gap_px: tm.block_gap * scale,
                     list_item_gap_px: tm.list_item_gap * scale,
                     list_sub_indent_px: (tm.list_number_width + tm.list_number_gap) * scale,
@@ -210,9 +275,10 @@ pub fn markdown_card_metrics(
                 },
             ))
         }
-        NodeContent::Image { .. } => {
+        NodeContent::Image { frame, .. } => {
             let m = &template.image_metrics;
-            let inner_w = (node.w - m.padding * 2.0 - 12.0).max(20.0);
+            let (pad_x, _, _, _, _) = frame.geometry(m.padding, style.radius, m.image_radius, true);
+            let inner_w = (node.w - pad_x * 2.0 - 12.0).max(20.0);
             let h2_size = (m.caption_size * 0.78).max(m.sub_size + 1.5);
             let h3_size = (m.caption_size * 0.64).max(m.sub_size + 1.0);
             Some((
@@ -238,7 +304,10 @@ pub fn markdown_card_metrics(
                 },
             ))
         }
-        NodeContent::Code { .. } => None,
+        NodeContent::Code { .. }
+        | NodeContent::Stat { .. }
+        | NodeContent::Bar { .. }
+        | NodeContent::Stamp { .. } => None,
     }
 }
 
@@ -331,32 +400,46 @@ pub fn render_inline_editor(
             let sr = cam.world_rect_to_screen(rect);
 
             match &node.content {
-                NodeContent::Text { size, .. } => {
-                    let pad = template.text_metrics.preset(*size).padding * s;
-                    Some(
-                        div()
-                            .id("inline-edit-text-card")
-                            .absolute()
-                            .left(px(sr.x))
-                            .top(px(sr.y))
-                            .w(px(sr.w))
-                            .min_h(px(sr.h))
-                            .p(px(pad))
-                            .rounded(px(style.radius * s))
-                            .bg(style.bg)
-                            .border_2()
-                            .border_color(accent)
-                            .shadow(card_shadow)
-                            .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(markdown.clone())
-                            .into_any_element(),
-                    )
+                NodeContent::Text { size, surface, .. } => {
+                    let surf = template.resolve_text_surface(&node.style, *surface);
+                    let (pad_l, pad_r, pad_y) =
+                        surface.paddings(template.text_metrics.preset(*size).padding);
+                    let edit_bg = surf.bg.unwrap_or_else(|| template.canvas_bg.opacity(0.94));
+                    let mut shell = div()
+                        .id("inline-edit-text-card")
+                        .absolute()
+                        .left(px(sr.x))
+                        .top(px(sr.y))
+                        .w(px(sr.w))
+                        .min_h(px(sr.h))
+                        .pl(px(pad_l * s))
+                        .pr(px(pad_r * s))
+                        .py(px(pad_y * s))
+                        .rounded(px(surf.radius * s))
+                        .bg(edit_bg)
+                        .border_2()
+                        .border_color(accent)
+                        .shadow(card_shadow)
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        });
+                    if let Some(bar_col) = surf.left_bar {
+                        shell = shell.child(
+                            div()
+                                .absolute()
+                                .left(px(10.0 * s))
+                                .top(px(10.0 * s))
+                                .bottom(px(10.0 * s))
+                                .w(px((4.0 * s).max(2.0)))
+                                .rounded(px((2.0 * s).max(1.0)))
+                                .bg(bar_col),
+                        );
+                    }
+                    Some(shell.child(markdown.clone()).into_any_element())
                 }
                 NodeContent::Sticky { .. } => {
                     let pad = template.sticky_metrics.padding * s;
@@ -385,13 +468,21 @@ pub fn render_inline_editor(
                             .into_any_element(),
                     )
                 }
-                NodeContent::Image { .. } => {
+                NodeContent::Image { frame, .. } => {
                     let m = &template.image_metrics;
-                    let pad = m.padding * s;
+                    let (pad_x_w, _, bottom_pad_w, outer_radius_w, img_radius_w) =
+                        frame.geometry(m.padding, style.radius, m.image_radius, true);
+                    let pad_x = pad_x_w * s;
+                    let top_inner_pad = if *frame == ImageFrame::Window {
+                        10.0 * s
+                    } else {
+                        pad_x
+                    };
+                    let bottom_pad = bottom_pad_w * s;
                     let slot_world_h = active_image
                         .as_ref()
                         .map_or(m.image_height, |(_, _, _, h)| *h);
-                    let img_radius = m.image_radius * s;
+                    let img_radius = img_radius_w * s;
                     let img_box = if let Some((img, iw, ih, _)) = active_image {
                         div()
                             .w_full()
@@ -438,37 +529,210 @@ pub fn render_inline_editor(
                             .text_color(template.card_style(&StyleId::default_slot()).tag)
                             .child(lang.inline_image_placeholder())
                     };
+                    let mut shell = div()
+                        .id("inline-edit-image-card")
+                        .absolute()
+                        .left(px(sr.x))
+                        .top(px(sr.y))
+                        .w(px(sr.w))
+                        .min_h(px(sr.h))
+                        .rounded(px(outer_radius_w * s))
+                        .bg(style.bg)
+                        .border_2()
+                        .border_color(accent)
+                        .shadow(card_shadow)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        });
+                    if *frame == ImageFrame::Window {
+                        let divider = style.border.unwrap_or_else(|| style.text.opacity(0.14));
+                        let dot_sz = (9.0 * s).max(3.0);
+                        shell = shell.child(
+                            div()
+                                .w_full()
+                                .h(px(ImageFrame::WINDOW_HEADER_H * s))
+                                .px(px(12.0 * s))
+                                .border_b_1()
+                                .border_color(divider)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0 * s))
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0xFF5F57)).opacity(0.85)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0xFEBC2E)).opacity(0.85)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0x28C840)).opacity(0.85)),
+                                ),
+                        );
+                    }
                     Some(
-                        div()
-                            .id("inline-edit-image-card")
-                            .absolute()
-                            .left(px(sr.x))
-                            .top(px(sr.y))
-                            .w(px(sr.w))
-                            .min_h(px(sr.h))
-                            .p(px(pad))
-                            .rounded(px(style.radius * s))
-                            .bg(style.bg)
-                            .border_2()
-                            .border_color(accent)
-                            .shadow(card_shadow)
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(m.block_gap * s))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(img_box)
-                            .child(div().px(px(6.0 * s)).child(markdown.clone()))
+                        shell
+                            .child(
+                                div()
+                                    .px(px(pad_x))
+                                    .pt(px(top_inner_pad))
+                                    .pb(px(bottom_pad))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(m.block_gap * s))
+                                    .child(img_box)
+                                    .child(div().px(px(6.0 * s)).child(markdown.clone())),
+                            )
                             .into_any_element(),
                     )
                 }
-                NodeContent::Code { .. } => None,
+                NodeContent::Code { .. }
+                | NodeContent::Stat { .. }
+                | NodeContent::Bar { .. }
+                | NodeContent::Stamp { .. } => None,
             }
+        }
+        InlineEditFields::Stat {
+            node_id,
+            label,
+            value,
+            note,
+        } => {
+            let node = board.node(*node_id)?;
+            let style = template.card_style(&node.style);
+            let rect = node_rects
+                .get(node_id)
+                .copied()
+                .unwrap_or_else(|| Rect::new(node.x, node.y, node.w, node.min_h.max(130.0)));
+            let sr = cam.world_rect_to_screen(rect);
+            Some(
+                div()
+                    .id("inline-edit-stat-card")
+                    .absolute()
+                    .left(px(sr.x))
+                    .top(px(sr.y))
+                    .w(px(sr.w))
+                    .min_h(px(sr.h))
+                    .px(px(26.0 * s))
+                    .py(px(22.0 * s))
+                    .rounded(px(style.radius * s))
+                    .bg(style.bg)
+                    .border_2()
+                    .border_color(accent)
+                    .shadow(card_shadow)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0 * s))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(label.clone())
+                    .child(value.clone())
+                    .child(div().pt(px(2.0 * s)).child(note.clone()))
+                    .into_any_element(),
+            )
+        }
+        InlineEditFields::Bar {
+            node_id,
+            title,
+            items,
+        } => {
+            let node = board.node(*node_id)?;
+            let style = template.card_style(&node.style);
+            let rect = node_rects
+                .get(node_id)
+                .copied()
+                .unwrap_or_else(|| Rect::new(node.x, node.y, node.w, node.min_h.max(160.0)));
+            let sr = cam.world_rect_to_screen(rect);
+            let divider = style.border.unwrap_or_else(|| style.text.opacity(0.14));
+            Some(
+                div()
+                    .id("inline-edit-bar-card")
+                    .absolute()
+                    .left(px(sr.x))
+                    .top(px(sr.y))
+                    .w(px(sr.w))
+                    .min_h(px(sr.h))
+                    .px(px(24.0 * s))
+                    .py(px(22.0 * s))
+                    .rounded(px(style.radius * s))
+                    .bg(style.bg)
+                    .border_2()
+                    .border_color(accent)
+                    .shadow(card_shadow)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0 * s))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(title.clone())
+                    .child(div().h(px(1.0)).w_full().bg(divider))
+                    .child(items.clone())
+                    .into_any_element(),
+            )
+        }
+        InlineEditFields::Stamp { node_id, text } => {
+            let node = board.node(*node_id)?;
+            let style = template.card_style(&node.style);
+            let rect = node_rects
+                .get(node_id)
+                .copied()
+                .unwrap_or_else(|| Rect::new(node.x, node.y, node.w, node.min_h.max(38.0)));
+            let sr = cam.world_rect_to_screen(rect);
+            let pill_r = (sr.h * 0.5).min(22.0 * s);
+            Some(
+                div()
+                    .id("inline-edit-stamp-card")
+                    .absolute()
+                    .left(px(sr.x))
+                    .top(px(sr.y))
+                    .w(px(sr.w))
+                    .min_h(px(sr.h))
+                    .px(px(18.0 * s))
+                    .py(px(9.5 * s))
+                    .rounded(px(pill_r))
+                    .bg(style.bg)
+                    .border_2()
+                    .border_color(accent)
+                    .shadow(card_shadow)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(text.clone())
+                    .into_any_element(),
+            )
         }
         InlineEditFields::Code {
             node_id,

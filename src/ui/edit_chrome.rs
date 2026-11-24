@@ -10,15 +10,21 @@ use gpui::{
 
 use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
 use crate::i18n::Lang;
-use crate::model::{CodeLang, EdgeId, FreeId, NodeId, Side, StyleId, TextSize};
+use crate::model::{
+    CardSurface, CodeLang, EdgeId, FreeId, ImageFrame, NodeId, Side, StyleId, TextAlign, TextSize,
+};
 use crate::theme::{Template, UiTheme};
 
 use super::icons::{
-    icon_align_bottom, icon_align_center_h, icon_align_center_v, icon_align_left, icon_align_right,
-    icon_align_top, icon_code, icon_cursor, icon_distribute_h, icon_distribute_v, icon_ellipse,
-    icon_frame, icon_image, icon_lock, icon_play, icon_reverse, icon_sticky, icon_text_card,
-    icon_type, icon_unlock,
+    icon_align_bottom, icon_align_center_h, icon_align_center_v, icon_align_left,
+    icon_align_right, icon_align_text_center, icon_align_top, icon_code, icon_cursor,
+    icon_distribute_h, icon_distribute_v, icon_ellipse, icon_frame, icon_frame_none,
+    icon_frame_polaroid, icon_frame_window, icon_image, icon_lock, icon_play, icon_reverse,
+    icon_sticky, icon_surface_callout, icon_surface_outline, icon_surface_plain,
+    icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock, icon_widget_bar,
+    icon_widget_stamp, icon_widget_stat, icon_widgets_plus,
 };
+use super::tooltip::hover_tooltip;
 
 /// One item inside a floating popup / context menu.
 pub enum MenuEntry {
@@ -36,20 +42,30 @@ pub enum MenuEntry {
     },
 }
 
-/// Render the left vertically-centered edit tool strip (`V` | `T I C S` | `Label Frame Shape`).
+/// Render the left vertically-centered edit tool strip (`V` | `T I C S +` | `Label Frame Shape`)
+/// plus the optional floating 3-item Widgets popover (`Stat` / `Bar` / `Stamp`).
+#[allow(clippy::too_many_arguments)]
 pub fn render_tool_strip(
     active_tool: EditTool,
+    widgets_open: bool,
     left_offset: f32,
     ui: &UiTheme,
+    ui_lang: Lang,
     on_select: impl Fn(EditTool, &mut Window, &mut App) + 'static,
+    on_toggle_widgets: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_select = Rc::new(on_select);
     let hover_bg = ui.hover;
     let active_bg = ui.accent_soft_bg();
     let accent = ui.accent;
     let text_color = ui.text;
+    let tip_ui = *ui;
 
-    let tool_btn = |id: &'static str, tool: EditTool, icon_fn: fn(f32, gpui::Hsla) -> AnyElement| {
+    let tool_btn = |id: &'static str,
+                    tool: EditTool,
+                    icon_fn: fn(f32, gpui::Hsla) -> AnyElement,
+                    tip: &'static str,
+                    shortcut: Option<&'static str>| {
         let is_active = active_tool == tool;
         let cb = on_select.clone();
         let icon_color = if is_active { accent } else { text_color };
@@ -64,12 +80,35 @@ pub fn render_tool_strip(
             .cursor(CursorStyle::PointingHand)
             .when(is_active, |el| el.bg(active_bg))
             .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+            .tooltip(hover_tooltip(tip, shortcut, tip_ui))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 cb(tool, window, cx);
             })
             .child(icon_fn(16.0, icon_color))
     };
+
+    let widgets_active = widgets_open || active_tool.is_widget_tool();
+    let widgets_btn = div()
+        .id("tool-widgets")
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(CursorStyle::PointingHand)
+        .when(widgets_active, |el| el.bg(active_bg))
+        .when(!widgets_active, |el| el.hover(move |s| s.bg(hover_bg)))
+        .tooltip(hover_tooltip(ui_lang.tip_tool_widgets(), None, tip_ui))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            on_toggle_widgets(window, cx);
+        })
+        .child(icon_widgets_plus(
+            16.0,
+            if widgets_active { accent } else { text_color },
+        ));
 
     let sep = || div().w(px(20.0)).h(px(1.0)).my(px(2.0)).bg(ui.separator);
 
@@ -101,23 +140,183 @@ pub fn render_tool_strip(
         .bg(ui.panel.opacity(0.96))
         .border_1()
         .border_color(ui.border)
-        .shadow(panel_shadows)
+        .shadow(panel_shadows.clone())
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
         })
         // Group 1: Select (V)
-        .child(tool_btn("tool-select", EditTool::Select, icon_cursor))
+        .child(tool_btn(
+            "tool-select",
+            EditTool::Select,
+            icon_cursor,
+            ui_lang.tip_tool_select(),
+            Some("V"),
+        ))
         .child(sep())
-        // Group 2: Card types (T / I / C / S)
-        .child(tool_btn("tool-text", EditTool::Text, icon_text_card))
-        .child(tool_btn("tool-image", EditTool::Image, icon_image))
-        .child(tool_btn("tool-code", EditTool::Code, icon_code))
-        .child(tool_btn("tool-sticky", EditTool::Sticky, icon_sticky))
+        // Group 2: Card types (T / I / C / S / + More Widgets)
+        .child(tool_btn(
+            "tool-text",
+            EditTool::Text,
+            icon_text_card,
+            ui_lang.tip_tool_text(),
+            Some("T"),
+        ))
+        .child(tool_btn(
+            "tool-image",
+            EditTool::Image,
+            icon_image,
+            ui_lang.tip_tool_image(),
+            Some("I"),
+        ))
+        .child(tool_btn(
+            "tool-code",
+            EditTool::Code,
+            icon_code,
+            ui_lang.tip_tool_code(),
+            Some("C"),
+        ))
+        .child(tool_btn(
+            "tool-sticky",
+            EditTool::Sticky,
+            icon_sticky,
+            ui_lang.tip_tool_sticky(),
+            Some("S"),
+        ))
+        .child(widgets_btn)
         .child(sep())
         // Group 3: Free elements (Label / Frame / Shape)
-        .child(tool_btn("tool-label", EditTool::Label, icon_type))
-        .child(tool_btn("tool-frame", EditTool::Frame, icon_frame))
-        .child(tool_btn("tool-shape", EditTool::Shape, icon_ellipse));
+        .child(tool_btn(
+            "tool-label",
+            EditTool::Label,
+            icon_type,
+            ui_lang.tip_tool_label(),
+            None,
+        ))
+        .child(tool_btn(
+            "tool-frame",
+            EditTool::Frame,
+            icon_frame,
+            ui_lang.tip_tool_frame(),
+            None,
+        ))
+        .child(tool_btn(
+            "tool-shape",
+            EditTool::Shape,
+            icon_ellipse,
+            ui_lang.tip_tool_shape(),
+            None,
+        ));
+
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(strip);
+
+    if widgets_open {
+        let widget_specs: [(&str, EditTool, fn(f32, gpui::Hsla) -> AnyElement, &str, &str); 3] = [
+            (
+                "widget-opt-stat",
+                EditTool::Stat,
+                icon_widget_stat,
+                ui_lang.widget_stat_title(),
+                ui_lang.widget_stat_desc(),
+            ),
+            (
+                "widget-opt-bar",
+                EditTool::Bar,
+                icon_widget_bar,
+                ui_lang.widget_bar_title(),
+                ui_lang.widget_bar_desc(),
+            ),
+            (
+                "widget-opt-stamp",
+                EditTool::Stamp,
+                icon_widget_stamp,
+                ui_lang.widget_stamp_title(),
+                ui_lang.widget_stamp_desc(),
+            ),
+        ];
+
+        let mut popover = div()
+            .id("edit-widgets-popover")
+            .w(px(210.0))
+            .p(px(5.0))
+            .rounded(px(11.0))
+            .bg(ui.panel.opacity(0.98))
+            .border_1()
+            .border_color(ui.border)
+            .shadow(panel_shadows)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+            });
+
+        for (id, tool, icon_fn, title, desc) in widget_specs {
+            let is_active = active_tool == tool;
+            let cb = on_select.clone();
+            popover = popover.child(
+                div()
+                    .id(id)
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .when(is_active, |el| el.bg(active_bg))
+                    .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        cb(tool, window, cx);
+                    })
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(if is_active {
+                                accent.opacity(0.14)
+                            } else {
+                                ui.hover
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(icon_fn(15.0, if is_active { accent } else { text_color })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_active { accent } else { ui.text })
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(ui.text_3)
+                                    .child(desc),
+                            ),
+                    ),
+            );
+        }
+        row = row.child(popover);
+    }
 
     // Centered vertically along the left edge (`20px` collapsed, shifted right when order panel is open).
     div()
@@ -127,7 +326,7 @@ pub fn render_tool_strip(
         .bottom_0()
         .flex()
         .items_center()
-        .child(strip)
+        .child(row)
         .into_any_element()
 }
 
@@ -319,19 +518,26 @@ pub enum FloatingToolbarKind {
         node_id: NodeId,
         style: StyleId,
         size: TextSize,
+        surface: CardSurface,
+        align: TextAlign,
+        rotation: f32,
     },
     SingleStyledCard {
         node_id: NodeId,
         style: StyleId,
+        rotation: f32,
     },
     SingleImage {
         node_id: NodeId,
         style: StyleId,
+        frame: ImageFrame,
+        rotation: f32,
     },
     SingleCode {
         node_id: NodeId,
         lang: CodeLang,
         line_numbers: bool,
+        rotation: f32,
     },
     SingleFrame {
         free_id: FreeId,
@@ -357,6 +563,10 @@ pub struct ToolbarCallbacks {
     pub on_set_style: Box<dyn Fn(NodeId, StyleId, &mut Window, &mut App)>,
     pub on_set_frame_style: Box<dyn Fn(FreeId, StyleId, &mut Window, &mut App)>,
     pub on_set_text_size: Box<dyn Fn(NodeId, TextSize, &mut Window, &mut App)>,
+    pub on_set_text_surface: Box<dyn Fn(NodeId, CardSurface, &mut Window, &mut App)>,
+    pub on_set_text_align: Box<dyn Fn(NodeId, TextAlign, &mut Window, &mut App)>,
+    pub on_set_image_frame: Box<dyn Fn(NodeId, ImageFrame, &mut Window, &mut App)>,
+    pub on_cycle_tilt: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_pick_image: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
@@ -395,10 +605,14 @@ pub fn render_floating_toolbar(
     top = top.clamp(60.0, (viewport.h - toolbar_h - 16.0).max(60.0));
 
     let raw_cx = target_screen_rect.x + target_screen_rect.w * 0.5;
-    let center_x = if viewport.w <= 480.0 {
+    let clamp_half_w = match &kind {
+        FloatingToolbarKind::SingleText { .. } => 270.0_f32,
+        _ => 240.0_f32,
+    };
+    let center_x = if viewport.w <= clamp_half_w * 2.0 {
         viewport.w * 0.5
     } else {
-        raw_cx.clamp(240.0, viewport.w - 240.0)
+        raw_cx.clamp(clamp_half_w, viewport.w - clamp_half_w)
     };
 
     let hover_bg = ui.hover;
@@ -407,6 +621,7 @@ pub fn render_floating_toolbar(
     let text_primary = ui.text;
     let text_secondary = ui.text_2;
     let text_muted = ui.text_3;
+    let tip_ui = *ui;
 
     let sep = || {
         div()
@@ -419,8 +634,9 @@ pub fn render_floating_toolbar(
     let pill_btn = |id: &'static str,
                     label: &'static str,
                     active: bool,
+                    tip: Option<(&'static str, Option<&'static str>)>,
                     on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
-        div()
+        let el = div()
             .id(id)
             .h(px(22.0))
             .px(px(7.0))
@@ -442,7 +658,51 @@ pub fn render_floating_toolbar(
                 cx.stop_propagation();
                 on_click(window, cx);
             })
-            .child(label)
+            .child(label);
+        if let Some((tip_text, sc)) = tip {
+            el.tooltip(hover_tooltip(tip_text, sc, tip_ui))
+        } else {
+            el
+        }
+    };
+
+    let icon_btn = |id: &'static str,
+                    active: bool,
+                    icon: AnyElement,
+                    tip: &'static str,
+                    shortcut: Option<&'static str>,
+                    on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
+        div()
+            .id(id)
+            .w(px(24.0))
+            .h(px(22.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .when(active, |el| el.bg(active_bg))
+            .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+            .tooltip(hover_tooltip(tip, shortcut, tip_ui))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx);
+            })
+            .child(icon)
+    };
+
+    let on_tilt = Rc::new(cb.on_cycle_tilt);
+    let tilt_btn = |node_id: NodeId, rotation: f32| {
+        let active = rotation.abs() > 0.1;
+        let cb_t = on_tilt.clone();
+        icon_btn(
+            "ftb-tilt",
+            active,
+            icon_tilt(14.5, if active { accent } else { text_secondary }),
+            ui_lang.tip_micro_tilt(active),
+            None,
+            Rc::new(move |window, cx| cb_t(node_id, window, cx)),
+        )
     };
 
     let on_play = Rc::new(cb.on_play_from_here);
@@ -458,6 +718,11 @@ pub fn render_floating_toolbar(
             .justify_center()
             .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover_bg))
+            .tooltip(hover_tooltip(
+                ui_lang.tip_play_from_here(),
+                Some("⌥⌘↩"),
+                tip_ui,
+            ))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 cb_play(window, cx);
@@ -557,8 +822,13 @@ pub fn render_floating_toolbar(
             node_id,
             style,
             size,
+            surface,
+            align,
+            rotation,
         } => {
             let on_size = Rc::new(cb.on_set_text_size);
+            let on_surface = Rc::new(cb.on_set_text_surface);
+            let on_align_text = Rc::new(cb.on_set_text_align);
             bar = bar.child(build_swatches(node_id, &style)).child(sep());
             for (id, label, preset) in [
                 ("ftb-size-s", ui_lang.size_small(), TextSize::S),
@@ -570,39 +840,136 @@ pub fn render_floating_toolbar(
                     id,
                     label,
                     size == preset,
+                    None,
                     Rc::new(move |window, cx| cb_sz(node_id, preset, window, cx)),
                 ));
             }
-            bar = bar.child(sep()).child(play_btn());
-        }
-        FloatingToolbarKind::SingleStyledCard { node_id, style } => {
+            bar = bar.child(sep());
+            let surface_specs: [(&str, CardSurface, fn(f32, gpui::Hsla) -> AnyElement, &str); 4] = [
+                (
+                    "ftb-surf-solid",
+                    CardSurface::Solid,
+                    icon_surface_solid,
+                    ui_lang.tip_surf_solid(),
+                ),
+                (
+                    "ftb-surf-outline",
+                    CardSurface::Outline,
+                    icon_surface_outline,
+                    ui_lang.tip_surf_outline(),
+                ),
+                (
+                    "ftb-surf-plain",
+                    CardSurface::Plain,
+                    icon_surface_plain,
+                    ui_lang.tip_surf_plain(),
+                ),
+                (
+                    "ftb-surf-callout",
+                    CardSurface::Callout,
+                    icon_surface_callout,
+                    ui_lang.tip_surf_callout(),
+                ),
+            ];
+            for (id, target_surface, icon_fn, tip) in surface_specs {
+                let active = surface == target_surface;
+                let cb_sf = on_surface.clone();
+                bar = bar.child(icon_btn(
+                    id,
+                    active,
+                    icon_fn(14.5, if active { accent } else { text_secondary }),
+                    tip,
+                    None,
+                    Rc::new(move |window, cx| cb_sf(node_id, target_surface, window, cx)),
+                ));
+            }
+            let centered = align == TextAlign::Center;
+            let next_align = if centered {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            };
             bar = bar
-                .child(build_swatches(node_id, &style))
+                .child(sep())
+                .child(icon_btn(
+                    "ftb-text-align",
+                    centered,
+                    icon_align_text_center(14.5, if centered { accent } else { text_secondary }),
+                    ui_lang.tip_text_align_center(centered),
+                    None,
+                    Rc::new(move |window, cx| on_align_text(node_id, next_align, window, cx)),
+                ))
+                .child(tilt_btn(node_id, rotation))
                 .child(sep())
                 .child(play_btn());
         }
-        FloatingToolbarKind::SingleImage { node_id, style } => {
-            let on_pick = Rc::new(cb.on_pick_image);
+        FloatingToolbarKind::SingleStyledCard {
+            node_id,
+            style,
+            rotation,
+        } => {
             bar = bar
                 .child(build_swatches(node_id, &style))
                 .child(sep())
-                .child(
-                    div()
-                        .id("ftb-pick-image")
-                        .w(px(24.0))
-                        .h(px(22.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_pick(node_id, window, cx);
-                        })
-                        .child(icon_image(14.5, text_primary)),
-                )
+                .child(tilt_btn(node_id, rotation))
+                .child(sep())
+                .child(play_btn());
+        }
+        FloatingToolbarKind::SingleImage {
+            node_id,
+            style,
+            frame,
+            rotation,
+        } => {
+            let on_pick = Rc::new(cb.on_pick_image);
+            let on_frame = Rc::new(cb.on_set_image_frame);
+            bar = bar
+                .child(build_swatches(node_id, &style))
+                .child(sep())
+                .child(icon_btn(
+                    "ftb-pick-image",
+                    false,
+                    icon_image(14.5, text_primary),
+                    ui_lang.tip_pick_image(),
+                    None,
+                    Rc::new(move |window, cx| on_pick(node_id, window, cx)),
+                ))
+                .child(sep());
+            let frame_specs: [(&str, ImageFrame, fn(f32, gpui::Hsla) -> AnyElement, &str); 3] = [
+                (
+                    "ftb-img-none",
+                    ImageFrame::None,
+                    icon_frame_none,
+                    ui_lang.tip_img_frame_none(),
+                ),
+                (
+                    "ftb-img-window",
+                    ImageFrame::Window,
+                    icon_frame_window,
+                    ui_lang.tip_img_frame_window(),
+                ),
+                (
+                    "ftb-img-polaroid",
+                    ImageFrame::Polaroid,
+                    icon_frame_polaroid,
+                    ui_lang.tip_img_frame_polaroid(),
+                ),
+            ];
+            for (id, target_frame, icon_fn, tip) in frame_specs {
+                let active = frame == target_frame;
+                let cb_fr = on_frame.clone();
+                bar = bar.child(icon_btn(
+                    id,
+                    active,
+                    icon_fn(14.5, if active { accent } else { text_secondary }),
+                    tip,
+                    None,
+                    Rc::new(move |window, cx| cb_fr(node_id, target_frame, window, cx)),
+                ));
+            }
+            bar = bar
+                .child(sep())
+                .child(tilt_btn(node_id, rotation))
                 .child(sep())
                 .child(play_btn());
         }
@@ -610,6 +977,7 @@ pub fn render_floating_toolbar(
             node_id,
             lang,
             line_numbers,
+            rotation,
         } => {
             let on_lang = Rc::new(cb.on_set_code_lang);
             let on_ln = Rc::new(cb.on_toggle_line_numbers);
@@ -626,6 +994,7 @@ pub fn render_floating_toolbar(
                     id,
                     short,
                     lang == target_lang,
+                    None,
                     Rc::new(move |window, cx| cb_l(node_id, target_lang, window, cx)),
                 ));
             }
@@ -635,8 +1004,10 @@ pub fn render_floating_toolbar(
                     "ftb-line-nums",
                     ui_lang.tb_line_numbers(),
                     line_numbers,
+                    Some((ui_lang.tip_line_numbers(), None)),
                     Rc::new(move |window, cx| on_ln(node_id, !line_numbers, window, cx)),
                 ))
+                .child(tilt_btn(node_id, rotation))
                 .child(sep())
                 .child(play_btn());
         }
@@ -698,43 +1069,53 @@ pub fn render_floating_toolbar(
             let on_connect = Rc::new(cb.on_connect_chain);
             let on_merge = Rc::new(cb.on_merge_step);
 
-            let icon_btn = |id: &'static str,
-                            active: bool,
-                            icon: AnyElement,
-                            on_click: Rc<dyn Fn(&mut Window, &mut App)>| {
-                div()
-                    .id(id)
-                    .w(px(24.0))
-                    .h(px(22.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .when(active, |el| el.bg(active_bg))
-                    .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_click(window, cx);
-                    })
-                    .child(icon)
-            };
-
             // 6 alignment icon buttons (left / center-h / right / top / center-v / bottom)
-            let align_specs: [(&str, AlignAxis, fn(f32, gpui::Hsla) -> AnyElement); 6] = [
-                ("ftb-align-left", AlignAxis::Left, icon_align_left),
-                ("ftb-align-ch", AlignAxis::CenterH, icon_align_center_h),
-                ("ftb-align-right", AlignAxis::Right, icon_align_right),
-                ("ftb-align-top", AlignAxis::Top, icon_align_top),
-                ("ftb-align-cv", AlignAxis::CenterV, icon_align_center_v),
-                ("ftb-align-bottom", AlignAxis::Bottom, icon_align_bottom),
+            let align_specs: [(&str, AlignAxis, fn(f32, gpui::Hsla) -> AnyElement, &str); 6] = [
+                (
+                    "ftb-align-left",
+                    AlignAxis::Left,
+                    icon_align_left,
+                    ui_lang.tip_align_left(),
+                ),
+                (
+                    "ftb-align-ch",
+                    AlignAxis::CenterH,
+                    icon_align_center_h,
+                    ui_lang.tip_align_center_h(),
+                ),
+                (
+                    "ftb-align-right",
+                    AlignAxis::Right,
+                    icon_align_right,
+                    ui_lang.tip_align_right(),
+                ),
+                (
+                    "ftb-align-top",
+                    AlignAxis::Top,
+                    icon_align_top,
+                    ui_lang.tip_align_top(),
+                ),
+                (
+                    "ftb-align-cv",
+                    AlignAxis::CenterV,
+                    icon_align_center_v,
+                    ui_lang.tip_align_center_v(),
+                ),
+                (
+                    "ftb-align-bottom",
+                    AlignAxis::Bottom,
+                    icon_align_bottom,
+                    ui_lang.tip_align_bottom(),
+                ),
             ];
-            for (id, axis, icon_fn) in align_specs {
+            for (id, axis, icon_fn, tip) in align_specs {
                 let cb_a = on_align.clone();
                 bar = bar.child(icon_btn(
                     id,
                     false,
                     icon_fn(14.5, text_secondary),
+                    tip,
+                    None,
                     Rc::new(move |window, cx| cb_a(axis, window, cx)),
                 ));
             }
@@ -749,12 +1130,16 @@ pub fn render_floating_toolbar(
                         "ftb-dist-h",
                         false,
                         icon_distribute_h(14.5, text_secondary),
+                        ui_lang.tip_dist_h(),
+                        None,
                         Rc::new(move |window, cx| cb_dh(DistributeAxis::Horizontal, window, cx)),
                     ))
                     .child(icon_btn(
                         "ftb-dist-v",
                         false,
                         icon_distribute_v(14.5, text_secondary),
+                        ui_lang.tip_dist_v(),
+                        None,
                         Rc::new(move |window, cx| cb_dv(DistributeAxis::Vertical, window, cx)),
                     ));
             }
@@ -765,9 +1150,14 @@ pub fn render_floating_toolbar(
             } else {
                 icon_unlock(14.5, text_secondary)
             };
-            bar = bar
-                .child(sep())
-                .child(icon_btn("ftb-lock-group", is_locked, lock_icon, on_lock));
+            bar = bar.child(sep()).child(icon_btn(
+                "ftb-lock-group",
+                is_locked,
+                lock_icon,
+                ui_lang.tip_lock_group(is_locked),
+                None,
+                on_lock,
+            ));
 
             if node_count >= 2 {
                 bar = bar
@@ -776,12 +1166,14 @@ pub fn render_floating_toolbar(
                         "ftb-connect",
                         ui_lang.tb_connect_l(),
                         is_connected,
+                        Some((ui_lang.tip_connect_nodes(is_connected), Some("L"))),
                         on_connect,
                     ))
                     .child(pill_btn(
                         "ftb-merge",
                         ui_lang.tb_group_g(),
                         is_same_step,
+                        Some((ui_lang.tip_merge_step(is_same_step), Some("G"))),
                         on_merge,
                     ));
             }
@@ -893,6 +1285,7 @@ pub fn render_floating_toolbar(
                         ui_lang.tb_add_label()
                     },
                     false,
+                    None,
                     Rc::new(move |window, cx| on_edit_lbl(edge_id, window, cx)),
                 ))
                 .child(
@@ -907,6 +1300,7 @@ pub fn render_floating_toolbar(
                         .gap(px(4.0))
                         .cursor(CursorStyle::PointingHand)
                         .hover(move |s| s.bg(hover_bg))
+                        .tooltip(hover_tooltip(ui_lang.tip_reverse_edge(), None, tip_ui))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
                             on_rev(edge_id, window, cx);

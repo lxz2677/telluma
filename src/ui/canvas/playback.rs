@@ -8,12 +8,19 @@ impl CanvasView {
     pub(super) fn prewarm_standard_textures(&mut self) {
         let board = self.store.board();
         for node in &board.nodes {
+            let rotated_img = match &node.content {
+                NodeContent::Image {
+                    asset: Some(key), ..
+                } => self.decoded_images.get(key).map(|d| &d.image),
+                _ => None,
+            };
             let _ = self.card_cache.get_or_bake_card(
                 node,
                 RasterTier::Standard,
                 &self.template,
                 &self.highlight_cache,
                 &self.image_dims,
+                rotated_img,
             );
         }
         for free in &board.frees {
@@ -446,6 +453,12 @@ impl CanvasView {
         let board = self.store.board().clone();
         let mut baked_cards = HashMap::with_capacity(board.nodes.len());
         for node in &board.nodes {
+            let rotated_img = match &node.content {
+                NodeContent::Image {
+                    asset: Some(key), ..
+                } => self.decoded_images.get(key).map(|d| &d.image),
+                _ => None,
+            };
             if let Some(baked) = self
                 .card_cache
                 .get_or_bake_card(
@@ -454,6 +467,7 @@ impl CanvasView {
                     &self.template,
                     &self.highlight_cache,
                     &self.image_dims,
+                    rotated_img,
                 )
                 .cloned()
             {

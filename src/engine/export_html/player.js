@@ -326,7 +326,7 @@
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const n of nodes) {
         const el = document.createElement('div');
-        el.className = 'card-node ' + (n.kind === 'code' ? 'card-code' : ('style-' + n.style)) + (highlightCurrent ? ' is-current' : '');
+        el.className = 'card-node ' + (n.kind === 'code' ? 'card-code' : ('style-' + n.style)) + ((highlightCurrent && !n.no_ring) ? ' is-current' : '');
         el.style.left = n.x + 'px';
         el.style.top = n.y + 'px';
         el.style.width = n.w + 'px';
@@ -1567,15 +1567,17 @@
       const ringRgb = ringMap[ringKey] || ringMap.default;
 
       const shadows = [];
-      if (hl > 0.01) {
-        const gapRgb = isDark ? '23, 22, 20' : '250, 249, 245';
-        shadows.push(`0 0 0 3px rgba(${gapRgb}, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
-        shadows.push(`0 0 0 5px rgba(${ringRgb}, ${hl.toFixed(3)})`);
-      }
-      if (shadowAlpha > 0.01) {
-        const shRgb = isDark ? '0, 0, 0' : '20, 20, 19';
-        const shBase = isDark ? 0.36 : 0.10;
-        shadows.push(`0 12px 32px rgba(${shRgb}, ${(shBase * shadowAlpha).toFixed(4)})`);
+      if (!n.no_ring) {
+        if (hl > 0.01) {
+          const gapRgb = isDark ? '23, 22, 20' : '250, 249, 245';
+          shadows.push(`0 0 0 3px rgba(${gapRgb}, ${clamp(hl * 2.5, 0, 1).toFixed(3)})`);
+          shadows.push(`0 0 0 5px rgba(${ringRgb}, ${hl.toFixed(3)})`);
+        }
+        if (shadowAlpha > 0.01) {
+          const shRgb = isDark ? '0, 0, 0' : '20, 20, 19';
+          const shBase = isDark ? 0.36 : 0.10;
+          shadows.push(`0 12px 32px rgba(${shRgb}, ${(shBase * shadowAlpha).toFixed(4)})`);
+        }
       }
       el.style.boxShadow = shadows.length ? shadows.join(', ') : 'none';
       const peekEl = nodePeekEls.get(n.id);

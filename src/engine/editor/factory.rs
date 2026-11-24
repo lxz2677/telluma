@@ -23,6 +23,8 @@ pub fn default_node_for_tool(
             StyleId::default_slot(),
             NodeContent::Text {
                 size: TextSize::M,
+                surface: crate::model::CardSurface::Solid,
+                align: crate::model::TextAlign::Left,
                 markdown: "# 新的要点".into(),
             },
         ),
@@ -35,6 +37,7 @@ pub fn default_node_for_tool(
                 asset: None,
                 markdown: "# 图片说明".into(),
                 crop: None,
+                frame: crate::model::ImageFrame::None,
             },
         ),
         EditTool::Code => (
@@ -59,12 +62,69 @@ pub fn default_node_for_tool(
                 markdown: "# 写点什么…".into(),
             },
         ),
+        EditTool::Stat => (
+            260.0,
+            0.0,
+            0.0,
+            StyleId::default_slot(),
+            NodeContent::Stat {
+                label: "核心指标".into(),
+                value: "120 FPS".into(),
+                note: "原生 GPU 渲染".into(),
+            },
+        ),
+        EditTool::Bar => (
+            380.0,
+            0.0,
+            0.0,
+            StyleId::default_slot(),
+            NodeContent::Bar {
+                title: "方案对比".into(),
+                items: vec![
+                    crate::model::BarItem {
+                        label: "方案 A".into(),
+                        value: 92.0,
+                        display: "92%".into(),
+                    },
+                    crate::model::BarItem {
+                        label: "方案 B".into(),
+                        value: 64.0,
+                        display: "64%".into(),
+                    },
+                    crate::model::BarItem {
+                        label: "方案 C".into(),
+                        value: 38.0,
+                        display: "38%".into(),
+                    },
+                ],
+            },
+        ),
+        EditTool::Stamp => (
+            156.0,
+            0.0,
+            -4.0,
+            StyleId::accent(),
+            NodeContent::Stamp {
+                text: "核心结论".into(),
+            },
+        ),
         _ => return None,
+    };
+
+    let center_h = if min_h > 0.0 {
+        min_h
+    } else {
+        match tool {
+            EditTool::Stat => 148.0,
+            EditTool::Bar => 196.0,
+            EditTool::Stamp => 40.0,
+            _ => 160.0,
+        }
     };
 
     let x = anchor_world.x - w * 0.5;
     let y = if center_on_anchor {
-        anchor_world.y - min_h * 0.5
+        anchor_world.y - center_h * 0.5
     } else {
         anchor_world.y - 30.0
     };

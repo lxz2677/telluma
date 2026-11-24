@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use crate::i18n::Lang;
 use crate::model::{
-    Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind, Side,
-    SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TableColAlign, TemplateId,
-    TextSize, ThemeMode, parse_card_markdown,
+    BarItem, Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind,
+    Side, SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TableColAlign,
+    TemplateId, TextSize, ThemeMode, parse_card_markdown, stat_value_font_size,
 };
 
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
@@ -246,6 +246,8 @@ struct ExportNode {
     min_h: f32,
     rotation: f32,
     radius: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    no_ring: bool,
     group_id: Option<String>,
     kind: &'static str,
     style: String,
@@ -435,29 +437,50 @@ fn build_export_node(
     lang: Lang,
 ) -> ExportNode {
     let style_slot = resolve_style_slot(&node.style);
-    let (kind, radius, html) = match &node.content {
-        NodeContent::Text { size, markdown } => {
-            let radius = style_radius(style_slot);
-            let html = render_text_card_html(*size, markdown, style_slot);
-            ("text", radius, html)
+    let (kind, radius, no_ring, html) = match &node.content {
+        NodeContent::Text {
+            size,
+            surface,
+            align,
+            markdown,
+        } => {
+            let radius = match surface {
+                crate::model::CardSurface::Plain => 8.0,
+                crate::model::CardSurface::Callout => 10.0,
+                _ => style_radius(style_slot),
+            };
+            let html = render_text_card_html(*size, *surface, *align, markdown, style_slot);
+            (
+                "text",
+                radius,
+                *surface == crate::model::CardSurface::Plain,
+                html,
+            )
         }
         NodeContent::Sticky { markdown } => {
             let radius = style_radius(style_slot);
             let html = render_sticky_card_html(markdown, style_slot);
-            ("sticky", radius, html)
+            ("sticky", radius, false, html)
         }
-        NodeContent::Image { asset, markdown, .. } => {
-            let radius = style_radius(style_slot);
+        NodeContent::Image {
+            asset,
+            frame,
+            markdown,
+            ..
+        } => {
+            let (_, _, _, outer_radius, _) =
+                frame.geometry(14.0, style_radius(style_slot), 8.0, !markdown.trim().is_empty());
             let html = render_image_card_html(
                 node.w,
                 asset.as_deref(),
+                *frame,
                 markdown,
                 style_slot,
                 assets,
                 image_dims,
                 lang,
             );
-            ("image", radius, html)
+            ("image", outer_radius, false, html)
         }
         NodeContent::Code {
             lang,
@@ -467,7 +490,21 @@ fn build_export_node(
             line_numbers,
         } => {
             let html = render_code_card_html(*lang, code, title, file, *line_numbers);
-            ("code", 12.0, html)
+            ("code", 12.0, false, html)
+        }
+        NodeContent::Stat { label, value, note } => {
+            let radius = style_radius(style_slot);
+            let html = render_stat_card_html(node.w, label, value, note, style_slot);
+            ("stat", radius, false, html)
+        }
+        NodeContent::Bar { title, items } => {
+            let radius = style_radius(style_slot);
+            let html = render_bar_card_html(title, items, style_slot);
+            ("bar", radius, false, html)
+        }
+        NodeContent::Stamp { text } => {
+            let html = render_stamp_card_html(text, style_slot);
+            ("stamp", 22.0, false, html)
         }
     };
 
@@ -479,6 +516,7 @@ fn build_export_node(
         min_h: node.min_h,
         rotation: node.rotation,
         radius,
+        no_ring,
         group_id: node.group_id.map(|g| g.to_string()),
         kind,
         style: style_slot.to_string(),
@@ -528,14 +566,30 @@ const fn side_str(side: Side) -> &'static str {
     }
 }
 
-fn render_text_card_html(size: TextSize, markdown: &str, style_slot: &str) -> String {
+fn render_text_card_html(
+    size: TextSize,
+    surface: crate::model::CardSurface,
+    align: crate::model::TextAlign,
+    markdown: &str,
+    style_slot: &str,
+) -> String {
     let size_class = match size {
         TextSize::S => "size-s",
         TextSize::M => "size-m",
         TextSize::L => "size-l",
     };
+    let surface_class = match surface {
+        crate::model::CardSurface::Solid => "",
+        crate::model::CardSurface::Outline => " surface-outline",
+        crate::model::CardSurface::Plain => " surface-plain",
+        crate::model::CardSurface::Callout => " surface-callout",
+    };
+    let align_class = match align {
+        crate::model::TextAlign::Left => "",
+        crate::model::TextAlign::Center => " align-center",
+    };
     let mut out = format!(
-        "<div class=\"card-inner card-text style-{style_slot} {size_class}\">"
+        "<div class=\"card-inner card-text style-{style_slot} {size_class}{surface_class}{align_class}\">"
     );
     append_markdown_blocks(&mut out, markdown);
     out.push_str("</div>");
@@ -549,16 +603,114 @@ fn render_sticky_card_html(markdown: &str, style_slot: &str) -> String {
     out
 }
 
+fn render_stat_card_html(
+    node_w: f32,
+    label: &str,
+    value: &str,
+    note: &str,
+    style_slot: &str,
+) -> String {
+    let mut out = format!("<div class=\"card-inner card-stat style-{style_slot}\">");
+    let label_t = label.trim();
+    if !label_t.is_empty() {
+        let _ = write!(
+            out,
+            "<div class=\"stat-label\">{}</div>",
+            escape_html(label_t)
+        );
+    }
+    let val_t = value.trim();
+    let val_disp = if val_t.is_empty() { "—" } else { val_t };
+    let val_sz = stat_value_font_size(val_disp, node_w);
+    let empty_cls = if val_t.is_empty() { " is-empty" } else { "" };
+    let _ = write!(
+        out,
+        "<div class=\"stat-value{empty_cls}\" style=\"font-size:{val_sz:.0}px\">{}</div>",
+        escape_html(val_disp)
+    );
+    let note_t = note.trim();
+    if !note_t.is_empty() {
+        let _ = write!(out, "<div class=\"stat-note\">{}</div>", escape_html(note_t));
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn render_bar_card_html(title: &str, items: &[BarItem], style_slot: &str) -> String {
+    let mut out = format!("<div class=\"card-inner card-bar style-{style_slot}\">");
+    let title_t = title.trim();
+    if !title_t.is_empty() {
+        let _ = write!(out, "<div class=\"bar-title\">{}</div>", escape_html(title_t));
+    }
+    let max_val = items
+        .iter()
+        .map(|i| i.value.max(0.0))
+        .fold(0.0_f32, f32::max);
+    out.push_str("<div class=\"bar-list\">");
+    if items.is_empty() {
+        out.push_str("<div class=\"bar-row\"><div class=\"bar-track\"></div></div>");
+    } else {
+        for item in items {
+            let ratio = if max_val > 0.0 {
+                (item.value.max(0.0) / max_val).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let is_leader =
+                max_val > 0.0 && (item.value.max(0.0) - max_val).abs() <= max_val * 0.001;
+            let row_cls = if is_leader {
+                "bar-row is-leader"
+            } else {
+                "bar-row"
+            };
+            let pct = (ratio * 100.0).clamp(0.0, 100.0);
+            let _ = write!(
+                out,
+                "<div class=\"{row_cls}\"><div class=\"bar-head\"><span class=\"bar-lbl\">{}</span><span class=\"bar-val\">{}</span></div><div class=\"bar-track\">",
+                escape_html(item.label.trim()),
+                escape_html(&item.display_text()),
+            );
+            if pct > 0.0 {
+                let _ = write!(
+                    out,
+                    "<div class=\"bar-fill\" style=\"width:{pct:.2}%\"></div>"
+                );
+            }
+            out.push_str("</div></div>");
+        }
+    }
+    out.push_str("</div></div>");
+    out
+}
+
+fn render_stamp_card_html(text: &str, style_slot: &str) -> String {
+    let label = if text.trim().is_empty() {
+        "STAMP"
+    } else {
+        text.trim()
+    };
+    let empty_cls = if text.trim().is_empty() { " is-empty" } else { "" };
+    format!(
+        "<div class=\"card-inner card-stamp style-{style_slot}{empty_cls}\"><span>{}</span></div>",
+        escape_html(label)
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_image_card_html(
     node_w: f32,
     asset: Option<&str>,
+    frame: crate::model::ImageFrame,
     markdown: &str,
     style_slot: &str,
     assets: &AssetStore,
     image_dims: &HashMap<String, (u32, u32)>,
     lang: Lang,
 ) -> String {
-    let inner_w = (node_w - 28.0).max(20.0);
+    let blocks = parse_card_markdown(markdown);
+    let has_caption = !blocks.is_empty();
+    let (pad_x, _, _, _, _) = frame.geometry(14.0, 12.0, 8.0, has_caption);
+    let inner_w = (node_w - pad_x * 2.0).max(20.0);
     let bytes = asset.and_then(|key| assets.get(key));
     let dims = asset.and_then(|key| {
         image_dims
@@ -579,7 +731,20 @@ fn render_image_card_html(
     } else {
         "img-slot"
     };
-    let mut out = format!("<div class=\"card-inner card-image style-{style_slot}\">");
+    let frame_class = match frame {
+        crate::model::ImageFrame::None => "",
+        crate::model::ImageFrame::Window => " img-frame-window",
+        crate::model::ImageFrame::Polaroid => " img-frame-polaroid",
+    };
+    let cap_class = if has_caption { " has-caption" } else { "" };
+    let mut out = format!(
+        "<div class=\"card-inner card-image style-{style_slot}{frame_class}{cap_class}\">"
+    );
+    if frame == crate::model::ImageFrame::Window {
+        out.push_str(
+            "<div class=\"img-win-bar\"><span class=\"win-dot win-r\"></span><span class=\"win-dot win-y\"></span><span class=\"win-dot win-g\"></span></div><div class=\"img-win-body\">",
+        );
+    }
     let _ = write!(
         out,
         "<div class=\"{slot_class}\" style=\"min-height:{0:.1}px;flex:1 0 {0:.1}px\">",
@@ -601,10 +766,12 @@ fn render_image_card_html(
     }
     out.push_str("</div>");
 
-    let blocks = parse_card_markdown(markdown);
-    if !blocks.is_empty() {
+    if has_caption {
         out.push_str("<div class=\"img-caption\">");
         append_parsed_blocks(&mut out, &blocks);
+        out.push_str("</div>");
+    }
+    if frame == crate::model::ImageFrame::Window {
         out.push_str("</div>");
     }
     out.push_str("</div>");
@@ -1307,6 +1474,7 @@ mod tests {
             content: NodeContent::Image {
                 asset: Some(asset_key),
                 crop: None,
+                frame: crate::model::ImageFrame::None,
                 markdown: "# 含</script>标签的标题".into(),
             },
         };
@@ -1336,6 +1504,8 @@ mod tests {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: crate::model::CardSurface::Solid,
+                align: crate::model::TextAlign::Left,
                 markdown: "\
 # 新特性
 ---
@@ -1402,6 +1572,7 @@ mod tests {
                 asset: None,
                 markdown: String::new(),
                 crop: None,
+                frame: crate::model::ImageFrame::None,
             },
         });
         board.steps.push(vec![id]);
@@ -1547,6 +1718,8 @@ mod tests {
                 markdown: "# H1\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
                     .into(),
                 size: TextSize::M,
+                surface: crate::model::CardSurface::Solid,
+                align: crate::model::TextAlign::Left,
             },
         };
         let id = node.id;
@@ -1621,5 +1794,155 @@ mod tests {
         assert!(!no_notes_html.contains("\"step_notes\""));
         assert!(!no_notes_html.contains("id=\"hud-presenter\""));
         assert!(no_notes_html.contains("\"has_notes\":false"));
+    }
+
+    #[test]
+    fn exports_card_surfaces_center_align_and_image_frames() {
+        use crate::model::{CardSurface, ImageFrame, TextAlign};
+
+        let mut board = Board::empty(TemplateId::Beige);
+        let n_plain = Node {
+            id: crate::model::NodeId::from_u128(1),
+            x: 0.0,
+            y: 0.0,
+            w: 480.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::accent(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::L,
+                surface: CardSurface::Plain,
+                align: TextAlign::Center,
+                markdown: "# 无框居中标题".into(),
+            },
+        };
+        let n_callout = Node {
+            id: crate::model::NodeId::from_u128(2),
+            x: 520.0,
+            y: 0.0,
+            w: 420.0,
+            min_h: 0.0,
+            rotation: -2.5,
+            style: StyleId::sage(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                surface: CardSurface::Callout,
+                align: TextAlign::Left,
+                markdown: "# 核心结论条".into(),
+            },
+        };
+        let n_win = Node {
+            id: crate::model::NodeId::from_u128(3),
+            x: 0.0,
+            y: 320.0,
+            w: 420.0,
+            min_h: 0.0,
+            rotation: 2.5,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Image {
+                asset: None,
+                crop: None,
+                frame: ImageFrame::Window,
+                markdown: "# 窗口截图".into(),
+            },
+        };
+        let n_pol = Node {
+            id: crate::model::NodeId::from_u128(4),
+            x: 520.0,
+            y: 320.0,
+            w: 400.0,
+            min_h: 0.0,
+            rotation: -2.5,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Image {
+                asset: None,
+                crop: None,
+                frame: ImageFrame::Polaroid,
+                markdown: String::new(),
+            },
+        };
+        board.steps = vec![vec![n_plain.id], vec![n_callout.id], vec![n_win.id], vec![n_pol.id]];
+        board.nodes = vec![n_plain, n_callout, n_win, n_pol];
+
+        let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(html.contains("surface-plain align-center"));
+        assert!(html.contains("\"no_ring\":true"));
+        assert!(html.contains("surface-callout"));
+        assert!(html.contains("img-frame-window has-caption"));
+        assert!(html.contains("img-win-bar"));
+        assert!(html.contains("img-frame-polaroid"));
+    }
+
+    #[test]
+    fn html_export_renders_stat_bar_and_stamp_atomic_cards() {
+        let mut board = Board::empty(TemplateId::Beige);
+        let n_stat = Node {
+            id: crate::model::NodeId::from_u128(11),
+            x: 0.0,
+            y: 0.0,
+            w: 260.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Stat {
+                label: "帧率".into(),
+                value: "120 FPS".into(),
+                note: "Metal 原生".into(),
+            },
+        };
+        let n_bar = Node {
+            id: crate::model::NodeId::from_u128(12),
+            x: 320.0,
+            y: 0.0,
+            w: 380.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::soft(),
+            group_id: None,
+            content: NodeContent::Bar {
+                title: "渲染对比".into(),
+                items: vec![
+                    BarItem {
+                        label: "GPUI".into(),
+                        value: 120.0,
+                        display: "120 FPS".into(),
+                    },
+                    BarItem {
+                        label: "Web".into(),
+                        value: 60.0,
+                        display: "60 FPS".into(),
+                    },
+                ],
+            },
+        };
+        let n_stamp = Node {
+            id: crate::model::NodeId::from_u128(13),
+            x: 760.0,
+            y: 0.0,
+            w: 156.0,
+            min_h: 0.0,
+            rotation: -4.0,
+            style: StyleId::accent(),
+            group_id: None,
+            content: NodeContent::Stamp {
+                text: "已验证".into(),
+            },
+        };
+        board.steps = vec![vec![n_stat.id], vec![n_bar.id], vec![n_stamp.id]];
+        board.nodes = vec![n_stat, n_bar, n_stamp];
+
+        let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(html.contains("card-stat"));
+        assert!(html.contains("120 FPS"));
+        assert!(html.contains("card-bar"));
+        assert!(html.contains("width:100.00%"));
+        assert!(html.contains("width:50.00%"));
+        assert!(html.contains("card-stamp"));
+        assert!(html.contains("已验证"));
     }
 }

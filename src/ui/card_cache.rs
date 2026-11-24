@@ -11,13 +11,15 @@
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use gpui::{FontWeight, Hsla, Rgba, Window};
+use gpui::{FontWeight, Hsla, RenderImage, Rgba, Window};
 
 use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
 use crate::i18n::Lang;
 use crate::model::{
-    Board, MarkdownBlock, Node, NodeContent, NodeId, StyleId, TableColAlign, parse_card_markdown,
+    BarItem, Board, CardSurface, ImageFrame, MarkdownBlock, Node, NodeContent, NodeId, StyleId,
+    TableColAlign, TextAlign, parse_card_markdown, stat_value_font_size,
 };
 use crate::platform::{
     BakedSurface, DrawOp, DrawTextAlign, RasterizedText, TextRasterSpec, TextSpanStyle,
@@ -64,8 +66,10 @@ pub struct BakedCard {
     pub world_h: f32,
     pub rotation: f32,
     pub corner_radius: f32,
-    /// Optional local world-space image frame `(rect, corner_radius)` for `Image` cards
-    /// (painted directly via GPUI `window.paint_image`, never baked into CoreGraphics textures).
+    /// Suppress play-mode rectangular box shadow and focus ring (true for [`CardSurface::Plain`]).
+    pub suppress_box_chrome: bool,
+    /// Optional local world-space image frame `(rect, corner_radius)` for upright `Image` cards
+    /// (painted directly via GPUI `window.paint_image`; `None` when already baked into a rotated surface).
     pub image_slot: Option<(Rect, f32)>,
     /// Single unified Retina texture of the complete card chrome & text.
     pub full: BakedSurface,
@@ -78,10 +82,52 @@ struct CardPlan {
     content_h: f32,
     rotation: f32,
     corner_radius: f32,
+    suppress_box_chrome: bool,
     image_slot: Option<(Rect, f32)>,
     /// Card-local world-space hitboxes for clickable Markdown links `(rect, url)`.
     links: Vec<(Rect, String)>,
     ops: Vec<DrawOp>,
+}
+
+/// Public crate-internal card plan snapshot shared with offscreen board thumbnail rendering
+/// so thumbnails render 100% identical real cards with zero duplicated layout code.
+pub(crate) struct PlannedCard {
+    pub world_w: f32,
+    pub world_h: f32,
+    pub rotation: f32,
+    pub corner_radius: f32,
+    pub has_opaque_surface: bool,
+    pub image_slot: Option<(Rect, f32)>,
+    pub ops: Vec<DrawOp>,
+}
+
+/// Lay out a single card into its exact declarative [`DrawOp`]s (reused by offscreen board snapshots).
+pub(crate) fn plan_card_ops(
+    node: &Node,
+    template: &Template,
+    code_lines: Option<&[Vec<CodeSpan>]>,
+    image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
+) -> PlannedCard {
+    let plan = build_card_plan(node, template, code_lines, image_dims, lang);
+    let has_opaque_surface = match &node.content {
+        NodeContent::Text { surface, .. } => matches!(surface, CardSurface::Solid),
+        NodeContent::Sticky { .. }
+        | NodeContent::Image { .. }
+        | NodeContent::Code { .. }
+        | NodeContent::Stat { .. }
+        | NodeContent::Bar { .. }
+        | NodeContent::Stamp { .. } => true,
+    };
+    PlannedCard {
+        world_w: plan.world_w,
+        world_h: plan.world_h,
+        rotation: plan.rotation,
+        corner_radius: plan.corner_radius,
+        has_opaque_surface,
+        image_slot: plan.image_slot,
+        ops: plan.ops,
+    }
 }
 
 /// Session-wide cache of unified card plans, GPU card surfaces, and standalone label textures.
@@ -204,6 +250,7 @@ impl CardTextureCache {
     }
 
     /// Look up or lazily bake a card's GPU surface at the requested [`RasterTier`].
+    #[allow(clippy::too_many_arguments)]
     pub fn get_or_bake_card(
         &mut self,
         node: &Node,
@@ -211,19 +258,48 @@ impl CardTextureCache {
         template: &Template,
         highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
         image_dims: &HashMap<String, (u32, u32)>,
+        rotated_image: Option<&Arc<RenderImage>>,
     ) -> Option<&BakedCard> {
         self.ensure_plan(node, template, highlight_cache, image_dims);
         let key = (node.id, tier);
 
         if !self.cards.contains_key(&key) {
             let plan = self.plans.get(&node.id)?;
-            let full = rasterize_surface(
-                plan.world_w,
-                plan.world_h,
-                plan.rotation,
-                tier.scale(),
-                &plan.ops,
-            )?;
+            let (full, live_image_slot) =
+                if plan.rotation.abs() > 0.01
+                    && let (Some((slot, slot_radius)), Some(img)) = (plan.image_slot, rotated_image)
+                {
+                    let mut ops = plan.ops.clone();
+                    ops.push(DrawOp::Image {
+                        x: slot.x,
+                        y: slot.y,
+                        w: slot.w,
+                        h: slot.h,
+                        radius: slot_radius,
+                        image: img.clone(),
+                    });
+                    (
+                        rasterize_surface(
+                            plan.world_w,
+                            plan.world_h,
+                            plan.rotation,
+                            tier.scale(),
+                            &ops,
+                        )?,
+                        None,
+                    )
+                } else {
+                    (
+                        rasterize_surface(
+                            plan.world_w,
+                            plan.world_h,
+                            plan.rotation,
+                            tier.scale(),
+                            &plan.ops,
+                        )?,
+                        plan.image_slot,
+                    )
+                };
             self.cards.insert(
                 key,
                 BakedCard {
@@ -231,7 +307,8 @@ impl CardTextureCache {
                     world_h: plan.world_h,
                     rotation: plan.rotation,
                     corner_radius: plan.corner_radius,
-                    image_slot: plan.image_slot,
+                    suppress_box_chrome: plan.suppress_box_chrome,
+                    image_slot: live_image_slot,
                     full,
                 },
             );
@@ -302,15 +379,23 @@ fn build_card_plan(
     lang: Lang,
 ) -> CardPlan {
     match &node.content {
-        NodeContent::Text { size, markdown, .. } => plan_text_card(node, *size, markdown, template),
+        NodeContent::Text {
+            size,
+            surface,
+            align,
+            markdown,
+        } => plan_text_card(node, *size, *surface, *align, markdown, template),
         NodeContent::Sticky { markdown } => plan_sticky_card(node, markdown, template),
         NodeContent::Image {
-            asset, markdown, ..
+            asset,
+            frame,
+            markdown,
+            ..
         } => {
             let dims = asset
                 .as_deref()
                 .and_then(|key| image_dims.get(key).copied());
-            plan_image_card(node, markdown, dims, template, lang)
+            plan_image_card(node, *frame, markdown, dims, template, lang)
         }
         NodeContent::Code {
             lang,
@@ -320,6 +405,11 @@ fn build_card_plan(
             line_numbers,
             ..
         } => plan_code_card(node, *lang, code, title, file, *line_numbers, code_lines, template),
+        NodeContent::Stat { label, value, note } => {
+            plan_stat_card(node, label, value, note, template)
+        }
+        NodeContent::Bar { title, items } => plan_bar_card(node, title, items, template),
+        NodeContent::Stamp { text } => plan_stamp_card(node, text, template),
     }
 }
 
@@ -347,6 +437,7 @@ struct MarkdownRenderMetrics {
     x: f32,
     start_y: f32,
     inner_w: f32,
+    align: TextAlign,
     tag_size: f32,
     title_size: f32,
     title_weight: FontWeight,
@@ -381,6 +472,10 @@ fn layout_markdown_blocks(
 
     let item_x_off = m.list_number_width + m.list_number_gap;
     let list_lh = m.body_size * m.list_line_height;
+    let block_align = match m.align {
+        TextAlign::Left => DrawTextAlign::Left,
+        TextAlign::Center => DrawTextAlign::Center(m.inner_w),
+    };
 
     for block in parse_card_markdown(markdown) {
         let is_list = matches!(
@@ -416,7 +511,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align: DrawTextAlign::Left,
+                    align: block_align,
                     text: tag,
                     mono: false,
                     font_size: m.tag_size,
@@ -445,7 +540,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align: DrawTextAlign::Left,
+                    align: block_align,
                     text: title,
                     mono: false,
                     font_size: m.title_size,
@@ -475,7 +570,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align: DrawTextAlign::Left,
+                    align: block_align,
                     text: sub,
                     mono: false,
                     font_size: h2_size,
@@ -505,7 +600,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align: DrawTextAlign::Left,
+                    align: block_align,
                     text: h3,
                     mono: false,
                     font_size: h3_size,
@@ -711,7 +806,7 @@ fn layout_markdown_blocks(
                         scale: STANDARD_RASTER_SCALE,
                     },
                     &query_ranges,
-                    DrawTextAlign::Left,
+                    block_align,
                 );
                 for (q_idx, r) in hit_rects {
                     if let Some((_, url)) = raw_links.get(q_idx) {
@@ -723,7 +818,7 @@ fn layout_markdown_blocks(
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
-                    align: DrawTextAlign::Left,
+                    align: block_align,
                     text: plain,
                     mono: false,
                     font_size: m.body_size,
@@ -993,21 +1088,31 @@ fn layout_markdown_blocks(
 fn plan_text_card(
     node: &Node,
     size: crate::model::TextSize,
+    surface: CardSurface,
+    align: TextAlign,
     markdown: &str,
     template: &Template,
 ) -> CardPlan {
-    let style = template.card_style(&node.style);
+    let surf = template.resolve_text_surface(&node.style, surface);
     let m = &template.text_metrics;
     let preset = m.preset(size);
-    let pad = preset.padding;
-    let inner_w = (node.w - pad * 2.0).max(20.0);
+    let (pad_l, pad_r, pad_y) = surface.paddings(preset.padding);
+    let inner_w = (node.w - pad_l - pad_r).max(20.0);
+    let code_tone = if surf.is_accent_solid {
+        InlineCodeTone::Accent
+    } else if surf.is_dark_surface {
+        InlineCodeTone::Dark
+    } else {
+        InlineCodeTone::Light
+    };
 
     let (content_ops, blocks_h, links) = layout_markdown_blocks(
         markdown,
         &MarkdownRenderMetrics {
-            x: pad,
-            start_y: pad,
+            x: pad_l,
+            start_y: pad_y,
             inner_w,
+            align,
             tag_size: m.tag_size,
             title_size: preset.title_size,
             title_weight: FontWeight::SEMIBOLD,
@@ -1020,32 +1125,41 @@ fn plan_text_card(
             list_number_size: m.list_number_size,
             list_number_width: m.list_number_width,
             list_number_gap: m.list_number_gap,
-            tag_color: hsla_to_rgba(style.tag),
-            title_color: hsla_to_rgba(style.text),
-            body_color: hsla_to_rgba(style.body),
-            link_color: hsla_to_rgba(style.link),
-            num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
-                style.text.opacity(0.85)
-            } else {
-                style.tag
-            }),
-            code_tone: InlineCodeTone::from_style(style),
+            tag_color: hsla_to_rgba(surf.tag),
+            title_color: hsla_to_rgba(surf.text),
+            body_color: hsla_to_rgba(surf.body),
+            link_color: hsla_to_rgba(surf.link),
+            num_color: hsla_to_rgba(surf.list_marker),
+            code_tone,
         },
         template,
     );
 
-    let content_h = (pad + blocks_h + pad).ceil();
+    let content_h = (pad_y + blocks_h + pad_y).ceil();
     let world_h = content_h.max(node.min_h).ceil();
-    let mut ops = Vec::with_capacity(content_ops.len() + 1);
-    ops.push(DrawOp::RoundedRect {
-        x: 0.0,
-        y: 0.0,
-        w: node.w,
-        h: world_h,
-        radius: style.radius,
-        fill: Some(hsla_to_rgba(style.bg)),
-        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
-    });
+    let mut ops = Vec::with_capacity(content_ops.len() + 2);
+    if surf.bg.is_some() || surf.border.is_some() {
+        ops.push(DrawOp::RoundedRect {
+            x: 0.0,
+            y: 0.0,
+            w: node.w,
+            h: world_h,
+            radius: surf.radius,
+            fill: surf.bg.map(hsla_to_rgba),
+            stroke: surf.border.map(|(b, w)| (hsla_to_rgba(b), w)),
+        });
+    }
+    if let Some(bar_col) = surf.left_bar {
+        ops.push(DrawOp::RoundedRect {
+            x: 10.0,
+            y: 10.0,
+            w: 4.0,
+            h: (world_h - 20.0).max(8.0),
+            radius: 2.0,
+            fill: Some(hsla_to_rgba(bar_col)),
+            stroke: None,
+        });
+    }
     ops.extend(content_ops);
 
     CardPlan {
@@ -1053,7 +1167,8 @@ fn plan_text_card(
         world_h,
         content_h,
         rotation: node.rotation,
-        corner_radius: style.radius,
+        corner_radius: surf.radius,
+        suppress_box_chrome: surf.suppress_box_chrome,
         image_slot: None,
         links,
         ops,
@@ -1073,6 +1188,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
             x: pad,
             start_y: pad,
             inner_w,
+            align: TextAlign::Left,
             tag_size: tm.tag_size,
             title_size: m.title_size,
             title_weight: FontWeight::SEMIBOLD,
@@ -1119,14 +1235,467 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
         content_h,
         rotation: node.rotation,
         corner_radius: style.radius,
+        suppress_box_chrome: false,
         image_slot: None,
         links,
         ops,
     }
 }
 
+fn plan_stat_card(
+    node: &Node,
+    label: &str,
+    value: &str,
+    note: &str,
+    template: &Template,
+) -> CardPlan {
+    let style = template.card_style(&node.style);
+    let pad_x = 26.0_f32;
+    let pad_y = 22.0_f32;
+    let inner_w = (node.w - pad_x * 2.0).max(60.0);
+    let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
+
+    let label_color = hsla_to_rgba(if is_accent {
+        style.text.opacity(0.84)
+    } else {
+        style.tag
+    });
+    let value_color = hsla_to_rgba(style.text);
+    let note_color = hsla_to_rgba(if is_accent {
+        style.text.opacity(0.86)
+    } else {
+        style.body
+    });
+
+    let mut content_ops = Vec::new();
+    let mut y = pad_y;
+
+    let label_t = label.trim();
+    if !label_t.is_empty() {
+        let lh = 13.0 * 1.35;
+        let (_, h) = measure_text_block(&TextRasterSpec {
+            text: label_t,
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::SEMIBOLD.0,
+            line_height: lh,
+            color: label_color,
+            max_width: Some(inner_w),
+            spans: &[],
+            scale: STANDARD_RASTER_SCALE,
+        });
+        content_ops.push(DrawOp::Text {
+            x: pad_x,
+            y,
+            max_width: Some(inner_w),
+            clip_width: None,
+            align: DrawTextAlign::Left,
+            text: label_t.to_string(),
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::SEMIBOLD.0,
+            line_height: lh,
+            color: label_color,
+            spans: Vec::new(),
+        });
+        y += h + 8.0;
+    }
+
+    let val_t = value.trim();
+    let val_display = if val_t.is_empty() { "—" } else { val_t };
+    let val_sz = stat_value_font_size(val_display, node.w);
+    let val_lh = val_sz * 1.08;
+    let val_col = if val_t.is_empty() {
+        label_color
+    } else {
+        value_color
+    };
+    let (_, val_h) = measure_text_block(&TextRasterSpec {
+        text: val_display,
+        mono: false,
+        font_size: val_sz,
+        font_weight: FontWeight::BOLD.0,
+        line_height: val_lh,
+        color: val_col,
+        max_width: Some(inner_w),
+        spans: &[],
+        scale: STANDARD_RASTER_SCALE,
+    });
+    content_ops.push(DrawOp::Text {
+        x: pad_x,
+        y,
+        max_width: Some(inner_w),
+        clip_width: None,
+        align: DrawTextAlign::Left,
+        text: val_display.to_string(),
+        mono: false,
+        font_size: val_sz,
+        font_weight: FontWeight::BOLD.0,
+        line_height: val_lh,
+        color: val_col,
+        spans: Vec::new(),
+    });
+    y += val_h;
+
+    let note_t = note.trim();
+    if !note_t.is_empty() {
+        y += 10.0;
+        let note_lh = 13.5 * 1.45;
+        let (_, note_h) = measure_text_block(&TextRasterSpec {
+            text: note_t,
+            mono: false,
+            font_size: 13.5,
+            font_weight: FontWeight::NORMAL.0,
+            line_height: note_lh,
+            color: note_color,
+            max_width: Some(inner_w),
+            spans: &[],
+            scale: STANDARD_RASTER_SCALE,
+        });
+        content_ops.push(DrawOp::Text {
+            x: pad_x,
+            y,
+            max_width: Some(inner_w),
+            clip_width: None,
+            align: DrawTextAlign::Left,
+            text: note_t.to_string(),
+            mono: false,
+            font_size: 13.5,
+            font_weight: FontWeight::NORMAL.0,
+            line_height: note_lh,
+            color: note_color,
+            spans: Vec::new(),
+        });
+        y += note_h;
+    }
+
+    let content_h = (y + pad_y).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
+    let mut ops = Vec::with_capacity(content_ops.len() + 1);
+    ops.push(DrawOp::RoundedRect {
+        x: 0.0,
+        y: 0.0,
+        w: node.w,
+        h: world_h,
+        radius: style.radius,
+        fill: Some(hsla_to_rgba(style.bg)),
+        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+    });
+    ops.extend(content_ops);
+
+    CardPlan {
+        world_w: node.w,
+        world_h,
+        content_h,
+        rotation: node.rotation,
+        corner_radius: style.radius,
+        suppress_box_chrome: false,
+        image_slot: None,
+        links: Vec::new(),
+        ops,
+    }
+}
+
+fn plan_bar_card(node: &Node, title: &str, items: &[BarItem], template: &Template) -> CardPlan {
+    let style = template.card_style(&node.style);
+    let pad_x = 24.0_f32;
+    let pad_y = 22.0_f32;
+    let inner_w = (node.w - pad_x * 2.0).max(80.0);
+    let is_accent = style.id.as_str() == StyleId::ACCENT_ID;
+    let is_dark_card = style.bg.l < 0.45;
+
+    let title_color = hsla_to_rgba(style.text);
+    let label_color = hsla_to_rgba(style.text);
+    let value_color = hsla_to_rgba(if is_accent {
+        style.text.opacity(0.92)
+    } else {
+        style.body
+    });
+    let track_rgba = hsla_to_rgba(if is_accent {
+        gpui::white().opacity(0.24)
+    } else if is_dark_card {
+        gpui::white().opacity(0.11)
+    } else {
+        gpui::black().opacity(0.065)
+    });
+    let lead_fill_hsla = if is_accent {
+        gpui::white().opacity(0.95)
+    } else {
+        style.focus_ring
+    };
+    let lead_fill_rgba = hsla_to_rgba(lead_fill_hsla);
+    let sub_fill_rgba = hsla_to_rgba(if is_accent {
+        gpui::white().opacity(0.62)
+    } else {
+        lead_fill_hsla.opacity(0.52)
+    });
+
+    let mut content_ops = Vec::new();
+    let mut y = pad_y;
+
+    let title_t = title.trim();
+    if !title_t.is_empty() {
+        let title_lh = 16.0 * 1.35;
+        let (_, th) = measure_text_block(&TextRasterSpec {
+            text: title_t,
+            mono: false,
+            font_size: 16.0,
+            font_weight: FontWeight::SEMIBOLD.0,
+            line_height: title_lh,
+            color: title_color,
+            max_width: Some(inner_w),
+            spans: &[],
+            scale: STANDARD_RASTER_SCALE,
+        });
+        content_ops.push(DrawOp::Text {
+            x: pad_x,
+            y,
+            max_width: Some(inner_w),
+            clip_width: None,
+            align: DrawTextAlign::Left,
+            text: title_t.to_string(),
+            mono: false,
+            font_size: 16.0,
+            font_weight: FontWeight::SEMIBOLD.0,
+            line_height: title_lh,
+            color: title_color,
+            spans: Vec::new(),
+        });
+        y += th + 14.0;
+    }
+
+    let max_val = items
+        .iter()
+        .map(|i| i.value.max(0.0))
+        .fold(0.0_f32, f32::max);
+
+    if items.is_empty() {
+        content_ops.push(DrawOp::RoundedRect {
+            x: pad_x,
+            y: y + 18.0,
+            w: inner_w,
+            h: 10.0,
+            radius: 5.0,
+            fill: Some(track_rgba),
+            stroke: None,
+        });
+        y += 34.0;
+    } else {
+        let label_lh = 13.5 * 1.35;
+        let val_lh = 13.0 * 1.35;
+        for (idx, item) in items.iter().enumerate() {
+            if idx > 0 {
+                y += 12.0;
+            }
+            let ratio = if max_val > 0.0 {
+                (item.value.max(0.0) / max_val).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let is_leader = max_val > 0.0 && (item.value.max(0.0) - max_val).abs() <= max_val * 0.001;
+            let disp = item.display_text();
+            let (disp_w, disp_h) = measure_text_block(&TextRasterSpec {
+                text: &disp,
+                mono: false,
+                font_size: 13.0,
+                font_weight: FontWeight::SEMIBOLD.0,
+                line_height: val_lh,
+                color: if is_leader { title_color } else { value_color },
+                max_width: None,
+                spans: &[],
+                scale: STANDARD_RASTER_SCALE,
+            });
+            let label_max_w = (inner_w - disp_w - 10.0).max(40.0);
+            let lbl = item.label.trim();
+            let (_, lbl_h) = if lbl.is_empty() {
+                (0.0, label_lh)
+            } else {
+                measure_text_block(&TextRasterSpec {
+                    text: lbl,
+                    mono: false,
+                    font_size: 13.5,
+                    font_weight: if is_leader {
+                        FontWeight::SEMIBOLD.0
+                    } else {
+                        FontWeight::MEDIUM.0
+                    },
+                    line_height: label_lh,
+                    color: label_color,
+                    max_width: Some(label_max_w),
+                    spans: &[],
+                    scale: STANDARD_RASTER_SCALE,
+                })
+            };
+            if !lbl.is_empty() {
+                content_ops.push(DrawOp::Text {
+                    x: pad_x,
+                    y,
+                    max_width: Some(label_max_w),
+                    clip_width: Some(label_max_w),
+                    align: DrawTextAlign::Left,
+                    text: lbl.to_string(),
+                    mono: false,
+                    font_size: 13.5,
+                    font_weight: if is_leader {
+                        FontWeight::SEMIBOLD.0
+                    } else {
+                        FontWeight::MEDIUM.0
+                    },
+                    line_height: label_lh,
+                    color: label_color,
+                    spans: Vec::new(),
+                });
+            }
+            content_ops.push(DrawOp::Text {
+                x: pad_x + (inner_w - disp_w).max(0.0),
+                y: y + 0.5,
+                max_width: None,
+                clip_width: None,
+                align: DrawTextAlign::Left,
+                text: disp,
+                mono: false,
+                font_size: 13.0,
+                font_weight: FontWeight::SEMIBOLD.0,
+                line_height: val_lh,
+                color: if is_leader { title_color } else { value_color },
+                spans: Vec::new(),
+            });
+
+            let bar_y = y + lbl_h.max(disp_h) + 6.0;
+            content_ops.push(DrawOp::RoundedRect {
+                x: pad_x,
+                y: bar_y,
+                w: inner_w,
+                h: 10.0,
+                radius: 5.0,
+                fill: Some(track_rgba),
+                stroke: None,
+            });
+            if ratio > 0.0 {
+                let fill_w = (inner_w * ratio).clamp(10.0, inner_w);
+                content_ops.push(DrawOp::RoundedRect {
+                    x: pad_x,
+                    y: bar_y,
+                    w: fill_w,
+                    h: 10.0,
+                    radius: 5.0,
+                    fill: Some(if is_leader {
+                        lead_fill_rgba
+                    } else {
+                        sub_fill_rgba
+                    }),
+                    stroke: None,
+                });
+            }
+            y = bar_y + 10.0;
+        }
+    }
+
+    let content_h = (y + pad_y).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
+    let mut ops = Vec::with_capacity(content_ops.len() + 1);
+    ops.push(DrawOp::RoundedRect {
+        x: 0.0,
+        y: 0.0,
+        w: node.w,
+        h: world_h,
+        radius: style.radius,
+        fill: Some(hsla_to_rgba(style.bg)),
+        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+    });
+    ops.extend(content_ops);
+
+    CardPlan {
+        world_w: node.w,
+        world_h,
+        content_h,
+        rotation: node.rotation,
+        corner_radius: style.radius,
+        suppress_box_chrome: false,
+        image_slot: None,
+        links: Vec::new(),
+        ops,
+    }
+}
+
+fn plan_stamp_card(node: &Node, text: &str, template: &Template) -> CardPlan {
+    let style = template.card_style(&node.style);
+    let pad_x = 18.0_f32;
+    let pad_y = 9.5_f32;
+    let inner_w = (node.w - pad_x * 2.0).max(40.0);
+    let label = if text.trim().is_empty() {
+        "STAMP"
+    } else {
+        text.trim()
+    };
+    let text_color = hsla_to_rgba(if text.trim().is_empty() {
+        style.text.opacity(0.55)
+    } else {
+        style.text
+    });
+    let lh = 14.5 * 1.25;
+    let (_, text_h) = measure_text_block(&TextRasterSpec {
+        text: label,
+        mono: false,
+        font_size: 14.5,
+        font_weight: FontWeight::BOLD.0,
+        line_height: lh,
+        color: text_color,
+        max_width: Some(inner_w),
+        spans: &[],
+        scale: STANDARD_RASTER_SCALE,
+    });
+    let content_h = (pad_y * 2.0 + text_h).ceil().max(36.0);
+    let world_h = content_h.max(node.min_h).ceil();
+    let pill_radius = (world_h * 0.5).min(22.0);
+    let border_stroke = style
+        .border
+        .map(|b| (hsla_to_rgba(b), 1.5))
+        .or_else(|| Some((hsla_to_rgba(style.text.opacity(0.24)), 1.25)));
+
+    let text_y = ((world_h - text_h) * 0.5).max(pad_y * 0.5);
+    let ops = vec![
+        DrawOp::RoundedRect {
+            x: 0.0,
+            y: 0.0,
+            w: node.w,
+            h: world_h,
+            radius: pill_radius,
+            fill: Some(hsla_to_rgba(style.bg)),
+            stroke: border_stroke,
+        },
+        DrawOp::Text {
+            x: pad_x,
+            y: text_y,
+            max_width: Some(inner_w),
+            clip_width: Some(inner_w),
+            align: DrawTextAlign::Center(inner_w),
+            text: label.to_string(),
+            mono: false,
+            font_size: 14.5,
+            font_weight: FontWeight::BOLD.0,
+            line_height: lh,
+            color: text_color,
+            spans: Vec::new(),
+        },
+    ];
+
+    CardPlan {
+        world_w: node.w,
+        world_h,
+        content_h,
+        rotation: node.rotation,
+        corner_radius: pill_radius,
+        suppress_box_chrome: false,
+        image_slot: None,
+        links: Vec::new(),
+        ops,
+    }
+}
+
 fn plan_image_card(
     node: &Node,
+    frame: ImageFrame,
     markdown: &str,
     image_dims: Option<(u32, u32)>,
     template: &Template,
@@ -1135,15 +1704,16 @@ fn plan_image_card(
     let style = template.card_style(&node.style);
     let m = &template.image_metrics;
     let tm = &template.text_metrics;
-    let pad = m.padding;
-    let inner_w = (node.w - pad * 2.0).max(20.0);
-    let meta_x = pad + 6.0;
+    let (pad_x, top_y, _, _, _) = frame.geometry(m.padding, style.radius, m.image_radius, false);
+    let inner_w = (node.w - pad_x * 2.0).max(20.0);
+    let meta_x = pad_x + 6.0;
     let meta_w = (inner_w - 12.0).max(20.0);
 
     let md_metrics = MarkdownRenderMetrics {
         x: meta_x,
         start_y: 0.0,
         inner_w: meta_w,
+        align: TextAlign::Left,
         tag_size: tm.tag_size,
         title_size: m.caption_size,
         title_weight: FontWeight::SEMIBOLD,
@@ -1170,7 +1740,10 @@ fn plan_image_card(
 
     // Measure Markdown caption block first so stretching `min_h` expands the image box cleanly.
     let (raw_md_ops, md_h, raw_md_links) = layout_markdown_blocks(markdown, &md_metrics, template);
-    let meta_total_h = if md_h > 0.0 {
+    let has_caption = md_h > 0.0;
+    let (_, _, bottom_pad, outer_radius, img_radius) =
+        frame.geometry(m.padding, style.radius, m.image_radius, has_caption);
+    let meta_total_h = if has_caption {
         m.block_gap + md_h + 4.0
     } else {
         0.0
@@ -1180,22 +1753,53 @@ fn plan_image_card(
         Some((iw, ih)) if iw > 0 && ih > 0 => (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0),
         _ => m.image_height,
     };
-    let content_h = (pad + natural_img_h + meta_total_h + pad).ceil();
+    let content_h = (top_y + natural_img_h + meta_total_h + bottom_pad).ceil();
     let world_h = content_h.max(node.min_h).ceil();
-    let img_h = (world_h - pad * 2.0 - meta_total_h).max(natural_img_h);
+    let img_h = (world_h - top_y - bottom_pad - meta_total_h).max(natural_img_h);
 
     let mut content_ops = Vec::new();
-    let mut y = pad;
+    let mut y = top_y;
+
+    // Minimal macOS window title bar chrome for `ImageFrame::Window`.
+    if frame == ImageFrame::Window {
+        let divider = hsla_to_rgba(style.border.unwrap_or_else(|| style.text.opacity(0.14)));
+        content_ops.push(DrawOp::HLine {
+            x1: 0.0,
+            x2: node.w,
+            y: ImageFrame::WINDOW_HEADER_H,
+            color: divider,
+            width: 1.0,
+        });
+        let dot_y = (ImageFrame::WINDOW_HEADER_H - 9.0) * 0.5;
+        for (idx, dot_rgba) in [
+            [0.98, 0.37, 0.34, 0.85],
+            [0.99, 0.74, 0.18, 0.85],
+            [0.16, 0.78, 0.25, 0.85],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            content_ops.push(DrawOp::RoundedRect {
+                x: 12.0 + idx as f32 * 14.0,
+                y: dot_y,
+                w: 9.0,
+                h: 9.0,
+                radius: 4.5,
+                fill: Some(dot_rgba),
+                stroke: None,
+            });
+        }
+    }
 
     // Only draw the placeholder box when no real user image is loaded; loaded images paint
-    // directly via GPUI `window.paint_image` without showing placeholder sidebars.
+    // directly via GPUI `window.paint_image` (or baked into CoreGraphics when rotated).
     if image_dims.is_none() {
         content_ops.push(DrawOp::RoundedRect {
-            x: pad,
+            x: pad_x,
             y,
             w: inner_w,
             h: img_h,
-            radius: m.image_radius,
+            radius: img_radius,
             fill: Some(hsla_to_rgba(m.placeholder_bg)),
             stroke: None,
         });
@@ -1214,7 +1818,7 @@ fn plan_image_card(
             scale: STANDARD_RASTER_SCALE,
         });
         content_ops.push(DrawOp::Text {
-            x: pad + (inner_w - lw) * 0.5,
+            x: pad_x + (inner_w - lw) * 0.5,
             y: y + (img_h - lh) * 0.5,
             max_width: None,
             clip_width: None,
@@ -1228,7 +1832,7 @@ fn plan_image_card(
             spans: Vec::new(),
         });
     }
-    let image_slot = Some((Rect::new(pad, y, inner_w, img_h), m.image_radius));
+    let image_slot = Some((Rect::new(pad_x, y, inner_w, img_h), img_radius));
     y += img_h;
 
     let mut links = Vec::new();
@@ -1245,15 +1849,22 @@ fn plan_image_card(
         }
     }
 
+    let outer_stroke = match frame {
+        ImageFrame::None => style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+        ImageFrame::Window | ImageFrame::Polaroid => Some((
+            hsla_to_rgba(style.border.unwrap_or_else(|| style.text.opacity(0.14))),
+            1.0,
+        )),
+    };
     let mut ops = Vec::with_capacity(content_ops.len() + 1);
     ops.push(DrawOp::RoundedRect {
         x: 0.0,
         y: 0.0,
         w: node.w,
         h: world_h,
-        radius: style.radius,
+        radius: outer_radius,
         fill: Some(hsla_to_rgba(style.bg)),
-        stroke: style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+        stroke: outer_stroke,
     });
     ops.extend(content_ops);
 
@@ -1262,7 +1873,8 @@ fn plan_image_card(
         world_h,
         content_h,
         rotation: node.rotation,
-        corner_radius: style.radius,
+        corner_radius: outer_radius,
+        suppress_box_chrome: false,
         image_slot,
         links,
         ops,
@@ -1491,6 +2103,7 @@ fn plan_code_card(
         content_h,
         rotation: node.rotation,
         corner_radius: ct.outer_radius,
+        suppress_box_chrome: false,
         image_slot: None,
         links: Vec::new(),
         ops: base_ops,
@@ -1528,6 +2141,102 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
             y: y + dy,
             color: *color,
             width: *width,
+        },
+        DrawOp::Polyline {
+            points,
+            color,
+            width,
+        } => DrawOp::Polyline {
+            points: points.iter().map(|(x, y)| (x + dx, y + dy)).collect(),
+            color: *color,
+            width: *width,
+        },
+        DrawOp::Polygon { points, fill } => DrawOp::Polygon {
+            points: points.iter().map(|(x, y)| (x + dx, y + dy)).collect(),
+            fill: *fill,
+        },
+        DrawOp::Image {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            image,
+        } => DrawOp::Image {
+            x: x + dx,
+            y: y + dy,
+            w: *w,
+            h: *h,
+            radius: *radius,
+            image: image.clone(),
+        },
+        DrawOp::DashedRoundedRect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            fill,
+            stroke,
+            dash,
+        } => DrawOp::DashedRoundedRect {
+            x: x + dx,
+            y: y + dy,
+            w: *w,
+            h: *h,
+            radius: *radius,
+            fill: *fill,
+            stroke: *stroke,
+            dash: *dash,
+        },
+        DrawOp::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            stroke_color,
+            stroke_width,
+        } => DrawOp::Ellipse {
+            cx: cx + dx,
+            cy: cy + dy,
+            rx: *rx,
+            ry: *ry,
+            stroke_color: *stroke_color,
+            stroke_width: *stroke_width,
+        },
+        DrawOp::EncodedImage {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            bytes,
+        } => DrawOp::EncodedImage {
+            x: x + dx,
+            y: y + dy,
+            w: *w,
+            h: *h,
+            radius: *radius,
+            bytes: bytes.clone(),
+        },
+        DrawOp::SubSurface {
+            cx,
+            cy,
+            w,
+            h,
+            scale,
+            rotation_deg,
+            shadow,
+            ops,
+        } => DrawOp::SubSurface {
+            cx: cx + dx,
+            cy: cy + dy,
+            w: *w,
+            h: *h,
+            scale: *scale,
+            rotation_deg: *rotation_deg,
+            shadow: *shadow,
+            ops: ops.clone(),
         },
         DrawOp::Text {
             x,
@@ -1879,9 +2588,16 @@ fn hash_node_visual_content(
     node.rotation.to_bits().hash(&mut h);
     node.style.hash(&mut h);
     match &node.content {
-        NodeContent::Text { size, markdown, .. } => {
+        NodeContent::Text {
+            size,
+            surface,
+            align,
+            markdown,
+        } => {
             0u8.hash(&mut h);
             size.hash(&mut h);
+            surface.hash(&mut h);
+            align.hash(&mut h);
             markdown.hash(&mut h);
         }
         NodeContent::Sticky { markdown } => {
@@ -1889,10 +2605,14 @@ fn hash_node_visual_content(
             markdown.hash(&mut h);
         }
         NodeContent::Image {
-            asset, markdown, ..
+            asset,
+            frame,
+            markdown,
+            ..
         } => {
             2u8.hash(&mut h);
             asset.hash(&mut h);
+            frame.hash(&mut h);
             let dims = asset
                 .as_deref()
                 .and_then(|k| image_dims.get(k).copied());
@@ -1916,6 +2636,26 @@ fn hash_node_visual_content(
             title.hash(&mut h);
             file.hash(&mut h);
             line_numbers.hash(&mut h);
+        }
+        NodeContent::Stat { label, value, note } => {
+            4u8.hash(&mut h);
+            label.hash(&mut h);
+            value.hash(&mut h);
+            note.hash(&mut h);
+        }
+        NodeContent::Bar { title, items } => {
+            5u8.hash(&mut h);
+            title.hash(&mut h);
+            items.len().hash(&mut h);
+            for item in items {
+                item.label.hash(&mut h);
+                item.value.to_bits().hash(&mut h);
+                item.display.hash(&mut h);
+            }
+        }
+        NodeContent::Stamp { text } => {
+            6u8.hash(&mut h);
+            text.hash(&mut h);
         }
     }
     h.finish()

@@ -1470,6 +1470,273 @@ pub fn icon_reset(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Filled rounded card icon (`CardSurface::Solid`).
+pub fn icon_surface_solid(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = PathBuilder::fill();
+        push_rounded_rect(&mut pb, ox + 4.5 * s, oy + 5.5 * s, 15.0 * s, 13.0 * s, 2.8 * s);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Hollow stroked card icon (`CardSurface::Outline`).
+pub fn icon_surface_outline(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.7);
+        push_rounded_rect(&mut pb, ox + 4.5 * s, oy + 5.5 * s, 15.0 * s, 13.0 * s, 2.8 * s);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Bare frameless typography `T` icon (`CardSurface::Plain`).
+pub fn icon_surface_plain(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.8);
+        pb.move_to(norm(b, 5.8, 6.5));
+        pb.line_to(norm(b, 18.2, 6.5));
+        pb.move_to(norm(b, 12.0, 6.5));
+        pb.line_to(norm(b, 12.0, 18.2));
+        pb.move_to(norm(b, 9.2, 18.2));
+        pb.line_to(norm(b, 14.8, 18.2));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Callout bar icon: left vertical accent bar + two horizontal lines (`CardSurface::Callout`).
+pub fn icon_surface_callout(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut bar = stroke_builder(2.3);
+        bar.move_to(norm(b, 5.5, 5.8));
+        bar.line_to(norm(b, 5.5, 18.2));
+        if let Ok(path) = bar.build() {
+            window.paint_path(path, color);
+        }
+        let mut lines = stroke_builder(1.55);
+        lines.move_to(norm(b, 10.0, 9.5));
+        lines.line_to(norm(b, 19.0, 9.5));
+        lines.move_to(norm(b, 10.0, 14.5));
+        lines.line_to(norm(b, 16.5, 14.5));
+        if let Ok(path) = lines.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Center-aligned text lines icon (`TextAlign::Center` toggle).
+pub fn icon_align_text_center(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        pb.move_to(norm(b, 4.5, 7.0));
+        pb.line_to(norm(b, 19.5, 7.0));
+        pb.move_to(norm(b, 7.2, 12.0));
+        pb.line_to(norm(b, 16.8, 12.0));
+        pb.move_to(norm(b, 5.5, 17.0));
+        pb.line_to(norm(b, 18.5, 17.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Standard clean image frame icon (`ImageFrame::None`).
+pub fn icon_frame_none(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.6);
+        push_rounded_rect(&mut pb, ox + 4.5 * s, oy + 5.5 * s, 15.0 * s, 13.0 * s, 2.4 * s);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// macOS minimal window frame icon (`ImageFrame::Window`).
+pub fn icon_frame_window(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.55);
+        push_rounded_rect(&mut pb, ox + 4.0 * s, oy + 5.0 * s, 16.0 * s, 14.0 * s, 2.4 * s);
+        pb.move_to(norm(b, 4.0, 9.6));
+        pb.line_to(norm(b, 20.0, 9.6));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+        let mut dots = PathBuilder::fill();
+        for dx in [6.8_f32, 9.3, 11.8] {
+            push_circle(&mut dots, ox + dx * s, oy + 7.3 * s, 0.85 * s);
+        }
+        if let Ok(path) = dots.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Polaroid instant-photo frame icon (`ImageFrame::Polaroid`).
+pub fn icon_frame_polaroid(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut pb = stroke_builder(1.55);
+        push_rounded_rect(&mut pb, ox + 5.0 * s, oy + 3.8 * s, 14.0 * s, 16.4 * s, 1.8 * s);
+        pb.move_to(norm(b, 5.0, 14.8));
+        pb.line_to(norm(b, 19.0, 14.8));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Micro-tilt card icon (subtly tilted card silhouette for 1-click rotation toggle).
+pub fn icon_tilt(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        // 13 x 11 rectangle rotated by -16 degrees around (12, 12)
+        let angle = (-16.0_f32).to_radians();
+        let (sin_a, cos_a) = angle.sin_cos();
+        let rot = |lx: f32, ly: f32| {
+            let x = 12.0 + lx * cos_a - ly * sin_a;
+            let y = 12.0 + lx * sin_a + ly * cos_a;
+            norm(b, x, y)
+        };
+        let hw = 6.2_f32;
+        let hh = 5.0_f32;
+        let mut pb = stroke_builder(1.65);
+        pb.move_to(rot(-hw, -hh));
+        pb.line_to(rot(hw, -hh));
+        pb.line_to(rot(hw, hh));
+        pb.line_to(rot(-hw, hh));
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Widgets / More Cards icon (3 bento tiles + a crisp `+` in the bottom-right slot).
+pub fn icon_widgets_plus(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Top-left tile (4.5..10.2, 4.5..10.2)
+        for (x0, y0) in [(4.5_f32, 4.5_f32), (13.8, 4.5), (4.5, 13.8)] {
+            let x1 = x0 + 5.7;
+            let y1 = y0 + 5.7;
+            pb.move_to(norm(b, x0 + 1.0, y0));
+            pb.line_to(norm(b, x1 - 1.0, y0));
+            pb.line_to(norm(b, x1, y0 + 1.0));
+            pb.line_to(norm(b, x1, y1 - 1.0));
+            pb.line_to(norm(b, x1 - 1.0, y1));
+            pb.line_to(norm(b, x0 + 1.0, y1));
+            pb.line_to(norm(b, x0, y1 - 1.0));
+            pb.line_to(norm(b, x0, y0 + 1.0));
+            pb.close();
+        }
+        // Bottom-right `+`
+        pb.move_to(norm(b, 16.65, 13.8));
+        pb.line_to(norm(b, 16.65, 19.5));
+        pb.move_to(norm(b, 13.8, 16.65));
+        pb.line_to(norm(b, 19.5, 16.65));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Metric / Stat hero number card icon (eyebrow + big metric glyph + subtle footnote).
+pub fn icon_widget_stat(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Card outline
+        pb.move_to(norm(b, 5.5, 4.0));
+        pb.line_to(norm(b, 18.5, 4.0));
+        pb.line_to(norm(b, 20.0, 5.5));
+        pb.line_to(norm(b, 20.0, 18.5));
+        pb.line_to(norm(b, 18.5, 20.0));
+        pb.line_to(norm(b, 5.5, 20.0));
+        pb.line_to(norm(b, 4.0, 18.5));
+        pb.line_to(norm(b, 4.0, 5.5));
+        pb.close();
+        // Eyebrow line
+        pb.move_to(norm(b, 7.2, 7.6));
+        pb.line_to(norm(b, 12.2, 7.6));
+        // Hero metric `#` / bold figure strokes ("42" abstracted cleanly as crisp tall bar + accent dot)
+        pb.move_to(norm(b, 7.6, 15.8));
+        pb.line_to(norm(b, 7.6, 10.6));
+        pb.move_to(norm(b, 11.2, 11.4));
+        pb.line_to(norm(b, 15.8, 11.4));
+        pb.line_to(norm(b, 15.8, 13.6));
+        pb.line_to(norm(b, 11.2, 13.6));
+        pb.line_to(norm(b, 11.2, 15.8));
+        pb.line_to(norm(b, 16.2, 15.8));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Minimal horizontal comparison bar card icon (3 proportional bars).
+pub fn icon_widget_bar(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(2.1);
+        pb.move_to(norm(b, 4.5, 7.0));
+        pb.line_to(norm(b, 19.5, 7.0));
+        pb.move_to(norm(b, 4.5, 12.0));
+        pb.line_to(norm(b, 15.2, 12.0));
+        pb.move_to(norm(b, 4.5, 17.0));
+        pb.line_to(norm(b, 10.8, 17.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Micro-tilted stamp badge / sticker pill icon.
+pub fn icon_widget_stamp(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let angle = (-12.0_f32).to_radians();
+        let (sin_a, cos_a) = angle.sin_cos();
+        let rot = |lx: f32, ly: f32| {
+            let x = 12.0 + lx * cos_a - ly * sin_a;
+            let y = 12.0 + lx * sin_a + ly * cos_a;
+            norm(b, x, y)
+        };
+        let mut pb = stroke_builder(1.6);
+        // Rotated pill capsule (hw = 8.0, hh = 4.2)
+        pb.move_to(rot(-5.0, -4.2));
+        pb.line_to(rot(5.0, -4.2));
+        pb.line_to(rot(7.8, -2.2));
+        pb.line_to(rot(8.2, 0.0));
+        pb.line_to(rot(7.8, 2.2));
+        pb.line_to(rot(5.0, 4.2));
+        pb.line_to(rot(-5.0, 4.2));
+        pb.line_to(rot(-7.8, 2.2));
+        pb.line_to(rot(-8.2, 0.0));
+        pb.line_to(rot(-7.8, -2.2));
+        pb.close();
+        // Centered text dash inside pill
+        pb.move_to(rot(-4.0, 0.0));
+        pb.line_to(rot(4.0, 0.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 fn push_circle(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32) {
     const KAPPA: f32 = 0.552_284_8;
     let k = r * KAPPA;

@@ -46,7 +46,7 @@ pub use highlight::{
 pub use history::{History, MAX_HISTORY_LEN};
 pub use layout::{
     LayoutAnchors, LayoutMode, apply_layout, default_node_width, estimate_node_height,
-    infer_existing_frame_wraps,
+    infer_existing_frame_wraps, min_node_height_floor,
 };
 pub use ops::{
     BoardClipboardPayload, BoardStore, TELLUMA_CLIPBOARD_MAGIC, are_nodes_connected_chain,

@@ -266,10 +266,13 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
             }
         ],
         "node_kinds": [
-            { "kind": "text", "description": "Markdown 文本卡片，支持 size: s / m / l" },
+            { "kind": "text", "description": "Markdown 文本卡片，支持 size (s/m/l)、surface (solid/outline/plain/callout)、align (left/center) 与微倾角 rotation" },
             { "kind": "sticky", "description": "便签卡（默认淡黄 + 轻微倾斜），适合提问/金句" },
             { "kind": "code", "description": "深色语法高亮代码卡，支持 python/typescript/javascript/rust/shell/json" },
-            { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌 + 下方 Markdown 图注）" }
+            { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌、frame: none/window/polaroid 与下方 Markdown 图注）" },
+            { "kind": "stat", "description": "指标大字卡：突出一个核心数字（label 眉标 + value 超大指标 + note 可选简短说明）" },
+            { "kind": "bar", "description": "极简对比条：title + items ([{ label, value, display }]) 2–6 行横向比例条自动归一化" },
+            { "kind": "stamp", "description": "印章贴纸：紧凑微倾角胶囊徽章（text 短词，默认 accent 样式、-4° 倾角）" }
         ],
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
@@ -331,6 +334,12 @@ pub(super) struct NodeInput {
     #[serde(default)]
     pub(super) size: Option<TextSize>,
     #[serde(default)]
+    pub(super) surface: Option<CardSurface>,
+    #[serde(default)]
+    pub(super) align: Option<TextAlign>,
+    #[serde(default)]
+    pub(super) frame: Option<ImageFrame>,
+    #[serde(default)]
     pub(super) markdown: Option<String>,
     #[serde(default)]
     pub(super) lang: Option<CodeLang>,
@@ -344,6 +353,16 @@ pub(super) struct NodeInput {
     pub(super) line_numbers: Option<bool>,
     #[serde(default)]
     pub(super) image_path: Option<String>,
+    #[serde(default)]
+    pub(super) label: Option<String>,
+    #[serde(default)]
+    pub(super) value: Option<String>,
+    #[serde(default)]
+    pub(super) note: Option<String>,
+    #[serde(default)]
+    pub(super) items: Option<Vec<BarItem>>,
+    #[serde(default)]
+    pub(super) text: Option<String>,
     #[serde(default)]
     pub(super) x: Option<f32>,
     #[serde(default)]
@@ -492,7 +511,7 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
         .map_err(|e| format!("画布校验未通过: {e}"))?;
 
     let edge_geos = compute_edges(&board, &node_rects);
-    let thumb = render_board_thumbnail_png(&board, &node_rects, &edge_geos, &template);
+    let thumb = render_board_thumbnail_png(&board, &node_rects, &edge_geos, &assets, &template);
     save_archive(&target_path, &board, &assets, thumb.as_deref())
         .map_err(|e| format!("写入 .telluma 失败: {e}"))?;
 
@@ -541,14 +560,16 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
         .iter()
         .map(|n| {
             let (kind, preview) = match &n.content {
-                NodeContent::Text { size, markdown } => (
+                NodeContent::Text { size, markdown, .. } => (
                     format!("text({size:?})").to_lowercase(),
                     truncate_preview(markdown, 140),
                 ),
                 NodeContent::Sticky { markdown } => {
                     ("sticky".to_string(), truncate_preview(markdown, 140))
                 }
-                NodeContent::Image { asset, markdown, .. } => (
+                NodeContent::Image {
+                    asset, markdown, ..
+                } => (
                     "image".to_string(),
                     format!(
                         "[{}] {}",
@@ -557,7 +578,11 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     ),
                 ),
                 NodeContent::Code {
-                    lang, title, file, code, ..
+                    lang,
+                    title,
+                    file,
+                    code,
+                    ..
                 } => (
                     format!("code({})", lang.display_name()),
                     format!(
@@ -568,6 +593,24 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     )
                     .trim()
                     .to_string(),
+                ),
+                NodeContent::Stat { label, value, note } => (
+                    "stat".to_string(),
+                    [label.trim(), value.trim(), note.trim()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+                NodeContent::Bar { title, items } => (
+                    "bar".to_string(),
+                    format!("{} ({} 项)", title.trim(), items.len())
+                        .trim()
+                        .to_string(),
+                ),
+                NodeContent::Stamp { text } => (
+                    "stamp".to_string(),
+                    truncate_preview(text, 80),
                 ),
             };
             let mut obj = json!({
@@ -580,19 +623,40 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                 "w": n.w,
                 "preview": preview
             });
+            if n.rotation.abs() > 0.01 || include_full_content {
+                obj["rotation"] = json!(n.rotation);
+            }
             if let Some(gid) = n.group_id {
                 obj["group_id"] = json!(gid.to_string());
             }
+            match &n.content {
+                NodeContent::Text { surface, align, .. } => {
+                    if !surface.is_default() || include_full_content {
+                        obj["surface"] = json!(surface);
+                    }
+                    if !align.is_default() || include_full_content {
+                        obj["align"] = json!(align);
+                    }
+                }
+                NodeContent::Image { frame, .. } => {
+                    if !frame.is_default() || include_full_content {
+                        obj["frame"] = json!(frame);
+                    }
+                }
+                _ => {}
+            }
             if include_full_content {
                 match &n.content {
-                    NodeContent::Text { size, markdown } => {
+                    NodeContent::Text { size, markdown, .. } => {
                         obj["size"] = json!(size);
                         obj["markdown"] = json!(markdown);
                     }
                     NodeContent::Sticky { markdown } => {
                         obj["markdown"] = json!(markdown);
                     }
-                    NodeContent::Image { asset, markdown, .. } => {
+                    NodeContent::Image {
+                        asset, markdown, ..
+                    } => {
                         obj["asset"] = json!(asset);
                         obj["markdown"] = json!(markdown);
                     }
@@ -608,6 +672,18 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                         obj["title"] = json!(title);
                         obj["file"] = json!(file);
                         obj["line_numbers"] = json!(line_numbers);
+                    }
+                    NodeContent::Stat { label, value, note } => {
+                        obj["label"] = json!(label);
+                        obj["value"] = json!(value);
+                        obj["note"] = json!(note);
+                    }
+                    NodeContent::Bar { title, items } => {
+                        obj["title"] = json!(title);
+                        obj["items"] = json!(items);
+                    }
+                    NodeContent::Stamp { text } => {
+                        obj["text"] = json!(text);
                     }
                 }
             }
@@ -745,6 +821,12 @@ pub(super) struct UpdateNodeInput {
     #[serde(default)]
     size: Option<TextSize>,
     #[serde(default)]
+    surface: Option<CardSurface>,
+    #[serde(default)]
+    align: Option<TextAlign>,
+    #[serde(default)]
+    frame: Option<ImageFrame>,
+    #[serde(default)]
     markdown: Option<String>,
     #[serde(default)]
     code: Option<String>,
@@ -758,6 +840,16 @@ pub(super) struct UpdateNodeInput {
     line_numbers: Option<bool>,
     #[serde(default)]
     image_path: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    items: Option<Vec<BarItem>>,
+    #[serde(default)]
+    text: Option<String>,
     #[serde(default)]
     x: Option<f32>,
     #[serde(default)]
@@ -887,7 +979,12 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             node.y = y;
         }
         if let Some(w) = upd.w {
-            node.w = w.max(120.0);
+            let min_w = if matches!(node.content, NodeContent::Stamp { .. }) {
+                80.0
+            } else {
+                120.0
+            };
+            node.w = w.max(min_w);
         }
         if let Some(min_h) = upd.min_h {
             node.min_h = min_h.max(0.0);
@@ -899,9 +996,20 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             return Err(format!("节点 {} 不是 image 卡片，不能设置 image_path", upd.id));
         }
         match &mut node.content {
-            NodeContent::Text { size, markdown } => {
+            NodeContent::Text {
+                size,
+                surface,
+                align,
+                markdown,
+            } => {
                 if let Some(sz) = upd.size {
                     *size = sz;
+                }
+                if let Some(sf) = upd.surface {
+                    *surface = sf;
+                }
+                if let Some(al) = upd.align {
+                    *align = al;
                 }
                 if let Some(md) = &upd.markdown {
                     *markdown = md.clone();
@@ -915,8 +1023,12 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             NodeContent::Image {
                 asset,
                 crop,
+                frame,
                 markdown,
             } => {
+                if let Some(fr) = upd.frame {
+                    *frame = fr;
+                }
                 if let Some(md) = &upd.markdown {
                     *markdown = md.clone();
                 }
@@ -952,6 +1064,30 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                 }
                 if let Some(ln) = upd.line_numbers {
                     *line_numbers = ln;
+                }
+            }
+            NodeContent::Stat { label, value, note } => {
+                if let Some(l) = &upd.label {
+                    *label = l.clone();
+                }
+                if let Some(v) = &upd.value {
+                    *value = v.clone();
+                }
+                if let Some(n) = &upd.note {
+                    *note = n.clone();
+                }
+            }
+            NodeContent::Bar { title, items } => {
+                if let Some(t) = &upd.title {
+                    *title = t.clone();
+                }
+                if let Some(it) = &upd.items {
+                    *items = it.clone();
+                }
+            }
+            NodeContent::Stamp { text } => {
+                if let Some(t) = &upd.text {
+                    *text = t.clone();
                 }
             }
         }
@@ -1185,7 +1321,13 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         .validate()
         .map_err(|e| format!("修改后画布校验失败: {e}"))?;
     let edge_geos = compute_edges(&archive.board, &node_rects);
-    let thumb = render_board_thumbnail_png(&archive.board, &node_rects, &edge_geos, &template);
+    let thumb = render_board_thumbnail_png(
+        &archive.board,
+        &node_rects,
+        &edge_geos,
+        &archive.assets,
+        &template,
+    );
     save_archive(&path, &archive.board, &archive.assets, thumb.as_deref())
         .map_err(|e| format!("保存画布失败: {e}"))?;
 
@@ -1241,7 +1383,13 @@ pub(super) fn tool_relayout_board(args: Value) -> Result<Value, String> {
         .map_err(|e| format!("重排后画布校验失败: {e}"))?;
 
     let edge_geos = compute_edges(&archive.board, &node_rects);
-    let thumb = render_board_thumbnail_png(&archive.board, &node_rects, &edge_geos, &template);
+    let thumb = render_board_thumbnail_png(
+        &archive.board,
+        &node_rects,
+        &edge_geos,
+        &archive.assets,
+        &template,
+    );
     save_archive(&path, &archive.board, &archive.assets, thumb.as_deref())
         .map_err(|e| format!("保存画布失败: {e}"))?;
 

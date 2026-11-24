@@ -1105,6 +1105,13 @@ impl Lang {
         }
     }
 
+    pub const fn ctx_add_revisit_group(self) -> &'static str {
+        match self {
+            Self::Zh => "再次聚焦选中组（加到末尾）",
+            Self::En => "Add Group Revisit Step",
+        }
+    }
+
     pub const fn ctx_connect_in_order(self) -> &'static str {
         match self {
             Self::Zh => "按选择顺序连线",
@@ -1670,6 +1677,461 @@ impl Lang {
         match self {
             Self::Zh => "显示 / 隐藏演讲者视图",
             Self::En => "Show / Hide Presenter View",
+        }
+    }
+
+    // --- Concise, Idiomatic Bilingual Toolbar Hover Tooltips & Atomic Widget Labels ---
+
+    pub const fn tip_tool_select(self) -> &'static str {
+        match self {
+            Self::Zh => "选择",
+            Self::En => "Select",
+        }
+    }
+
+    pub const fn tip_tool_text(self) -> &'static str {
+        match self {
+            Self::Zh => "文本卡片",
+            Self::En => "Text",
+        }
+    }
+
+    pub const fn tip_tool_image(self) -> &'static str {
+        match self {
+            Self::Zh => "图片卡片",
+            Self::En => "Image",
+        }
+    }
+
+    pub const fn tip_tool_code(self) -> &'static str {
+        match self {
+            Self::Zh => "代码块",
+            Self::En => "Code",
+        }
+    }
+
+    pub const fn tip_tool_sticky(self) -> &'static str {
+        match self {
+            Self::Zh => "便签",
+            Self::En => "Sticky Note",
+        }
+    }
+
+    pub const fn tip_tool_widgets(self) -> &'static str {
+        match self {
+            Self::Zh => "更多卡片",
+            Self::En => "More Cards",
+        }
+    }
+
+    pub const fn widget_stat_title(self) -> &'static str {
+        match self {
+            Self::Zh => "指标大字卡",
+            Self::En => "Metric Card",
+        }
+    }
+
+    pub const fn widget_stat_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "突出核心数字",
+            Self::En => "Key figure",
+        }
+    }
+
+    pub const fn widget_bar_title(self) -> &'static str {
+        match self {
+            Self::Zh => "极简对比条",
+            Self::En => "Bar Comparison",
+        }
+    }
+
+    pub const fn widget_bar_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "横向比例对比",
+            Self::En => "Horizontal bars",
+        }
+    }
+
+    pub const fn widget_stamp_title(self) -> &'static str {
+        match self {
+            Self::Zh => "印章贴纸",
+            Self::En => "Stamp Badge",
+        }
+    }
+
+    pub const fn widget_stamp_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "微倾角标签",
+            Self::En => "Tilted tag",
+        }
+    }
+
+    pub const fn tip_tool_label(self) -> &'static str {
+        match self {
+            Self::Zh => "纯文字",
+            Self::En => "Label",
+        }
+    }
+
+    pub const fn tip_tool_frame(self) -> &'static str {
+        match self {
+            Self::Zh => "分组框",
+            Self::En => "Frame",
+        }
+    }
+
+    pub const fn tip_tool_shape(self) -> &'static str {
+        match self {
+            Self::Zh => "椭圆圈注",
+            Self::En => "Ellipse",
+        }
+    }
+
+    pub const fn tip_surf_solid(self) -> &'static str {
+        match self {
+            Self::Zh => "实底卡片",
+            Self::En => "Filled",
+        }
+    }
+
+    pub const fn tip_surf_outline(self) -> &'static str {
+        match self {
+            Self::Zh => "细线框",
+            Self::En => "Outline",
+        }
+    }
+
+    pub const fn tip_surf_plain(self) -> &'static str {
+        match self {
+            Self::Zh => "无框裸排",
+            Self::En => "Frameless",
+        }
+    }
+
+    pub const fn tip_surf_callout(self) -> &'static str {
+        match self {
+            Self::Zh => "结论条",
+            Self::En => "Callout",
+        }
+    }
+
+    pub const fn tip_text_align_center(self, centered: bool) -> &'static str {
+        match (self, centered) {
+            (Self::Zh, false) => "居中",
+            (Self::Zh, true) => "左对齐",
+            (Self::En, false) => "Center",
+            (Self::En, true) => "Align Left",
+        }
+    }
+
+    pub const fn tip_pick_image(self) -> &'static str {
+        match self {
+            Self::Zh => "更换图片",
+            Self::En => "Replace Image",
+        }
+    }
+
+    pub const fn tip_img_frame_none(self) -> &'static str {
+        match self {
+            Self::Zh => "无外框",
+            Self::En => "Plain",
+        }
+    }
+
+    pub const fn tip_img_frame_window(self) -> &'static str {
+        match self {
+            Self::Zh => "窗口框",
+            Self::En => "Window",
+        }
+    }
+
+    pub const fn tip_img_frame_polaroid(self) -> &'static str {
+        match self {
+            Self::Zh => "拍立得",
+            Self::En => "Polaroid",
+        }
+    }
+
+    pub const fn tip_micro_tilt(self, tilted: bool) -> &'static str {
+        match (self, tilted) {
+            (Self::Zh, false) => "微倾角",
+            (Self::Zh, true) => "调整倾角",
+            (Self::En, false) => "Tilt",
+            (Self::En, true) => "Adjust Tilt",
+        }
+    }
+
+    pub const fn tip_line_numbers(self) -> &'static str {
+        match self {
+            Self::Zh => "行号",
+            Self::En => "Line Numbers",
+        }
+    }
+
+    pub const fn tip_align_left(self) -> &'static str {
+        match self {
+            Self::Zh => "左对齐",
+            Self::En => "Align Left",
+        }
+    }
+
+    pub const fn tip_align_center_h(self) -> &'static str {
+        match self {
+            Self::Zh => "水平居中",
+            Self::En => "Align Center",
+        }
+    }
+
+    pub const fn tip_align_right(self) -> &'static str {
+        match self {
+            Self::Zh => "右对齐",
+            Self::En => "Align Right",
+        }
+    }
+
+    pub const fn tip_align_top(self) -> &'static str {
+        match self {
+            Self::Zh => "顶对齐",
+            Self::En => "Align Top",
+        }
+    }
+
+    pub const fn tip_align_center_v(self) -> &'static str {
+        match self {
+            Self::Zh => "垂直居中",
+            Self::En => "Align Middle",
+        }
+    }
+
+    pub const fn tip_align_bottom(self) -> &'static str {
+        match self {
+            Self::Zh => "底对齐",
+            Self::En => "Align Bottom",
+        }
+    }
+
+    pub const fn tip_dist_h(self) -> &'static str {
+        match self {
+            Self::Zh => "水平等距",
+            Self::En => "Distribute Horizontally",
+        }
+    }
+
+    pub const fn tip_dist_v(self) -> &'static str {
+        match self {
+            Self::Zh => "垂直等距",
+            Self::En => "Distribute Vertically",
+        }
+    }
+
+    pub const fn tip_lock_group(self, locked: bool) -> &'static str {
+        match (self, locked) {
+            (Self::Zh, false) => "锁定成组",
+            (Self::Zh, true) => "解除锁定",
+            (Self::En, false) => "Lock Group",
+            (Self::En, true) => "Unlock",
+        }
+    }
+
+    pub const fn tip_connect_nodes(self, connected: bool) -> &'static str {
+        match (self, connected) {
+            (Self::Zh, false) => "连线",
+            (Self::Zh, true) => "取消连线",
+            (Self::En, false) => "Connect",
+            (Self::En, true) => "Disconnect",
+        }
+    }
+
+    pub const fn tip_merge_step(self, same_step: bool) -> &'static str {
+        match (self, same_step) {
+            (Self::Zh, false) => "合成一步",
+            (Self::Zh, true) => "拆分步骤",
+            (Self::En, false) => "Group Step",
+            (Self::En, true) => "Split Steps",
+        }
+    }
+
+    pub const fn tip_reverse_edge(self) -> &'static str {
+        match self {
+            Self::Zh => "反转方向",
+            Self::En => "Flip Direction",
+        }
+    }
+
+    pub const fn tip_play_from_here(self) -> &'static str {
+        match self {
+            Self::Zh => "从此播放",
+            Self::En => "Present Here",
+        }
+    }
+
+    pub const fn tip_undo(self) -> &'static str {
+        match self {
+            Self::Zh => "撤销",
+            Self::En => "Undo",
+        }
+    }
+
+    pub const fn tip_redo(self) -> &'static str {
+        match self {
+            Self::Zh => "重做",
+            Self::En => "Redo",
+        }
+    }
+
+    pub const fn tip_zoom_out(self) -> &'static str {
+        match self {
+            Self::Zh => "缩小",
+            Self::En => "Zoom Out",
+        }
+    }
+
+    pub const fn tip_zoom_fit(self) -> &'static str {
+        match self {
+            Self::Zh => "适配全图",
+            Self::En => "Zoom to Fit",
+        }
+    }
+
+    pub const fn tip_zoom_in(self) -> &'static str {
+        match self {
+            Self::Zh => "放大",
+            Self::En => "Zoom In",
+        }
+    }
+
+    pub const fn tip_toggle_appearance(self, is_dark: bool) -> &'static str {
+        match (self, is_dark) {
+            (Self::Zh, false) => "深色模式",
+            (Self::Zh, true) => "浅色模式",
+            (Self::En, false) => "Dark Mode",
+            (Self::En, true) => "Light Mode",
+        }
+    }
+
+    pub const fn tip_settings(self) -> &'static str {
+        match self {
+            Self::Zh => "偏好设置",
+            Self::En => "Settings",
+        }
+    }
+
+    pub const fn tip_play_start(self) -> &'static str {
+        match self {
+            Self::Zh => "开始播放",
+            Self::En => "Present",
+        }
+    }
+
+    pub const fn tip_hud_prev(self) -> &'static str {
+        match self {
+            Self::Zh => "上一步",
+            Self::En => "Previous",
+        }
+    }
+
+    pub const fn tip_hud_next(self) -> &'static str {
+        match self {
+            Self::Zh => "下一步",
+            Self::En => "Next",
+        }
+    }
+
+    pub const fn tip_hud_overview(self) -> &'static str {
+        match self {
+            Self::Zh => "全景总览",
+            Self::En => "Overview",
+        }
+    }
+
+    pub const fn tip_hud_chapters(self) -> &'static str {
+        match self {
+            Self::Zh => "章节进度",
+            Self::En => "Chapters",
+        }
+    }
+
+    pub const fn tip_hud_presenter(self) -> &'static str {
+        match self {
+            Self::Zh => "演讲者视图",
+            Self::En => "Presenter View",
+        }
+    }
+
+    pub const fn tip_hud_exit(self) -> &'static str {
+        match self {
+            Self::Zh => "退出播放",
+            Self::En => "Exit",
+        }
+    }
+
+    pub const fn tip_hud_reset_zoom(self) -> &'static str {
+        match self {
+            Self::Zh => "恢复视角",
+            Self::En => "Reset View",
+        }
+    }
+
+    pub const fn order_node_fallback_stat(self) -> &'static str {
+        match self {
+            Self::Zh => "指标卡",
+            Self::En => "Metric",
+        }
+    }
+
+    pub const fn order_node_fallback_bar(self) -> &'static str {
+        match self {
+            Self::Zh => "对比条",
+            Self::En => "Bar Chart",
+        }
+    }
+
+    pub const fn order_node_fallback_stamp(self) -> &'static str {
+        match self {
+            Self::Zh => "印章",
+            Self::En => "Stamp",
+        }
+    }
+
+    pub const fn placeholder_stat_label(self) -> &'static str {
+        match self {
+            Self::Zh => "指标名称（如：渲染帧率）",
+            Self::En => "Metric label (e.g. Frame Rate)",
+        }
+    }
+
+    pub const fn placeholder_stat_value(self) -> &'static str {
+        match self {
+            Self::Zh => "核心数值（如：120 FPS）",
+            Self::En => "Hero value (e.g. 120 FPS)",
+        }
+    }
+
+    pub const fn placeholder_stat_note(self) -> &'static str {
+        match self {
+            Self::Zh => "可选简短补充说明",
+            Self::En => "Optional short footnote",
+        }
+    }
+
+    pub const fn placeholder_bar_title(self) -> &'static str {
+        match self {
+            Self::Zh => "对比标题（可选）",
+            Self::En => "Comparison title (optional)",
+        }
+    }
+
+    pub const fn placeholder_bar_items(self) -> &'static str {
+        match self {
+            Self::Zh => "每行一项：名称: 数值（如 GPUI: 120 FPS）",
+            Self::En => "One per line: Name: Value (e.g. Native: 120 FPS)",
+        }
+    }
+
+    pub const fn placeholder_stamp_text(self) -> &'static str {
+        match self {
+            Self::Zh => "印章短词（如：核心结论）",
+            Self::En => "Short badge (e.g. VERIFIED)",
         }
     }
 }

@@ -15,6 +15,7 @@ pub mod presenter;
 pub mod settings_window;
 pub mod text_field;
 pub mod thumbnail;
+pub mod tooltip;
 pub mod welcome;
 
 pub use app_state::{

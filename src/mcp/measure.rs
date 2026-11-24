@@ -105,6 +105,8 @@ pub(super) fn build_node_from_input(
         "text" => (
             NodeContent::Text {
                 size: spec.size.unwrap_or(TextSize::M),
+                surface: spec.surface.unwrap_or_default(),
+                align: spec.align.unwrap_or_default(),
                 markdown: spec.markdown.clone().unwrap_or_default(),
             },
             template.default_text_style.clone(),
@@ -140,12 +142,37 @@ pub(super) fn build_node_from_input(
                 NodeContent::Image {
                     asset: asset_key,
                     crop: None,
+                    frame: spec.frame.unwrap_or_default(),
                     markdown: spec.markdown.clone().unwrap_or_default(),
                 },
                 template.default_image_style.clone(),
                 0.0,
             )
         }
+        "stat" => (
+            NodeContent::Stat {
+                label: spec.label.clone().unwrap_or_default(),
+                value: spec.value.clone().unwrap_or_default(),
+                note: spec.note.clone().unwrap_or_default(),
+            },
+            template.default_text_style.clone(),
+            0.0,
+        ),
+        "bar" => (
+            NodeContent::Bar {
+                title: spec.title.clone().unwrap_or_default(),
+                items: spec.items.clone().unwrap_or_default(),
+            },
+            template.default_text_style.clone(),
+            0.0,
+        ),
+        "stamp" => (
+            NodeContent::Stamp {
+                text: spec.text.clone().unwrap_or_default(),
+            },
+            StyleId::accent(),
+            -4.0,
+        ),
         other => return Err(format!("不支持的卡片类型 kind: {other}")),
     };
 
@@ -157,10 +184,15 @@ pub(super) fn build_node_from_input(
         default_style
     };
 
+    let min_w = if matches!(content, NodeContent::Stamp { .. }) {
+        80.0
+    } else {
+        120.0
+    };
     let w = spec
         .w
         .unwrap_or_else(|| default_node_width(&content))
-        .max(120.0);
+        .max(min_w);
 
     Ok(Node {
         id: NodeId::new(),
@@ -360,12 +392,19 @@ pub(super) fn measure_node_height_accurate(
 ) -> f32 {
     #[cfg(target_os = "macos")]
     {
+        use crate::platform::{TextRasterSpec, measure_text_block};
         let content_h = match &node.content {
-            NodeContent::Text { size, markdown } => {
+            NodeContent::Text {
+                size,
+                surface,
+                markdown,
+                ..
+            } => {
                 let m = &template.text_metrics;
                 let preset = m.preset(*size);
-                let inner_w = (node.w - preset.padding * 2.0).max(20.0);
-                preset.padding * 2.0
+                let (pad_l, pad_r, pad_y) = surface.paddings(preset.padding);
+                let inner_w = (node.w - pad_l - pad_r).max(20.0);
+                pad_y * 2.0
                     + measure_markdown_coretext(
                         markdown,
                         inner_w,
@@ -401,10 +440,17 @@ pub(super) fn measure_node_height_accurate(
                         tm.list_number_width + tm.list_number_gap,
                     )
             }
-            NodeContent::Image { asset, markdown, .. } => {
+            NodeContent::Image {
+                asset,
+                frame,
+                markdown,
+                ..
+            } => {
                 let m = &template.image_metrics;
                 let tm = &template.text_metrics;
-                let inner_w = (node.w - m.padding * 2.0).max(20.0);
+                let (pad_x, top_y, _, _, _) =
+                    frame.geometry(m.padding, 12.0, m.image_radius, false);
+                let inner_w = (node.w - pad_x * 2.0).max(20.0);
                 let dims = asset.as_deref().and_then(|k| image_dims.get(k).copied());
                 let img_h = match dims {
                     Some((iw, ih)) if iw > 0 && ih > 0 => {
@@ -426,18 +472,152 @@ pub(super) fn measure_node_height_accurate(
                     4.0,
                     22.0,
                 );
-                let meta_h = if md_h > 0.0 {
+                let has_caption = md_h > 0.0;
+                let (_, _, bottom_pad, _, _) =
+                    frame.geometry(m.padding, 12.0, m.image_radius, has_caption);
+                let meta_h = if has_caption {
                     m.block_gap + md_h + 4.0
                 } else {
                     0.0
                 };
-                m.padding * 2.0 + img_h + meta_h
+                top_y + img_h + meta_h + bottom_pad
             }
             NodeContent::Code { .. } => {
                 return estimate_node_height(node, None);
             }
+            NodeContent::Stat { label, value, note } => {
+                let pad_x = 26.0_f32;
+                let pad_y = 22.0_f32;
+                let inner_w = (node.w.max(120.0) - pad_x * 2.0).max(60.0);
+                let mut y = pad_y;
+                if !label.trim().is_empty() {
+                    let (_, h) = measure_text_block(&TextRasterSpec {
+                        text: label.trim(),
+                        mono: false,
+                        font_size: 13.0,
+                        font_weight: 600.0,
+                        line_height: 13.0 * 1.35,
+                        color: [0.0; 4],
+                        max_width: Some(inner_w),
+                        spans: &[],
+                        scale: 2.0,
+                    });
+                    y += h + 8.0;
+                }
+                let val_t = if value.trim().is_empty() { "—" } else { value.trim() };
+                let val_sz = crate::model::stat_value_font_size(val_t, node.w.max(120.0));
+                let (_, vh) = measure_text_block(&TextRasterSpec {
+                    text: val_t,
+                    mono: false,
+                    font_size: val_sz,
+                    font_weight: 700.0,
+                    line_height: val_sz * 1.08,
+                    color: [0.0; 4],
+                    max_width: Some(inner_w),
+                    spans: &[],
+                    scale: 2.0,
+                });
+                y += vh;
+                if !note.trim().is_empty() {
+                    y += 10.0;
+                    let (_, nh) = measure_text_block(&TextRasterSpec {
+                        text: note.trim(),
+                        mono: false,
+                        font_size: 13.5,
+                        font_weight: 400.0,
+                        line_height: 13.5 * 1.45,
+                        color: [0.0; 4],
+                        max_width: Some(inner_w),
+                        spans: &[],
+                        scale: 2.0,
+                    });
+                    y += nh;
+                }
+                y + pad_y
+            }
+            NodeContent::Bar { title, items } => {
+                let pad_x = 24.0_f32;
+                let pad_y = 22.0_f32;
+                let inner_w = (node.w.max(120.0) - pad_x * 2.0).max(80.0);
+                let mut y = pad_y;
+                if !title.trim().is_empty() {
+                    let (_, th) = measure_text_block(&TextRasterSpec {
+                        text: title.trim(),
+                        mono: false,
+                        font_size: 16.0,
+                        font_weight: 600.0,
+                        line_height: 16.0 * 1.35,
+                        color: [0.0; 4],
+                        max_width: Some(inner_w),
+                        spans: &[],
+                        scale: 2.0,
+                    });
+                    y += th + 14.0;
+                }
+                if items.is_empty() {
+                    y += 34.0;
+                } else {
+                    for (idx, item) in items.iter().enumerate() {
+                        if idx > 0 {
+                            y += 12.0;
+                        }
+                        let disp = item.display_text();
+                        let (dw, dh) = measure_text_block(&TextRasterSpec {
+                            text: &disp,
+                            mono: false,
+                            font_size: 13.0,
+                            font_weight: 600.0,
+                            line_height: 13.0 * 1.35,
+                            color: [0.0; 4],
+                            max_width: None,
+                            spans: &[],
+                            scale: 2.0,
+                        });
+                        let lbl_max = (inner_w - dw - 10.0).max(40.0);
+                        let lh = if item.label.trim().is_empty() {
+                            13.5 * 1.35
+                        } else {
+                            measure_text_block(&TextRasterSpec {
+                                text: item.label.trim(),
+                                mono: false,
+                                font_size: 13.5,
+                                font_weight: 500.0,
+                                line_height: 13.5 * 1.35,
+                                color: [0.0; 4],
+                                max_width: Some(lbl_max),
+                                spans: &[],
+                                scale: 2.0,
+                            })
+                            .1
+                        };
+                        y += lh.max(dh) + 6.0 + 10.0;
+                    }
+                }
+                y + pad_y
+            }
+            NodeContent::Stamp { text } => {
+                let pad_x = 18.0_f32;
+                let pad_y = 9.5_f32;
+                let inner_w = (node.w.max(80.0) - pad_x * 2.0).max(40.0);
+                let label = if text.trim().is_empty() { "STAMP" } else { text.trim() };
+                let (_, th) = measure_text_block(&TextRasterSpec {
+                    text: label,
+                    mono: false,
+                    font_size: 14.5,
+                    font_weight: 700.0,
+                    line_height: 14.5 * 1.25,
+                    color: [0.0; 4],
+                    max_width: Some(inner_w),
+                    spans: &[],
+                    scale: 2.0,
+                });
+                pad_y * 2.0 + th
+            }
         };
-        content_h.ceil().max(node.min_h).max(60.0)
+        content_h
+            .ceil()
+            .max(node.min_h)
+            .max(min_node_height_floor(&node.content))
     }
     #[cfg(not(target_os = "macos"))]
     {

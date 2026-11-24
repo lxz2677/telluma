@@ -259,6 +259,9 @@ pub fn step_display_title(board: &Board, step_idx: usize) -> String {
                     lang.display_name().to_string()
                 }
             }
+            NodeContent::Stat { .. } | NodeContent::Bar { .. } | NodeContent::Stamp { .. } => {
+                node.display_name()
+            }
         };
         if !candidate.is_empty() {
             return truncate_chars(&candidate, 40);

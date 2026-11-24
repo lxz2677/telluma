@@ -194,20 +194,6 @@ impl Render for CanvasView {
                     (1.0, 0.0, None, 0.0)
                 };
 
-            let Some(baked) = self
-                .card_cache
-                .get_or_bake_card(
-                    node,
-                    tier,
-                    &self.template,
-                    &self.highlight_cache,
-                    &self.image_dims,
-                )
-                .cloned()
-            else {
-                continue;
-            };
-
             let image_overlay = match &node.content {
                 NodeContent::Image {
                     asset: Some(key), ..
@@ -216,6 +202,21 @@ impl Render for CanvasView {
                     .get(key)
                     .map(|d| (d.image.clone(), d.pixel_w, d.pixel_h)),
                 _ => None,
+            };
+
+            let Some(baked) = self
+                .card_cache
+                .get_or_bake_card(
+                    node,
+                    tier,
+                    &self.template,
+                    &self.highlight_cache,
+                    &self.image_dims,
+                    image_overlay.as_ref().map(|(img, _, _)| img),
+                )
+                .cloned()
+            else {
+                continue;
             };
 
             let selected = !is_playing
@@ -415,6 +416,7 @@ impl Render for CanvasView {
                 let trect = *self.node_rects_cache.get(&tid)?;
                 let radius = match tnode.content {
                     NodeContent::Code { .. } => self.template.code_theme.outer_radius,
+                    NodeContent::Stamp { .. } => (trect.h * 0.5).min(22.0),
                     _ => self.template.card_style(&tnode.style).radius,
                 };
                 Some((trect, tnode.rotation, radius))
@@ -735,6 +737,7 @@ impl Render for CanvasView {
                 let has_chapters = board.has_effective_chapters();
                 let progress_visible = board.has_visible_progress();
                 let presenter_open = self.presenter_window.is_some();
+                let lang = current_lang(cx);
 
                 let hud = render_play_hud(
                     &play.player,
@@ -745,6 +748,7 @@ impl Render for CanvasView {
                     zoom_percent,
                     hud_op,
                     &self.ui_theme,
+                    lang,
                     &self.template,
                     HudCallbacks {
                         on_prev: Box::new(move |window, cx| {
@@ -816,6 +820,7 @@ impl Render for CanvasView {
             let can_undo = self.store.can_undo();
             let can_redo = self.store.can_redo();
             let ui = self.ui_theme;
+            let lang = current_lang(cx);
             let hover_bg = ui.hover;
             let pill_shadow = vec![BoxShadow {
                 color: gpui::black().opacity(0.06),
@@ -852,7 +857,7 @@ impl Render for CanvasView {
                             this.start_title_rename(window, cx);
                         }),
                     )
-                    .child(self.doc_session.display_title_for(current_lang(cx)))
+                    .child(self.doc_session.display_title_for(lang))
                     .into_any_element()
             };
 
@@ -909,6 +914,7 @@ impl Render for CanvasView {
                                         .when(can_undo, |el| {
                                             el.hover(move |s| s.bg(hover_bg))
                                         })
+                                        .tooltip(hover_tooltip(lang.tip_undo(), Some("⌘Z"), ui))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -936,6 +942,7 @@ impl Render for CanvasView {
                                         .when(can_redo, |el| {
                                             el.hover(move |s| s.bg(hover_bg))
                                         })
+                                        .tooltip(hover_tooltip(lang.tip_redo(), Some("⇧⌘Z"), ui))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -969,6 +976,7 @@ impl Render for CanvasView {
                                         .justify_center()
                                         .cursor(CursorStyle::PointingHand)
                                         .hover(move |s| s.bg(hover_bg))
+                                        .tooltip(hover_tooltip(lang.tip_zoom_out(), Some("⌘-"), ui))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -992,6 +1000,7 @@ impl Render for CanvasView {
                                         .text_color(ui.text_2)
                                         .cursor(CursorStyle::PointingHand)
                                         .hover(move |s| s.bg(hover_bg))
+                                        .tooltip(hover_tooltip(lang.tip_zoom_fit(), Some("⇧1"), ui))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -1012,6 +1021,7 @@ impl Render for CanvasView {
                                         .justify_center()
                                         .cursor(CursorStyle::PointingHand)
                                         .hover(move |s| s.bg(hover_bg))
+                                        .tooltip(hover_tooltip(lang.tip_zoom_in(), Some("⌘+"), ui))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, window, cx| {
@@ -1038,6 +1048,11 @@ impl Render for CanvasView {
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(move |s| s.bg(hover_bg))
+                                .tooltip(hover_tooltip(
+                                    lang.tip_toggle_appearance(ui.is_dark()),
+                                    None,
+                                    ui,
+                                ))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                     toggle_app_appearance(cx);
@@ -1064,6 +1079,7 @@ impl Render for CanvasView {
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(move |s| s.bg(hover_bg))
+                                .tooltip(hover_tooltip(lang.tip_settings(), Some("⌘,"), ui))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                     open_settings_window(SettingsTab::General, cx);
@@ -1095,6 +1111,7 @@ impl Render for CanvasView {
                                     CursorStyle::Arrow
                                 })
                                 .when(can_play, |el| el.hover(move |s| s.bg(accent.opacity(0.88))))
+                                .tooltip(hover_tooltip(lang.tip_play_start(), Some("⌘↩"), ui))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
@@ -1113,13 +1130,24 @@ impl Render for CanvasView {
                 TOOL_STRIP_LEFT_CLOSED
             };
             let weak_tool = cx.entity().downgrade();
+            let weak_widgets = cx.entity().downgrade();
             root = root.child(render_tool_strip(
                 self.editor.tool,
+                self.widgets_popover_open,
                 tool_strip_left,
                 &self.ui_theme,
+                lang,
                 move |tool, _window, cx| {
                     let _ = weak_tool.update(cx, |view, cx| {
                         view.set_edit_tool(tool, cx);
+                    });
+                },
+                move |_window, cx| {
+                    let _ = weak_widgets.update(cx, |view, cx| {
+                        view.active_menu = None;
+                        view.signature_popover_open = false;
+                        view.widgets_popover_open = !view.widgets_popover_open;
+                        cx.notify();
                     });
                 },
             ));

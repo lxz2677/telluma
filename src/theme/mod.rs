@@ -9,7 +9,8 @@ use gpui::{Hsla, rgb};
 
 pub use template::{
     CardStyleDef, CodeColors, CodeTheme, FontStack, FrameStyleDef, ImageMetrics, MotionTokens,
-    ProgressBarTheme, StickyMetrics, Template, TextMetrics, TextPresetMetrics,
+    ProgressBarTheme, ResolvedSurfaceStyle, StickyMetrics, Template, TextMetrics,
+    TextPresetMetrics,
 };
 pub use ui::UiTheme;
 

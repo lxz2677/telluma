@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     Board, FreeContent, FreeId, MarkdownBlock, Node, NodeContent, NodeId, TextSize,
-    parse_card_markdown,
+    parse_card_markdown, stat_value_font_size,
 };
 
 use super::camera::Rect;
@@ -99,21 +99,52 @@ pub fn default_node_width(content: &NodeContent) -> f32 {
             let ln_w = if *line_numbers { 28.0 } else { 0.0 };
             (max_cols * 9.8 + 76.0 + ln_w).clamp(420.0, 620.0).round()
         }
+        NodeContent::Stat { value, .. } => {
+            let chars = value.trim().chars().count();
+            if chars >= 9 { 300.0 } else { 260.0 }
+        }
+        NodeContent::Bar { .. } => 380.0,
+        NodeContent::Stamp { text } => {
+            let text_w: f32 = text
+                .trim()
+                .chars()
+                .map(|c| if c.is_ascii() { 10.0_f32 } else { 15.5_f32 })
+                .sum();
+            (text_w + 42.0).clamp(112.0, 260.0).round()
+        }
+    }
+}
+
+/// Minimum height floor in world pixels for a card's content type (allows compact pill stamps).
+pub fn min_node_height_floor(content: &NodeContent) -> f32 {
+    match content {
+        NodeContent::Stamp { .. } => 36.0,
+        _ => 60.0,
     }
 }
 
 /// 纯逻辑兜底估算卡片高度（无需 CoreText/GPUI；macOS MCP 运行时可注入 CoreText 精确测高）。
 pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 {
-    let w = node.w.max(120.0);
+    let min_w = match node.content {
+        NodeContent::Stamp { .. } => 80.0,
+        _ => 120.0,
+    };
+    let w = node.w.max(min_w);
     let content_h = match &node.content {
-        NodeContent::Text { size, markdown } => {
-            let (pad, title_sz, body_sz) = match size {
+        NodeContent::Text {
+            size,
+            surface,
+            markdown,
+            ..
+        } => {
+            let (base_pad, title_sz, body_sz) = match size {
                 TextSize::S => (28.0, 24.0, 15.0),
                 TextSize::M => (32.0, 32.0, 18.0),
                 TextSize::L => (40.0, 52.0, 20.0),
             };
-            let inner_w = (w - pad * 2.0).max(40.0);
-            pad * 2.0
+            let (pad_l, pad_r, pad_y) = surface.paddings(base_pad);
+            let inner_w = (w - pad_l - pad_r).max(40.0);
+            pad_y * 2.0
                 + estimate_markdown_height(markdown, inner_w, title_sz, 1.18, body_sz, 1.55, 14.0, 10.0)
         }
         NodeContent::Sticky { markdown } => {
@@ -122,18 +153,22 @@ pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 
             pad * 2.0
                 + estimate_markdown_height(markdown, inner_w, 26.0, 1.4, 16.0, 1.5, 12.0, 6.0)
         }
-        NodeContent::Image { markdown, .. } => {
-            let pad = 14.0;
-            let inner_w = (w - pad * 2.0).max(40.0);
+        NodeContent::Image {
+            frame, markdown, ..
+        } => {
+            let base_pad = 14.0;
+            let (pad_x, top_y, _, _, _) = frame.geometry(base_pad, 14.0, 10.0, false);
+            let inner_w = (w - pad_x * 2.0).max(40.0);
             let img_h = match image_dims {
                 Some((iw, ih)) if iw > 0 && ih > 0 => {
                     (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
                 }
                 _ => 236.0,
             };
+            let caption_w = (inner_w - 12.0).max(40.0);
             let md_h = estimate_markdown_height(
                 markdown,
-                (inner_w - 12.0).max(40.0),
+                caption_w,
                 18.0,
                 1.35,
                 14.0,
@@ -141,8 +176,10 @@ pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 
                 5.0,
                 4.0,
             );
-            let meta_h = if md_h > 0.0 { 10.0 + md_h + 4.0 } else { 0.0 };
-            pad * 2.0 + img_h + meta_h
+            let has_caption = md_h > 0.0;
+            let (_, _, bottom_pad, _, _) = frame.geometry(base_pad, 14.0, 10.0, has_caption);
+            let meta_h = if has_caption { 10.0 + md_h + 4.0 } else { 0.0 };
+            top_y + img_h + meta_h + bottom_pad
         }
         NodeContent::Code { code, .. } => {
             let lines = code.split('\n').count().max(1) as f32;
@@ -151,8 +188,47 @@ pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 
             let box_h = 32.0 + lines * line_h + (lines - 1.0).max(0.0) * 2.0;
             box_y + box_h + 14.0
         }
+        NodeContent::Stat { label, value, note } => {
+            let pad_x = 26.0;
+            let pad_y = 22.0;
+            let inner_w = (w - pad_x * 2.0).max(60.0);
+            let mut h = pad_y * 2.0;
+            if !label.trim().is_empty() {
+                h += estimate_wrapped_lines(label.trim(), inner_w, 13.0) * (13.0 * 1.35) + 8.0;
+            }
+            let val_sz = stat_value_font_size(value, w);
+            let val_text = if value.trim().is_empty() { "0" } else { value.trim() };
+            h += estimate_wrapped_lines(val_text, inner_w, val_sz) * (val_sz * 1.08);
+            if !note.trim().is_empty() {
+                h += 10.0 + estimate_wrapped_lines(note.trim(), inner_w, 13.5) * (13.5 * 1.45);
+            }
+            h
+        }
+        NodeContent::Bar { title, items } => {
+            let pad_x = 24.0;
+            let pad_y = 22.0;
+            let inner_w = (w - pad_x * 2.0).max(80.0);
+            let mut h = pad_y * 2.0;
+            if !title.trim().is_empty() {
+                h += estimate_wrapped_lines(title.trim(), inner_w, 16.0) * (16.0 * 1.35) + 14.0;
+            }
+            let rows = items.len().max(1) as f32;
+            let row_h = 13.5 * 1.35 + 6.0 + 10.0;
+            h += rows * row_h + (rows - 1.0).max(0.0) * 12.0;
+            h
+        }
+        NodeContent::Stamp { text } => {
+            let pad_x = 18.0;
+            let pad_y = 9.5;
+            let inner_w = (w - pad_x * 2.0).max(40.0);
+            let label = if text.trim().is_empty() { "STAMP" } else { text.trim() };
+            pad_y * 2.0 + estimate_wrapped_lines(label, inner_w, 14.5) * (14.5 * 1.25)
+        }
     };
-    content_h.ceil().max(node.min_h).max(60.0)
+    content_h
+        .ceil()
+        .max(node.min_h)
+        .max(min_node_height_floor(&node.content))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -306,7 +382,7 @@ where
     let heights: HashMap<NodeId, f32> = board
         .nodes
         .iter()
-        .map(|n| (n.id, measure_height(n).max(60.0)))
+        .map(|n| (n.id, measure_height(n).max(min_node_height_floor(&n.content))))
         .collect();
 
     if mode != LayoutMode::Manual && !board.nodes.is_empty() {
@@ -826,6 +902,8 @@ mod tests {
     fn make_text_node(idx: u128, md: &str, size: TextSize) -> Node {
         let content = NodeContent::Text {
             size,
+            surface: crate::model::CardSurface::Solid,
+            align: crate::model::TextAlign::Left,
             markdown: md.into(),
         };
         let w = default_node_width(&content);

@@ -6,8 +6,9 @@
 use crate::i18n::Lang;
 
 use super::{
-    BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, CodeLang, Edge, EdgeId, FreeContent,
-    FreeElement, FreeId, Node, NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextSize,
+    BOARD_VERSION, Board, CanvasSignature, CardSurface, Chapter, ChapterId, CodeLang, Edge, EdgeId,
+    FreeContent, FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, ShapeKind, Side,
+    StyleId, TemplateId, TextAlign, TextSize,
 };
 
 /// Build a deterministic node ID from the spec index (`0..=10`).
@@ -236,6 +237,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_welcome.into(),
             },
         },
@@ -265,6 +268,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_step1.into(),
             },
         },
@@ -280,6 +285,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_step2.into(),
             },
         },
@@ -295,6 +302,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_step3.into(),
             },
         },
@@ -310,6 +319,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_play.into(),
             },
         },
@@ -343,6 +354,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_creator.into(),
             },
         },
@@ -358,6 +371,8 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: md_cta.into(),
             },
         },
@@ -522,6 +537,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::L,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 # AI Agent
 # 是怎么工作的？
@@ -558,6 +575,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 > 大脑
 # 大模型负责「想」
@@ -579,6 +598,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 > 手脚
 # 工具负责「做」
@@ -602,6 +623,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::S,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 > 记忆
 # 上下文负责「记」
@@ -621,6 +644,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 > 核心 · 循环
 # 思考 → 行动 → 观察
@@ -644,6 +669,7 @@ pub fn sample_board() -> Board {
             content: NodeContent::Image {
                 asset: None,
                 crop: None,
+                frame: ImageFrame::None,
                 markdown: "\
 # 举个例子：让它修一个 bug
 读报错 → 改代码 → 跑测试 → 再看结果"
@@ -716,6 +742,8 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: "\
 > 一句话总结
 # Agent =

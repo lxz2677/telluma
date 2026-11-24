@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
-    Board, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent, FreeElement, FreeId,
-    Node, NodeContent, NodeId, Side, StyleId, TextSize,
+    BarItem, Board, CardSurface, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent,
+    FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, Side, StyleId, TextAlign, TextSize,
+    format_bar_lines,
 };
 
 use super::camera::{Point2, Rect};
@@ -131,6 +132,23 @@ pub fn extract_clipboard_payload(
             | NodeContent::Sticky { markdown }
             | NodeContent::Image { markdown, .. } => markdown.trim().to_string(),
             NodeContent::Code { code, .. } => code.trim().to_string(),
+            NodeContent::Stat { label, value, note } => [label.trim(), value.trim(), note.trim()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            NodeContent::Bar { title, items } => {
+                let mut parts = Vec::new();
+                if !title.trim().is_empty() {
+                    parts.push(title.trim().to_string());
+                }
+                let lines = format_bar_lines(items);
+                if !lines.is_empty() {
+                    parts.push(lines);
+                }
+                parts.join("\n")
+            }
+            NodeContent::Stamp { text } => text.trim().to_string(),
         };
         if !piece.is_empty() {
             text_parts.push(piece);
@@ -454,6 +472,64 @@ impl BoardStore {
         });
     }
 
+    /// Change the visual surface style (`Solid` / `Outline` / `Plain` / `Callout`) of a text card.
+    pub fn set_text_surface(&mut self, id: NodeId, surface: CardSurface) {
+        self.mutate(|board| {
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id)
+                && let NodeContent::Text { surface: slot, .. } = &mut node.content
+            {
+                *slot = surface;
+                // Trim factory default 160px box floor when switching to frameless/strip surfaces
+                // so bare headlines and 1-line callouts hug their text cleanly.
+                if matches!(surface, CardSurface::Plain | CardSurface::Callout)
+                    && node.min_h <= 165.0
+                {
+                    node.min_h = 0.0;
+                }
+            }
+        });
+    }
+
+    /// Change the horizontal text alignment (`Left` / `Center`) of a text card.
+    pub fn set_text_align(&mut self, id: NodeId, align: TextAlign) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Text { align: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = align;
+            }
+        });
+    }
+
+    /// Change the decorative frame style (`None` / `Window` / `Polaroid`) of an image card.
+    pub fn set_image_frame(&mut self, id: NodeId, frame: ImageFrame) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Image { frame: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = frame;
+            }
+        });
+    }
+
+    /// Set a card's rotation angle in degrees (clamped to `-45.0..=45.0`).
+    pub fn set_node_rotation(&mut self, id: NodeId, rotation_deg: f32) {
+        let clamped = if rotation_deg.is_finite() {
+            rotation_deg.clamp(-45.0, 45.0)
+        } else {
+            0.0
+        };
+        self.mutate(|board| {
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
+                node.rotation = clamped;
+            }
+        });
+    }
+
     /// Change the programming language of a code block.
     pub fn set_code_lang(&mut self, id: NodeId, lang: CodeLang) {
         self.mutate(|board| {
@@ -493,8 +569,62 @@ impl BoardStore {
                     | NodeContent::Image { markdown: slot, .. } => {
                         *slot = markdown;
                     }
-                    NodeContent::Code { .. } => {}
+                    NodeContent::Code { .. }
+                    | NodeContent::Stat { .. }
+                    | NodeContent::Bar { .. }
+                    | NodeContent::Stamp { .. } => {}
                 }
+            }
+        });
+    }
+
+    /// Update the fields of a `Stat` hero metric card (undoable).
+    pub fn set_stat_fields(&mut self, id: NodeId, label: String, value: String, note: String) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content:
+                    NodeContent::Stat {
+                        label: l,
+                        value: v,
+                        note: n,
+                    },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *l = label;
+                *v = value;
+                *n = note;
+            }
+        });
+    }
+
+    /// Update the title and proportional comparison items of a `Bar` card (undoable).
+    pub fn set_bar_fields(&mut self, id: NodeId, title: String, items: Vec<BarItem>) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content:
+                    NodeContent::Bar {
+                        title: t,
+                        items: slot,
+                    },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *t = title;
+                *slot = items;
+            }
+        });
+    }
+
+    /// Update the badge text of a `Stamp` sticker card (undoable).
+    pub fn set_stamp_text(&mut self, id: NodeId, text: String) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Stamp { text: slot },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = text;
             }
         });
     }
@@ -1807,6 +1937,8 @@ mod tests {
             group_id: None,
             content: NodeContent::Text {
                 size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
                 markdown: format!("# {title}"),
             },
         }
@@ -2271,6 +2403,7 @@ mod tests {
             content: NodeContent::Image {
                 asset: Some(img_key.clone()),
                 crop: None,
+                frame: ImageFrame::None,
                 markdown: "截图说明".into(),
             },
         });
@@ -2406,5 +2539,138 @@ mod tests {
         assert!(json_with_notes.contains("step_notes"));
         let decoded = Board::from_json_str(&json_with_notes).unwrap();
         assert_eq!(decoded.step_note(0), store.board().step_note(0));
+    }
+
+    #[test]
+    fn card_surface_align_frame_and_rotation_support_undo_redo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let t_id = store.add_node(make_text_node("标题"));
+        let i_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 500.0,
+            y: 0.0,
+            w: 420.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Image {
+                asset: None,
+                crop: None,
+                frame: ImageFrame::None,
+                markdown: String::new(),
+            },
+        });
+
+        store.set_text_surface(t_id, CardSurface::Plain);
+        store.set_text_align(t_id, TextAlign::Center);
+        store.set_image_frame(i_id, ImageFrame::Window);
+        store.set_node_rotation(t_id, -2.5);
+
+        assert!(matches!(
+            store.board().node(t_id).unwrap().content,
+            NodeContent::Text {
+                surface: CardSurface::Plain,
+                align: TextAlign::Center,
+                ..
+            }
+        ));
+        assert!((store.board().node(t_id).unwrap().rotation - (-2.5)).abs() < 1e-5);
+        assert!(matches!(
+            store.board().node(i_id).unwrap().content,
+            NodeContent::Image {
+                frame: ImageFrame::Window,
+                ..
+            }
+        ));
+
+        assert!(store.undo());
+        assert_eq!(store.board().node(t_id).unwrap().rotation, 0.0);
+        assert!(store.undo());
+        assert!(matches!(
+            store.board().node(i_id).unwrap().content,
+            NodeContent::Image {
+                frame: ImageFrame::None,
+                ..
+            }
+        ));
+        assert!(store.redo());
+        assert!(matches!(
+            store.board().node(i_id).unwrap().content,
+            NodeContent::Image {
+                frame: ImageFrame::Window,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stat_bar_and_stamp_mutations_are_undoable() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let s_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 260.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Stat {
+                label: "指标".into(),
+                value: "10x".into(),
+                note: String::new(),
+            },
+        });
+        let b_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 320.0,
+            y: 0.0,
+            w: 380.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Bar {
+                title: "对比".into(),
+                items: vec![],
+            },
+        });
+        let st_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 740.0,
+            y: 0.0,
+            w: 156.0,
+            min_h: 0.0,
+            rotation: -4.0,
+            style: StyleId::accent(),
+            group_id: None,
+            content: NodeContent::Stamp {
+                text: "草稿".into(),
+            },
+        });
+
+        store.set_stat_fields(s_id, "帧率".into(), "120 FPS".into(), "Metal".into());
+        store.set_bar_fields(
+            b_id,
+            "速度".into(),
+            vec![BarItem {
+                label: "A".into(),
+                value: 100.0,
+                display: "100".into(),
+            }],
+        );
+        store.set_stamp_text(st_id, "已发布".into());
+
+        assert_eq!(store.board().node(s_id).unwrap().display_name(), "120 FPS · 帧率");
+        assert_eq!(store.board().node(b_id).unwrap().display_name(), "速度");
+        assert_eq!(store.board().node(st_id).unwrap().display_name(), "已发布");
+
+        assert!(store.undo());
+        assert_eq!(store.board().node(st_id).unwrap().display_name(), "草稿");
+        assert!(store.undo());
+        assert_eq!(store.board().node(b_id).unwrap().display_name(), "对比");
+        assert!(store.undo());
+        assert_eq!(store.board().node(s_id).unwrap().display_name(), "10x · 指标");
     }
 }

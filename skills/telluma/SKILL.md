@@ -73,14 +73,22 @@ When calling `create_board`:
 - **Cut hollow buzzwords**: Avoid generic filler ("赋能 / 闭环 / 全面升级 / 降本增效 / 深度解析", "seamlessly / leverage / empower / paradigm shift"). Replace abstractions with concrete nouns, real trade-offs, exact numbers, or specific system behavior.
 - **One idea per card**: Keep every card scannable in 2–3 seconds (aim for ≤ 20 Chinese characters or ≤ 12 English words per bullet; scale total card count naturally to the topic rather than padding or cramming).
 
-### 3. Use Card Types & Extended Markdown Purposefully
-- `text` cards support: `> eyebrow`, `# H1`, `## H2`, `### H3`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, 2-level lists (`- ` / `  - `, `1. ` / `  1. `, `- [ ]` / `  - [x]` indented by 2 spaces or a Tab, freely mixable), `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
+### 3. Use Card Types, Surfaces, Frames & Extended Markdown Purposefully
+- `text` cards support:
+  - **`surface`**: `"solid"` *(default filled card)*, `"outline"` *(transparent wireframe border for light contrast or secondary context)*, `"plain"` *(frameless bare typography directly on the canvas with zero play-mode box ring—great for bold chapter openers, bare thesis statements, or floating callouts)*, and `"callout"` *(soft tinted takeaway strip with a crisp 4px left accent bar for conclusions, rules, or warnings)*.
+  - **`align`**: `"left"` *(default)* or `"center"` *(centers eyebrows, headings, and paragraphs—great for cover titles, quotes, or frameless `plain` headlines)*.
+  - **Markdown**: `> eyebrow`, `# H1`, `## H2`, `### H3`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, 2-level lists (`- ` / `  - `, `1. ` / `  1. `, `- [ ]` / `  - [x]` indented by 2 spaces or a Tab, freely mixable), `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
   - Bare `https://...` URLs and Markdown links render cleanly as clickable compact pill badges—great for citing docs, repos, papers, or demos without ugly URL walls.
   - Use `==highlight==` sparingly on the single phrase that matters most (3–5 words).
   - Use `~~old approach~~` beside the new approach for instant contrast.
 - `sticky` cards: Sharp questions, memorable quotes, or side-channel callouts (1–2 per board).
 - `code` cards: Keep to **5–12 focused lines** with accurate `lang` (`python`, `typescript`, `javascript`, `rust`, `shell`, `json`), `title`, and `file`.
-- `image` cards: Pass `image_path` to embed local images cleanly inside `.telluma` (and `edit_board.update_nodes.image_path` to swap images later).
+- `image` cards: Pass `image_path` to embed local images cleanly inside `.telluma` (and `edit_board.update_nodes.image_path` to swap images later), plus optional **`frame`**: `"none"` *(default)*, `"window"` *(minimal macOS 3-dot window header for UI screenshots & web demos)*, or `"polaroid"` *(warm instant-photo paper frame for storytelling photos & tangible artifacts)*.
+- **Atomic mini-cards** *(mix with text/code/image cards to break visual monotony—never replace prose with walls of fake KPIs)*:
+  - `stat` *(Metric Card)*: `label` (eyebrow) + `value` (hero tabular figure like `"120 FPS"`, `"3.2×"`, `"99.8%"`) + optional short `note`. Ideal for spotlighting 1–3 genuine benchmark or impact figures.
+  - `bar` *(Minimal Comparison Bar)*: `title` + `items: [{ label, value, display? }]` (2–5 rows auto-normalized to the max value, highlighting the leader). Far scannier than a bullet list whenever comparing benchmarks, proportions, or latency.
+  - `stamp` *(Stamp Badge)*: `text` (short 2–6 character tag like `"核心结论"`, `"VERIFIED"`, `"已踩坑"`), compact micro-tilted pill (`-4°`, default `accent` style, supports all 9 swatches). Use sparingly (1–2 per deck) as a punchy verdict or status stamp.
+- **Subtle micro-tilt (`rotation`)**: Any card can take a gentle tilt like `-2.5` or `2.5` degrees (use sparingly on 1–2 highlights, Polaroids, stamps, or sticky notes so the canvas feels like tactile tabletop objects rather than rigid PowerPoint grids).
 
 ### 4. Restrained Color Semantics (Cards & Frames)
 For the built-in `beige` template (always verify via `list_templates`):

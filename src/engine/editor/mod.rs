@@ -127,6 +127,9 @@ pub enum EditTool {
     Image,
     Code,
     Sticky,
+    Stat,
+    Bar,
+    Stamp,
     Label,
     Frame,
     Shape,
@@ -136,6 +139,11 @@ impl EditTool {
     /// Whether clicking the canvas with this tool places a new element.
     pub const fn is_creation_tool(self) -> bool {
         !matches!(self, Self::Select)
+    }
+
+    /// Whether this tool is one of the compact atomic mini-cards tucked under `+`.
+    pub const fn is_widget_tool(self) -> bool {
+        matches!(self, Self::Stat | Self::Bar | Self::Stamp)
     }
 }
 

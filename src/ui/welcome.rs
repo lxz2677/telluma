@@ -14,7 +14,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::engine::{peek_archive_board, peek_archive_meta};
+use crate::engine::{load_archive, peek_archive_meta};
 use crate::model::{RecentFileEntry, ThemeMode, format_relative_time_for, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
@@ -25,7 +25,7 @@ use super::app_state::{
 };
 use super::icons::{icon_check, icon_close, icon_settings, icon_telluma_logo, icon_trash};
 use super::settings_window::SettingsTab;
-use super::thumbnail::render_board_thumbnail_estimated_png;
+use super::thumbnail::render_board_thumbnail_image;
 
 actions!(welcome, [WelcomeNew, WelcomeOpen]);
 
@@ -120,21 +120,23 @@ impl WelcomeView {
             {
                 continue;
             }
-            let png_bytes = peek_archive_board(&entry.path)
+            let img = load_archive(&entry.path)
                 .ok()
-                .and_then(|board| {
-                    let tpl = Template::resolve(board.template, mode);
-                    render_board_thumbnail_estimated_png(&board, &tpl)
+                .and_then(|archive| {
+                    let tpl = Template::resolve(archive.board.template, mode);
+                    render_board_thumbnail_image(&archive.board, &archive.assets, &tpl)
                 })
                 .or_else(|| {
                     peek_archive_meta(&entry.path)
                         .ok()
                         .and_then(|meta| meta.thumbnail_png)
+                        .and_then(|png_bytes| {
+                            gpui::Image::from_bytes(ImageFormat::Png, png_bytes)
+                                .to_image_data(svg_renderer.clone())
+                                .ok()
+                        })
                 });
-            if let Some(png_bytes) = png_bytes
-                && let Ok(img) = gpui::Image::from_bytes(ImageFormat::Png, png_bytes)
-                    .to_image_data(svg_renderer.clone())
-            {
+            if let Some(img) = img {
                 self.thumbs.insert(
                     entry.path.clone(),
                     (entry.last_opened_epoch_secs, mode, img),

@@ -90,6 +90,26 @@ pub enum DrawOp {
         fill: Option<[f32; 4]>,
         stroke: Option<([f32; 4], f32)>,
     },
+    /// Filled and/or dashed-stroked rounded rectangle (e.g. grouping frames in snapshots).
+    DashedRoundedRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        fill: Option<[f32; 4]>,
+        stroke: ([f32; 4], f32),
+        dash: [f32; 2],
+    },
+    /// Stroked ellipse outline (e.g. foreground ellipse annotations in snapshots).
+    Ellipse {
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        stroke_color: [f32; 4],
+        stroke_width: f32,
+    },
     /// Horizontal divider line.
     HLine {
         x1: f32,
@@ -97,6 +117,50 @@ pub enum DrawOp {
         y: f32,
         color: [f32; 4],
         width: f32,
+    },
+    /// Anti-aliased stroked polyline with rounded caps and joins.
+    Polyline {
+        points: Vec<(f32, f32)>,
+        color: [f32; 4],
+        width: f32,
+    },
+    /// Anti-aliased filled polygon (e.g. notched edge arrowheads).
+    Polygon {
+        points: Vec<(f32, f32)>,
+        fill: [f32; 4],
+    },
+    /// Embedded straight-alpha BGRA8 image drawn with aspect-fit and rounded-corner clipping
+    /// (used when baking rotated image cards into a unified Retina texture).
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        image: Arc<RenderImage>,
+    },
+    /// Raw encoded image bytes (PNG/JPEG/WebP/GIF/BMP) decoded natively via OS ImageIO and drawn
+    /// with aspect-fit + rounded-corner clipping (used by offscreen board snapshot rendering).
+    EncodedImage {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        bytes: Arc<[u8]>,
+    },
+    /// Nested local-coordinate surface transformed cleanly into place with optional soft Gaussian
+    /// drop shadow `(rgba, dy_down, blur, corner_radius)` — lets offscreen board snapshots render
+    /// exact `CardPlan` draw ops at arbitrary zoom & rotation with zero coordinate drift.
+    SubSurface {
+        cx: f32,
+        cy: f32,
+        w: f32,
+        h: f32,
+        scale: f32,
+        rotation_deg: f32,
+        shadow: Option<([f32; 4], f32, f32, f32)>,
+        ops: Vec<DrawOp>,
     },
     /// Styled text block laid out by the native text engine (exact same metrics as [`measure_text_block`]).
     Text {
@@ -196,6 +260,24 @@ pub fn rasterize_surface(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (world_w, world_h, rotation_deg, scale, ops);
+        None
+    }
+}
+
+/// Bake a list of [`DrawOp`]s directly into a Retina PNG byte buffer (`world_w*scale × world_h*scale`).
+pub fn rasterize_surface_png(
+    world_w: f32,
+    world_h: f32,
+    scale: f32,
+    ops: &[DrawOp],
+) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::rasterize_surface_png(world_w, world_h, scale, ops)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (world_w, world_h, scale, ops);
         None
     }
 }

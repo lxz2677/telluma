@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::engine::PlayerState;
+use crate::i18n::Lang;
 use crate::model::PlaybackProgressSnapshot;
 use crate::theme::{Template, UiTheme};
 
@@ -15,6 +16,7 @@ use super::icons::{
     icon_chapter_progress, icon_chevron_left, icon_chevron_right, icon_overview, icon_pencil,
     icon_presenter,
 };
+use super::tooltip::hover_tooltip;
 
 /// Maximum step count that displays individual progress dots in the bottom HUD before collapsing
 /// into a compact progress capsule (prevents overflow on long decks and narrow windows).
@@ -49,6 +51,7 @@ pub fn render_play_hud(
     zoom_percent: i32,
     opacity: f32,
     ui: &UiTheme,
+    ui_lang: Lang,
     template: &Template,
     callbacks: HudCallbacks,
 ) -> AnyElement {
@@ -137,6 +140,7 @@ pub fn render_play_hud(
 
     let hover_bg = ui.hover;
     let pressed_bg = ui.pressed;
+    let tip_ui = *ui;
     let btn_size = 32.0;
     let btn_radius = 7.0;
     let icon_size = 15.0;
@@ -174,6 +178,7 @@ pub fn render_play_hud(
                 })
                 .opacity(if can_prev { 1.0 } else { 0.3 })
                 .when(can_prev, |el| el.hover(move |s| s.bg(hover_bg)))
+                .tooltip(hover_tooltip(ui_lang.tip_hud_prev(), Some("←"), tip_ui))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_prev(window, cx);
@@ -207,6 +212,7 @@ pub fn render_play_hud(
                 .justify_center()
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(hover_tooltip(ui_lang.tip_hud_next(), Some("→"), tip_ui))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_next(window, cx);
@@ -228,6 +234,7 @@ pub fn render_play_hud(
                 .cursor(CursorStyle::PointingHand)
                 .when(player.overview, |el| el.bg(pressed_bg))
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(hover_tooltip(ui_lang.tip_hud_overview(), Some("F"), tip_ui))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_overview(window, cx);
@@ -251,6 +258,7 @@ pub fn render_play_hud(
                     .cursor(CursorStyle::PointingHand)
                     .when(progress_visible, |el| el.bg(pressed_bg))
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(hover_tooltip(ui_lang.tip_hud_chapters(), None, tip_ui))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         on_toggle_progress(window, cx);
@@ -274,6 +282,7 @@ pub fn render_play_hud(
                 .cursor(CursorStyle::PointingHand)
                 .when(presenter_open, |el| el.bg(pressed_bg))
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(hover_tooltip(ui_lang.tip_hud_presenter(), Some("P"), tip_ui))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_toggle_presenter(window, cx);
@@ -295,6 +304,7 @@ pub fn render_play_hud(
                 .justify_center()
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(hover_tooltip(ui_lang.tip_hud_exit(), Some("Esc"), tip_ui))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     on_exit(window, cx);
@@ -322,6 +332,7 @@ pub fn render_play_hud(
         })
         .when(!player.free_camera, |el| el.text_color(ui.text_2))
         .hover(move |s| s.bg(hover_bg))
+        .tooltip(hover_tooltip(ui_lang.tip_hud_reset_zoom(), Some("0"), tip_ui))
         .on_hover(move |hovered, window, cx| on_hover_zoom(*hovered, window, cx))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();

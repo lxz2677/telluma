@@ -1144,6 +1144,7 @@ mod tests {
                 asset: Some(used_key.clone()),
                 markdown: "# 架构图".into(),
                 crop: None,
+                frame: crate::model::ImageFrame::None,
             },
         });
         board.steps.push(vec![img_id]);
