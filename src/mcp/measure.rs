@@ -1,0 +1,480 @@
+//! MCP 节点构造、引用解析与 CoreText 精确测高。
+
+use super::*;
+
+// =============================================================================
+// 内部节点构建与 CoreText 精确测高
+// =============================================================================
+
+pub(super) fn build_node_from_input(
+    spec: &NodeInput,
+    template: &Template,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Result<Node, String> {
+    let (content, default_style, default_rot) = match spec.kind.as_str() {
+        "text" => (
+            NodeContent::Text {
+                size: spec.size.unwrap_or(TextSize::M),
+                markdown: spec.markdown.clone().unwrap_or_default(),
+            },
+            template.default_text_style.clone(),
+            0.0,
+        ),
+        "sticky" => (
+            NodeContent::Sticky {
+                markdown: spec.markdown.clone().unwrap_or_default(),
+            },
+            template.default_sticky_style.clone(),
+            -1.8,
+        ),
+        "code" => (
+            NodeContent::Code {
+                lang: spec.lang.unwrap_or(CodeLang::Python),
+                code: spec.code.clone().unwrap_or_default(),
+                title: spec.title.clone().unwrap_or_default(),
+                file: spec.file.clone().unwrap_or_default(),
+                line_numbers: spec.line_numbers.unwrap_or(true),
+            },
+            StyleId::dark(),
+            0.0,
+        ),
+        "image" => {
+            let asset_key = if let Some(raw_img) = spec.image_path.as_deref()
+                && !raw_img.trim().is_empty()
+            {
+                let img_path = expand_tilde(raw_img);
+                let bytes = fs::read(&img_path)
+                    .map_err(|e| format!("读取本地图片失败 ({raw_img}): {e}"))?;
+                let ext = img_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png");
+                let key = assets.insert_bytes(bytes.clone(), ext);
+                if let Some(dims) = sniff_image_dimensions(&bytes)
+                    .or_else(|| image::image_dimensions(&img_path).ok())
+                {
+                    image_dims.insert(key.clone(), dims);
+                }
+                Some(key)
+            } else {
+                None
+            };
+            (
+                NodeContent::Image {
+                    asset: asset_key,
+                    crop: None,
+                    markdown: spec.markdown.clone().unwrap_or_default(),
+                },
+                template.default_image_style.clone(),
+                0.0,
+            )
+        }
+        other => return Err(format!("不支持的卡片类型 kind: {other}")),
+    };
+
+    let style = if spec.kind == "code" {
+        StyleId::dark()
+    } else if let Some(s) = &spec.style {
+        template.card_style(&StyleId::new(s.clone())).id.clone()
+    } else {
+        default_style
+    };
+
+    let w = spec
+        .w
+        .unwrap_or_else(|| default_node_width(&content))
+        .max(120.0);
+
+    Ok(Node {
+        id: NodeId::new(),
+        x: spec.x.unwrap_or(0.0),
+        y: spec.y.unwrap_or(0.0),
+        w,
+        min_h: spec.min_h.unwrap_or(0.0).max(0.0),
+        rotation: spec.rotation.unwrap_or(default_rot),
+        style,
+        group_id: None,
+        content,
+    })
+}
+
+pub(super) fn build_free_from_input(
+    spec: &FreeInput,
+    template: &Template,
+    ref_map: &HashMap<String, NodeId>,
+    anchors: &mut LayoutAnchors,
+) -> Result<FreeElement, String> {
+    let fid = FreeId::new();
+    let (content, default_w, default_h) = match spec.kind.as_str() {
+        "frame" => {
+            if !spec.wrap_nodes.is_empty() {
+                let mut ids = Vec::with_capacity(spec.wrap_nodes.len());
+                for k in &spec.wrap_nodes {
+                    ids.push(resolve_node_ref(k, ref_map)?);
+                }
+                anchors.frame_wraps.push((fid, ids));
+            }
+            let style = spec
+                .style
+                .as_deref()
+                .map(|s| template.frame_style(&StyleId::new(s)).id.clone())
+                .unwrap_or_else(StyleId::default_slot);
+            (
+                FreeContent::Frame {
+                    title: spec.title.clone().unwrap_or_default(),
+                    style,
+                },
+                480.0,
+                320.0,
+            )
+        }
+        "label" => {
+            if let Some(target) = &spec.above_node {
+                let nid = resolve_node_ref(target, ref_map)?;
+                anchors.label_anchors.push((fid, nid, true));
+            } else if let Some(target) = &spec.below_node {
+                let nid = resolve_node_ref(target, ref_map)?;
+                anchors.label_anchors.push((fid, nid, false));
+            }
+            let text = spec.text.clone().unwrap_or_default();
+            let est_w = (text.chars().count() as f32 * 34.0).max(120.0);
+            (FreeContent::Label { text }, est_w, 44.0)
+        }
+        "ellipse" => {
+            if let Some(target) = &spec.around_node {
+                let nid = resolve_node_ref(target, ref_map)?;
+                anchors.shape_anchors.push((fid, nid));
+            }
+            (
+                FreeContent::Shape {
+                    shape: ShapeKind::Ellipse,
+                },
+                240.0,
+                160.0,
+            )
+        }
+        other => return Err(format!("不支持的自由元素类型 kind: {other}")),
+    };
+
+    Ok(FreeElement {
+        id: fid,
+        x: spec.x.unwrap_or(0.0),
+        y: spec.y.unwrap_or(0.0),
+        w: spec.w.unwrap_or(default_w).max(20.0),
+        h: spec.h.unwrap_or(default_h).max(20.0),
+        group_id: None,
+        content,
+    })
+}
+
+pub(super) fn normalize_step_names(mut names: Vec<String>, step_count: usize) -> Vec<String> {
+    names.truncate(step_count);
+    for name in &mut names {
+        *name = name.trim().to_string();
+    }
+    while names.last().is_some_and(|s| s.is_empty()) {
+        names.pop();
+    }
+    names
+}
+
+pub(super) fn build_chapters_from_input(input: Vec<ChapterInput>, step_count: usize) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = input
+        .into_iter()
+        .map(|c| Chapter {
+            id: ChapterId::new(),
+            title: c.title.trim().to_string(),
+            start_step: c.start_step.min(step_count),
+        })
+        .collect();
+    chapters.sort_by_key(|c| c.start_step);
+    chapters
+}
+
+pub(super) fn build_steps_from_keys(
+    explicit: Option<Vec<Vec<String>>>,
+    ordered_keys: &[String],
+    key_to_id: &HashMap<String, NodeId>,
+) -> Result<Vec<Vec<NodeId>>, String> {
+    let Some(raw_steps) = explicit else {
+        return Ok(ordered_keys.iter().map(|k| vec![key_to_id[k]]).collect());
+    };
+    let mut steps = Vec::with_capacity(raw_steps.len());
+    let mut seen_any = HashSet::new();
+    for group in raw_steps {
+        let mut seen_in_group = HashSet::new();
+        let mut ids = Vec::new();
+        for key in group {
+            let &nid = key_to_id
+                .get(&key)
+                .ok_or_else(|| format!("steps 中引用了不存在的节点 key: {key}"))?;
+            if seen_in_group.insert(nid) {
+                seen_any.insert(nid);
+                ids.push(nid);
+            }
+        }
+        if !ids.is_empty() {
+            steps.push(ids);
+        }
+    }
+    // 未显式列入 steps 的卡片自动追加在末尾，保证每张卡片均可播放
+    for k in ordered_keys {
+        let nid = key_to_id[k];
+        if seen_any.insert(nid) {
+            steps.push(vec![nid]);
+        }
+    }
+    Ok(steps)
+}
+
+pub(super) fn resolve_node_ref(key_or_uuid: &str, ref_map: &HashMap<String, NodeId>) -> Result<NodeId, String> {
+    if let Some(&id) = ref_map.get(key_or_uuid) {
+        return Ok(id);
+    }
+    Err(format!("找不到对应的节点 key 或 UUID: {key_or_uuid}"))
+}
+
+pub(super) fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    if trimmed == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home;
+    }
+    PathBuf::from(trimmed)
+}
+
+pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let compact: String = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let mut out: String = compact.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// 在 macOS 上直接调用 CoreText 精确测高（与客户端 `card_cache.rs` 同度规），非 macOS 自动兜底估算。
+pub(super) fn measure_node_height_accurate(
+    node: &Node,
+    template: &Template,
+    image_dims: &HashMap<String, (u32, u32)>,
+) -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        let content_h = match &node.content {
+            NodeContent::Text { size, markdown } => {
+                let m = &template.text_metrics;
+                let preset = m.preset(*size);
+                let inner_w = (node.w - preset.padding * 2.0).max(20.0);
+                preset.padding * 2.0
+                    + measure_markdown_coretext(
+                        markdown,
+                        inner_w,
+                        m.tag_size,
+                        preset.title_size,
+                        600.0,
+                        m.title_line_height,
+                        preset.body_size,
+                        m.body_line_height,
+                        m.list_line_height,
+                        m.block_gap,
+                        m.list_item_gap,
+                        m.list_number_width + m.list_number_gap,
+                    )
+            }
+            NodeContent::Sticky { markdown } => {
+                let m = &template.sticky_metrics;
+                let tm = &template.text_metrics;
+                let inner_w = (node.w - m.padding * 2.0).max(20.0);
+                m.padding * 2.0
+                    + measure_markdown_coretext(
+                        markdown,
+                        inner_w,
+                        tm.tag_size,
+                        m.title_size,
+                        600.0,
+                        m.title_line_height,
+                        16.0,
+                        1.5,
+                        1.45,
+                        m.block_gap,
+                        6.0,
+                        tm.list_number_width + tm.list_number_gap,
+                    )
+            }
+            NodeContent::Image { asset, markdown, .. } => {
+                let m = &template.image_metrics;
+                let tm = &template.text_metrics;
+                let inner_w = (node.w - m.padding * 2.0).max(20.0);
+                let dims = asset.as_deref().and_then(|k| image_dims.get(k).copied());
+                let img_h = match dims {
+                    Some((iw, ih)) if iw > 0 && ih > 0 => {
+                        (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
+                    }
+                    _ => m.image_height,
+                };
+                let md_h = measure_markdown_coretext(
+                    markdown,
+                    (inner_w - 12.0).max(20.0),
+                    tm.tag_size,
+                    m.caption_size,
+                    600.0,
+                    1.35,
+                    m.sub_size,
+                    1.4,
+                    1.4,
+                    5.0,
+                    4.0,
+                    22.0,
+                );
+                let meta_h = if md_h > 0.0 {
+                    m.block_gap + md_h + 4.0
+                } else {
+                    0.0
+                };
+                m.padding * 2.0 + img_h + meta_h
+            }
+            NodeContent::Code { .. } => {
+                return estimate_node_height(node, None);
+            }
+        };
+        content_h.ceil().max(node.min_h).max(60.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = template;
+        let dims = match &node.content {
+            NodeContent::Image { asset, .. } => {
+                asset.as_deref().and_then(|k| image_dims.get(k).copied())
+            }
+            _ => None,
+        };
+        estimate_node_height(node, dims)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn measure_markdown_coretext(
+    markdown: &str,
+    inner_w: f32,
+    tag_size: f32,
+    title_size: f32,
+    title_weight: f32,
+    title_lh: f32,
+    body_size: f32,
+    body_lh: f32,
+    list_lh: f32,
+    block_gap: f32,
+    list_gap: f32,
+    item_x_off: f32,
+) -> f32 {
+    let mut y = 0.0_f32;
+    let mut prev_is_list = false;
+    let mut has_prev = false;
+    let list_line_px = body_size * list_lh;
+
+    let measure = |text: &str, size: f32, weight: f32, lh: f32, max_w: f32| -> f32 {
+        platform::measure_text_block(&TextRasterSpec {
+            text,
+            mono: false,
+            font_size: size,
+            font_weight: weight,
+            line_height: lh,
+            color: [0.0, 0.0, 0.0, 1.0],
+            max_width: Some(max_w),
+            spans: &[],
+            scale: 2.0,
+        })
+        .1
+    };
+
+    for block in parse_card_markdown(markdown) {
+        let is_list = matches!(
+            block,
+            MarkdownBlock::BulletItem { .. }
+                | MarkdownBlock::OrderedItem { .. }
+                | MarkdownBlock::ChecklistItem { .. }
+        );
+        if has_prev {
+            y += if is_list && prev_is_list {
+                list_gap
+            } else {
+                block_gap
+            };
+        }
+        match block {
+            MarkdownBlock::Tag(t) => y += measure(&t, tag_size, 500.0, tag_size * 1.35, inner_w),
+            MarkdownBlock::Heading1(t) => {
+                y += measure(&t, title_size, title_weight, title_size * title_lh, inner_w)
+            }
+            MarkdownBlock::Heading2(t) => {
+                let sz = (title_size * 0.78).max(body_size + 1.5);
+                y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
+            }
+            MarkdownBlock::Heading3(t) => {
+                let sz = (title_size * 0.64).max(body_size + 1.0);
+                y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
+            }
+            MarkdownBlock::Divider => y += 8.0,
+            MarkdownBlock::Table { headers, rows, .. } => {
+                let col_count = headers.len().max(1);
+                let col_w = ((inner_w - 12.0 * (col_count.saturating_sub(1) as f32))
+                    / col_count as f32)
+                    .max(24.0);
+                let tbl_font = (body_size - 1.5).clamp(13.0, 16.5);
+                let tbl_lh = tbl_font * 1.4;
+                let head_h = headers
+                    .iter()
+                    .map(|c| {
+                        let plain = crate::engine::parse_inline_markup(c).text;
+                        measure(&plain, tbl_font, 600.0, tbl_lh, col_w)
+                    })
+                    .fold(tbl_lh, f32::max)
+                    + 12.0;
+                y += head_h;
+                for row in &rows {
+                    let row_h = row
+                        .iter()
+                        .take(col_count)
+                        .map(|c| {
+                            let plain = crate::engine::parse_inline_markup(c).text;
+                            measure(&plain, tbl_font, 500.0, tbl_lh, col_w)
+                        })
+                        .fold(tbl_lh, f32::max)
+                        + 16.0;
+                    y += row_h;
+                }
+            }
+            MarkdownBlock::Paragraph(t) => {
+                let plain = crate::engine::parse_inline_markup(&t).text;
+                y += measure(&plain, body_size, 500.0, body_size * body_lh, inner_w);
+            }
+            MarkdownBlock::BulletItem { indent, text: t }
+            | MarkdownBlock::OrderedItem {
+                indent, text: t, ..
+            }
+            | MarkdownBlock::ChecklistItem {
+                indent, text: t, ..
+            } => {
+                let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
+                let row_item_w = (inner_w - sub_indent - item_x_off).max(20.0);
+                let plain = crate::engine::parse_inline_markup(&t).text;
+                let h = measure(&plain, body_size, 500.0, list_line_px, row_item_w);
+                y += h.max(list_line_px);
+            }
+        }
+        has_prev = true;
+        prev_is_list = is_list;
+    }
+    y
+}
+

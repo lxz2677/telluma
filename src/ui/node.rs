@@ -129,6 +129,9 @@ struct PaintableFrame {
     h: f32,
     opacity: f32,
     selected: bool,
+    fill: Hsla,
+    border: Hsla,
+    pill_border: Hsla,
     title: Option<RasterizedText>,
 }
 
@@ -148,9 +151,10 @@ pub fn render_frames_layer(
             if *opacity <= 0.005 {
                 return None;
             }
-            let FreeContent::Frame { title } = &free.content else {
+            let FreeContent::Frame { title, style } = &free.content else {
                 return None;
             };
+            let fs = template.frame_style(style);
             let title_tex = if title.is_empty() || editing_frame_id == Some(free.id) {
                 None
             } else {
@@ -161,7 +165,7 @@ pub fn render_frames_layer(
                         13.0,
                         FontWeight::MEDIUM,
                         1.35,
-                        template.frame_label_text,
+                        fs.label_text,
                         tier,
                     )
                     .cloned()
@@ -173,20 +177,23 @@ pub fn render_frames_layer(
                 h: free.h,
                 opacity: opacity.clamp(0.0, 1.0),
                 selected: *selected,
+                fill: fs.fill,
+                border: fs.border,
+                pill_border: fs.pill_border,
                 title: title_tex,
             })
         })
         .collect();
 
-    let fill_color = template.frame_fill;
-    let border_color = template.frame_border;
     let frame_radius = template.frame_radius;
     let pill_bg = template.canvas_bg;
-    let pill_border = template.label_border;
 
     let mut container = div().absolute().inset_0();
     for frame in frames {
         let op = frame.opacity;
+        let fill_color = frame.fill;
+        let border_color = frame.border;
+        let pill_border = frame.pill_border;
         container = container.child(
             canvas(
                 |_, _, _| (),

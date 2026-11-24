@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
 use crate::i18n::Lang;
-use crate::model::{CodeLang, EdgeId, NodeId, Side, StyleId, TextSize};
+use crate::model::{CodeLang, EdgeId, FreeId, NodeId, Side, StyleId, TextSize};
 use crate::theme::{Template, UiTheme};
 
 use super::icons::{
@@ -333,6 +333,10 @@ pub enum FloatingToolbarKind {
         lang: CodeLang,
         line_numbers: bool,
     },
+    SingleFrame {
+        free_id: FreeId,
+        style: StyleId,
+    },
     Multi {
         count: usize,
         node_count: usize,
@@ -349,6 +353,7 @@ pub enum FloatingToolbarKind {
 /// Action callbacks dispatched by the floating selection toolbar.
 pub struct ToolbarCallbacks {
     pub on_set_style: Box<dyn Fn(NodeId, StyleId, &mut Window, &mut App)>,
+    pub on_set_frame_style: Box<dyn Fn(FreeId, StyleId, &mut Window, &mut App)>,
     pub on_set_text_size: Box<dyn Fn(NodeId, TextSize, &mut Window, &mut App)>,
     pub on_pick_image: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
@@ -632,6 +637,51 @@ pub fn render_floating_toolbar(
                 ))
                 .child(sep())
                 .child(play_btn());
+        }
+        FloatingToolbarKind::SingleFrame { free_id, style } => {
+            let on_frame_style = Rc::new(cb.on_set_frame_style);
+            let active_id = &template.frame_style(&style).id;
+            let mut row = div().flex().flex_row().items_center().gap(px(3.0)).px(px(2.0));
+            for (idx, frame_def) in template.frame_styles.iter().enumerate() {
+                if idx == 1 {
+                    row = row.child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator));
+                }
+                let is_active = frame_def.id == *active_id;
+                let style_id = frame_def.id.clone();
+                let cb_f = on_frame_style.clone();
+                let inner_border = if ui.is_dark() {
+                    gpui::white().opacity(0.24)
+                } else {
+                    gpui::black().opacity(0.18)
+                };
+                row = row.child(
+                    div()
+                        .id(("ftb-frame-swatch", idx))
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(is_active, |el| el.border_2().border_color(accent))
+                        .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb_f(free_id, style_id.clone(), window, cx);
+                        })
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded_full()
+                                .bg(frame_def.swatch)
+                                .border_1()
+                                .border_color(inner_border),
+                        ),
+                );
+            }
+            bar = bar.child(row);
         }
         FloatingToolbarKind::Multi {
             count,

@@ -362,6 +362,7 @@ struct MarkdownRenderMetrics {
     tag_color: [f32; 4],
     title_color: [f32; 4],
     body_color: [f32; 4],
+    link_color: [f32; 4],
     num_color: [f32; 4],
     code_tone: InlineCodeTone,
 }
@@ -580,7 +581,7 @@ fn layout_markdown_blocks(
                 let mut head_text_h = tbl_lh;
                 for (c, cell) in headers.iter().enumerate() {
                     let (plain, spans, _) =
-                        build_inline_spans(cell, head_fg, m.code_tone, template);
+                        build_inline_spans(cell, head_fg, m.link_color, m.code_tone, template);
                     let (_, th) = measure_text_block(&TextRasterSpec {
                         text: &plain,
                         mono: false,
@@ -631,7 +632,7 @@ fn layout_markdown_blocks(
                     let mut row_text_h = tbl_lh;
                     for (c, cell) in row.iter().take(col_count).enumerate() {
                         let (plain, spans, raw_links) =
-                            build_inline_spans(cell, cell_fg, m.code_tone, template);
+                            build_inline_spans(cell, cell_fg, m.link_color, m.code_tone, template);
                         let query_ranges: Vec<_> =
                             raw_links.iter().map(|(r, _)| r.clone()).collect();
                         let align_mode = col_align_for(c);
@@ -695,7 +696,7 @@ fn layout_markdown_blocks(
             MarkdownBlock::Paragraph(body) => {
                 let lh = m.body_size * m.body_line_height;
                 let (plain, spans, raw_links) =
-                    build_inline_spans(&body, m.body_color, m.code_tone, template);
+                    build_inline_spans(&body, m.body_color, m.link_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
                 let (_, h, hit_rects) = measure_text_block_with_span_rects(
                     &TextRasterSpec {
@@ -737,7 +738,7 @@ fn layout_markdown_blocks(
                 let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
                 let row_item_w = (m.inner_w - sub_indent - item_x_off).max(20.0);
                 let (plain, spans, raw_links) =
-                    build_inline_spans(&text, m.body_color, m.code_tone, template);
+                    build_inline_spans(&text, m.body_color, m.link_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
                 let (_, th, hit_rects) = measure_text_block_with_span_rects(
                     &TextRasterSpec {
@@ -801,7 +802,7 @@ fn layout_markdown_blocks(
                 let sub_indent = if indent > 0 { item_x_off } else { 0.0 };
                 let row_item_w = (m.inner_w - sub_indent - item_x_off).max(20.0);
                 let (plain, spans, raw_links) =
-                    build_inline_spans(&text, m.body_color, m.code_tone, template);
+                    build_inline_spans(&text, m.body_color, m.link_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
                 let (_, th, hit_rects) = measure_text_block_with_span_rects(
                     &TextRasterSpec {
@@ -874,8 +875,18 @@ fn layout_markdown_blocks(
                 } else {
                     m.body_color
                 };
+                let check_link_color = if checked {
+                    [
+                        m.link_color[0],
+                        m.link_color[1],
+                        m.link_color[2],
+                        m.link_color[3] * 0.72,
+                    ]
+                } else {
+                    m.link_color
+                };
                 let (plain, spans, raw_links) =
-                    build_inline_spans(&text, text_color, m.code_tone, template);
+                    build_inline_spans(&text, text_color, check_link_color, m.code_tone, template);
                 let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
                 let (_, th, hit_rects) = measure_text_block_with_span_rects(
                     &TextRasterSpec {
@@ -1012,6 +1023,7 @@ fn plan_text_card(
             tag_color: hsla_to_rgba(style.tag),
             title_color: hsla_to_rgba(style.text),
             body_color: hsla_to_rgba(style.body),
+            link_color: hsla_to_rgba(style.link),
             num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
                 style.text.opacity(0.85)
             } else {
@@ -1076,6 +1088,7 @@ fn plan_sticky_card(node: &Node, markdown: &str, template: &Template) -> CardPla
             tag_color: hsla_to_rgba(style.tag),
             title_color: hsla_to_rgba(style.text),
             body_color: hsla_to_rgba(style.body),
+            link_color: hsla_to_rgba(style.link),
             num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
                 style.text.opacity(0.85)
             } else {
@@ -1146,6 +1159,7 @@ fn plan_image_card(
         tag_color: hsla_to_rgba(style.tag),
         title_color: hsla_to_rgba(style.text),
         body_color: hsla_to_rgba(style.body),
+        link_color: hsla_to_rgba(style.link),
         num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
             style.text.opacity(0.85)
         } else {
@@ -1444,6 +1458,8 @@ fn plan_code_card(
                         byte_range: sp.range.clone(),
                         color: Some(hsla_to_rgba(ct.colors.color_for(sp.kind))),
                         background: None,
+                        border: None,
+                        font_scale: None,
                         bold: false,
                         italic: false,
                         strikethrough: false,
@@ -1546,6 +1562,7 @@ fn offset_draw_op(op: &DrawOp, dx: f32, dy: f32) -> DrawOp {
 fn build_inline_spans(
     input: &str,
     base_color: [f32; 4],
+    link_color: [f32; 4],
     tone: InlineCodeTone,
     template: &Template,
 ) -> (String, Vec<TextSpanStyle>, Vec<(std::ops::Range<usize>, String)>) {
@@ -1562,10 +1579,28 @@ fn build_inline_spans(
         InlineCodeTone::Accent => [1.0, 1.0, 1.0, 0.28],
         InlineCodeTone::Light => [0.97, 0.84, 0.46, 0.50],
     };
-    let link_fg = match tone {
-        InlineCodeTone::Dark => hsla_to_rgba(template.code_theme.colors.property),
-        InlineCodeTone::Accent => [1.0, 1.0, 1.0, 1.0],
-        InlineCodeTone::Light => hsla_to_rgba(template.inline_code_fg),
+    let link_fg = link_color;
+    let arrow_alpha = if tone == InlineCodeTone::Accent {
+        0.80
+    } else {
+        0.68
+    };
+    let arrow_fg = [
+        link_fg[0],
+        link_fg[1],
+        link_fg[2],
+        link_fg[3] * arrow_alpha,
+    ];
+    let (pill_bg, pill_border) = match tone {
+        InlineCodeTone::Accent => ([1.0, 1.0, 1.0, 0.16], [1.0, 1.0, 1.0, 0.30]),
+        InlineCodeTone::Dark => (
+            [link_fg[0], link_fg[1], link_fg[2], link_fg[3] * 0.13],
+            [link_fg[0], link_fg[1], link_fg[2], link_fg[3] * 0.24],
+        ),
+        InlineCodeTone::Light => (
+            [link_fg[0], link_fg[1], link_fg[2], link_fg[3] * 0.085],
+            [link_fg[0], link_fg[1], link_fg[2], link_fg[3] * 0.18],
+        ),
     };
     let strike_fg = [
         base_color[0],
@@ -1574,73 +1609,233 @@ fn build_inline_spans(
         base_color[3] * 0.58,
     ];
 
-    let mut spans = Vec::with_capacity(parsed.spans.len());
+    let mut out = String::with_capacity(parsed.text.len() + 32);
+    let mut spans = Vec::with_capacity(parsed.spans.len() * 2);
     let mut links = Vec::new();
+    let mut cursor = 0usize;
+
     for span in parsed.spans {
+        if span.range.start < cursor
+            || span.range.end > parsed.text.len()
+            || span.range.start >= span.range.end
+        {
+            continue;
+        }
+        if span.range.start > cursor {
+            out.push_str(&parsed.text[cursor..span.range.start]);
+        }
+        let seg = &parsed.text[span.range.clone()];
+
         match span.style {
-            InlineStyle::Bold => spans.push(TextSpanStyle {
-                byte_range: span.range,
-                color: None,
-                background: None,
-                bold: true,
-                italic: false,
-                strikethrough: false,
-                underline: false,
-            }),
-            InlineStyle::Italic => spans.push(TextSpanStyle {
-                byte_range: span.range,
-                color: None,
-                background: None,
-                bold: false,
-                italic: true,
-                strikethrough: false,
-                underline: false,
-            }),
-            InlineStyle::Strikethrough => spans.push(TextSpanStyle {
-                byte_range: span.range,
-                color: Some(strike_fg),
-                background: None,
-                bold: false,
-                italic: false,
-                strikethrough: true,
-                underline: false,
-            }),
-            InlineStyle::Highlight => spans.push(TextSpanStyle {
-                byte_range: span.range,
-                color: None,
-                background: Some(mark_bg),
-                bold: false,
-                italic: false,
-                strikethrough: false,
-                underline: false,
-            }),
-            InlineStyle::Code => spans.push(TextSpanStyle {
-                byte_range: span.range,
-                color: Some(code_fg),
-                background: Some(code_bg),
-                bold: false,
-                italic: false,
-                strikethrough: false,
-                underline: false,
-            }),
-            InlineStyle::Link => {
-                if let Some(url) = span.url {
-                    links.push((span.range.clone(), url));
-                }
+            InlineStyle::Bold => {
+                let start = out.len();
+                out.push_str(seg);
+                let end = out.len();
                 spans.push(TextSpanStyle {
-                    byte_range: span.range,
+                    byte_range: start..end,
+                    color: None,
+                    background: None,
+                    border: None,
+                    font_scale: None,
+                    bold: true,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                });
+            }
+            InlineStyle::Italic => {
+                let start = out.len();
+                out.push_str(seg);
+                let end = out.len();
+                spans.push(TextSpanStyle {
+                    byte_range: start..end,
+                    color: None,
+                    background: None,
+                    border: None,
+                    font_scale: None,
+                    bold: false,
+                    italic: true,
+                    strikethrough: false,
+                    underline: false,
+                });
+            }
+            InlineStyle::Strikethrough => {
+                let start = out.len();
+                out.push_str(seg);
+                let end = out.len();
+                spans.push(TextSpanStyle {
+                    byte_range: start..end,
+                    color: Some(strike_fg),
+                    background: None,
+                    border: None,
+                    font_scale: None,
+                    bold: false,
+                    italic: false,
+                    strikethrough: true,
+                    underline: false,
+                });
+            }
+            InlineStyle::Highlight => {
+                let start = out.len();
+                out.push_str(seg);
+                let end = out.len();
+                spans.push(TextSpanStyle {
+                    byte_range: start..end,
+                    color: None,
+                    background: Some(mark_bg),
+                    border: None,
+                    font_scale: None,
+                    bold: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                });
+            }
+            InlineStyle::Code => {
+                let start = out.len();
+                out.push_str(seg);
+                let end = out.len();
+                spans.push(TextSpanStyle {
+                    byte_range: start..end,
+                    color: Some(code_fg),
+                    background: Some(code_bg),
+                    border: None,
+                    font_scale: None,
+                    bold: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                });
+            }
+            InlineStyle::Link => {
+                let link_start = out.len();
+                out.push_str(seg);
+                let label_end = out.len();
+                spans.push(TextSpanStyle {
+                    byte_range: link_start..label_end,
                     color: Some(link_fg),
                     background: None,
+                    border: None,
+                    font_scale: None,
                     bold: false,
                     italic: false,
                     strikethrough: false,
                     underline: true,
                 });
+                if !seg.ends_with('↗') && !seg.ends_with('→') {
+                    // Word joiner + hair space keep `↗` attached cleanly without underlining it.
+                    out.push_str("\u{2060}\u{200A}");
+                    let arrow_start = out.len();
+                    out.push('↗');
+                    let arrow_end = out.len();
+                    spans.push(TextSpanStyle {
+                        byte_range: arrow_start..arrow_end,
+                        color: Some(arrow_fg),
+                        background: None,
+                        border: None,
+                        font_scale: Some(0.76),
+                        bold: false,
+                        italic: false,
+                        strikethrough: false,
+                        underline: false,
+                    });
+                }
+                let link_end = out.len();
+                if let Some(url) = span.url {
+                    links.push((link_start..link_end, url));
+                }
+            }
+            InlineStyle::BareLink => {
+                // Add subtle outer breathing room outside the pill span (never inside the span,
+                // so CoreText can never orphan a whitespace sliver of the pill on line wrap).
+                push_outer_pad_before_pill(&mut out);
+                let pill_start = out.len();
+                push_atomic_pill_label(&mut out, seg);
+                out.push_str("\u{2060}\u{202F}\u{2060}");
+                let arrow_start = out.len();
+                out.push('↗');
+                let arrow_end = out.len();
+                let pill_end = out.len();
+
+                spans.push(TextSpanStyle {
+                    byte_range: pill_start..pill_end,
+                    color: Some(link_fg),
+                    background: Some(pill_bg),
+                    border: Some(pill_border),
+                    font_scale: Some(0.90),
+                    bold: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                });
+                spans.push(TextSpanStyle {
+                    byte_range: arrow_start..arrow_end,
+                    color: Some(arrow_fg),
+                    background: None,
+                    border: None,
+                    font_scale: Some(0.76),
+                    bold: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                });
+                if let Some(url) = span.url {
+                    links.push((pill_start..pill_end, url));
+                }
+                push_outer_pad_after_pill(&mut out, &parsed.text[span.range.end..]);
             }
         }
+        cursor = span.range.end;
     }
 
-    (parsed.text, spans, links)
+    if cursor < parsed.text.len() {
+        out.push_str(&parsed.text[cursor..]);
+    }
+
+    (out, spans, links)
+}
+
+fn push_atomic_pill_label(out: &mut String, label: &str) {
+    for ch in label.chars() {
+        out.push(ch);
+        if matches!(ch, '/' | '.' | '-' | '_' | '@' | ':' | '(' | ')') {
+            out.push('\u{2060}');
+        }
+    }
+}
+
+fn push_outer_pad_before_pill(out: &mut String) {
+    let Some(prev) = out.chars().next_back() else {
+        return;
+    };
+    if matches!(
+        prev,
+        '\n' | '：' | '，' | '。' | '；' | '、' | '（' | '「' | '『' | '【' | '《'
+    ) {
+        return;
+    }
+    if prev.is_whitespace() {
+        out.push('\u{2009}');
+    } else {
+        out.push_str(" \u{2009}");
+    }
+}
+
+fn push_outer_pad_after_pill(out: &mut String, rest: &str) {
+    let Some(next) = rest.chars().next() else {
+        return;
+    };
+    if matches!(
+        next,
+        '\n' | '，' | '。' | '；' | '！' | '？' | '、' | '）' | '」' | '』' | '】' | '》'
+    ) {
+        return;
+    }
+    if next.is_whitespace() {
+        out.push('\u{2009}');
+    } else {
+        out.push_str("\u{2009} ");
+    }
 }
 
 fn hash_label(
@@ -1782,5 +1977,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn renders_bare_url_as_compact_pill_and_labeled_link_with_subtle_arrow() {
+        let tpl = Template::beige();
+        let lavender = tpl.card_style(&StyleId::lavender());
+        let (plain, spans, links) = build_inline_spans(
+            "自己打单教程：https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20 与 [官网](https://telluma.app)",
+            hsla_to_rgba(lavender.body),
+            hsla_to_rgba(lavender.link),
+            InlineCodeTone::from_style(lavender),
+            &tpl,
+        );
+
+        assert!(plain.contains("x.\u{2060}com/\u{2060}RayAlwaysDay1"));
+        assert!(!plain.contains("2105476872884924483"));
+        assert!(plain.contains("官网\u{2060}\u{200A}↗"));
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0].1,
+            "https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20"
+        );
+        assert_eq!(links[1].1, "https://telluma.app");
+
+        // Bare link uses a bordered pill without underline; labeled link uses underline + un-underlined arrow.
+        let pill_span = spans
+            .iter()
+            .find(|s| s.border.is_some())
+            .expect("bare link should produce a bordered pill span");
+        assert!(!pill_span.underline);
+        assert_eq!(pill_span.font_scale, Some(0.90));
+        assert_eq!(pill_span.byte_range, links[0].0);
+
+        let text_link_span = spans
+            .iter()
+            .find(|s| s.underline)
+            .expect("labeled link should produce an underlined span");
+        assert_eq!(&plain[text_link_span.byte_range.clone()], "官网");
     }
 }

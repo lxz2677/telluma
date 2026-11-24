@@ -57,10 +57,11 @@ pub fn render_board_thumbnail_png(
         };
 
         // 1. Background grouping frames.
-        let frame_fill = blend_px(bg, hsla_px(template.frame_fill));
-        let frame_border = blend_px(bg, hsla_px(template.frame_border));
         for free in &board.frees {
-            if matches!(free.content, FreeContent::Frame { .. }) {
+            if let FreeContent::Frame { style, .. } = &free.content {
+                let fs = template.frame_style(style);
+                let frame_fill = blend_px(bg, hsla_px(fs.fill));
+                let frame_border = blend_px(bg, hsla_px(fs.border));
                 let (x, y) = to_px(free.x, free.y);
                 let w = (free.w * scale).max(4.0);
                 let h = (free.h * scale).max(4.0);

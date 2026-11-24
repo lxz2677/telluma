@@ -585,7 +585,8 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
                 })
                 .unwrap_or(false);
             if matches {
-                let _ = existing.update(cx, |_, window, _| {
+                let _ = existing.update(cx, |view, window, cx| {
+                    view.reload_if_changed_on_disk(window, cx);
                     window.activate_window();
                 });
                 return Ok(existing);

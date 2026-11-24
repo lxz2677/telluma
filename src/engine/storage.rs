@@ -18,6 +18,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -186,6 +187,136 @@ impl AssetStore {
         self.entries.retain(|k, _| referenced.contains(k));
         before - self.entries.len()
     }
+
+    /// Merge all entries from `other` into `self` (existing keys are preserved).
+    pub fn merge_from(&mut self, other: &AssetStore) {
+        for (key, bytes) in &other.entries {
+            self.entries
+                .entry(key.clone())
+                .or_insert_with(|| bytes.clone());
+        }
+    }
+
+    /// Sniff natural pixel dimensions `(width, height)` for all decodable image headers in store.
+    pub fn image_dimensions(&self) -> HashMap<String, (u32, u32)> {
+        let mut dims = HashMap::new();
+        for (key, bytes) in &self.entries {
+            if let Some(size) = sniff_image_dimensions(bytes) {
+                dims.insert(key.clone(), size);
+            }
+        }
+        dims
+    }
+}
+
+/// Pure-Rust zero-dependency header sniffer for PNG / GIF / JPEG / WebP / BMP pixel dimensions.
+pub fn sniff_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: IHDR chunk starts at byte 16..24 (big-endian u32 w, h).
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // GIF: logical screen descriptor at bytes 6..10 (little-endian u16 w, h).
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // WebP: RIFF....WEBP + VP8X / VP8L / VP8  chunk.
+    if bytes.len() >= 25 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let w = 1
+                    + (bytes[24] as u32
+                        | ((bytes[25] as u32) << 8)
+                        | ((bytes[26] as u32) << 16));
+                let h = 1
+                    + (bytes[27] as u32
+                        | ((bytes[28] as u32) << 8)
+                        | ((bytes[29] as u32) << 16));
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            b"VP8L" if bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let w = (bits & 0x3fff) + 1;
+                let h = ((bits >> 14) & 0x3fff) + 1;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            b"VP8 " if bytes.len() >= 30
+                && (bytes[20] & 0x01) == 0
+                && bytes[23..26] == [0x9d, 0x01, 0x2a] =>
+            {
+                let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+                let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    // BMP: DIB BITMAPINFOHEADER width/height at bytes 18..26 (little-endian i32).
+    if bytes.len() >= 26 && &bytes[0..2] == b"BM" {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
+        if w > 0 && h != 0 {
+            return Some((w as u32, h.unsigned_abs()));
+        }
+    }
+    // JPEG: scan SOF markers for frame dimensions.
+    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xff {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xff {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xd9 || marker == 0xda {
+                break;
+            }
+            // Standalone restart/TEM markers carry no length payload.
+            if matches!(marker, 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+            ) && seg_len >= 7
+            {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            i += seg_len;
+        }
+    }
+    None
 }
 
 /// Full decoded contents of a `.telluma` archive.
@@ -207,6 +338,38 @@ pub struct ArchiveMeta {
     pub thumbnail_png: Option<Vec<u8>>,
 }
 
+/// Lightweight on-disk metadata fingerprint used to detect external modifications (e.g. MCP edits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskFileFingerprint {
+    pub len: u64,
+    pub modified_nanos: Option<u128>,
+}
+
+/// Read the current file size and nanosecond modification timestamp for `path`.
+pub fn read_disk_fingerprint(path: &Path) -> Option<DiskFileFingerprint> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    Some(DiskFileFingerprint {
+        len: meta.len(),
+        modified_nanos,
+    })
+}
+
+/// Result of comparing a [`DocumentSession`]'s last-known disk fingerprint against the file on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalChangeStatus {
+    /// On-disk file matches the last load/save (or session is not backed by disk yet).
+    Unchanged,
+    /// On-disk file changed externally while there are no unsaved local edits -> safe to auto-reload.
+    ReloadClean,
+    /// On-disk file changed externally AND local edits are unsaved -> pause silent autosave overwrite.
+    ConflictDirty,
+}
+
 /// Pure-logic persistence state for the board currently open in a window.
 #[derive(Debug, Clone)]
 pub struct DocumentSession {
@@ -222,6 +385,8 @@ pub struct DocumentSession {
     pub ever_modified: bool,
     /// Whether a file for `self.path` has actually been written to disk at least once.
     pub written_to_disk: bool,
+    /// Last-observed disk fingerprint from load or Telluma's own save (for external-edit detection).
+    pub disk_fingerprint: Option<DiskFileFingerprint>,
 }
 
 impl DocumentSession {
@@ -234,11 +399,13 @@ impl DocumentSession {
             saved_revision: initial_revision,
             ever_modified: false,
             written_to_disk: false,
+            disk_fingerprint: None,
         }
     }
 
     /// Start a session backed by an existing user `.telluma` file on disk.
     pub fn from_file(path: PathBuf, initial_revision: u64) -> Self {
+        let disk_fingerprint = read_disk_fingerprint(&path);
         Self {
             path,
             is_draft: false,
@@ -246,6 +413,7 @@ impl DocumentSession {
             saved_revision: initial_revision,
             ever_modified: false,
             written_to_disk: true,
+            disk_fingerprint,
         }
     }
 
@@ -258,6 +426,7 @@ impl DocumentSession {
         draft_label: Option<String>,
         initial_revision: u64,
     ) -> Self {
+        let disk_fingerprint = read_disk_fingerprint(&path);
         Self {
             path,
             is_draft: true,
@@ -265,12 +434,40 @@ impl DocumentSession {
             saved_revision: initial_revision,
             ever_modified: true,
             written_to_disk: true,
+            disk_fingerprint,
         }
     }
 
     /// Whether the in-memory `BoardStore` has unsaved changes relative to disk.
     pub fn is_dirty(&self, current_revision: u64) -> bool {
         current_revision != self.saved_revision
+    }
+
+    /// Refresh the recorded disk fingerprint from `self.path`.
+    pub fn refresh_disk_fingerprint(&mut self) {
+        self.disk_fingerprint = read_disk_fingerprint(&self.path);
+    }
+
+    /// Compare `current_disk` against the last-known fingerprint to detect external modifications.
+    pub fn check_external_change(
+        &self,
+        current_revision: u64,
+        current_disk: Option<DiskFileFingerprint>,
+    ) -> ExternalChangeStatus {
+        if !self.written_to_disk {
+            return ExternalChangeStatus::Unchanged;
+        }
+        let Some(disk) = current_disk else {
+            return ExternalChangeStatus::Unchanged;
+        };
+        if self.disk_fingerprint == Some(disk) {
+            return ExternalChangeStatus::Unchanged;
+        }
+        if self.is_dirty(current_revision) {
+            ExternalChangeStatus::ConflictDirty
+        } else {
+            ExternalChangeStatus::ReloadClean
+        }
     }
 
     /// Human-readable title displayed in the window titlebar.
@@ -311,6 +508,7 @@ impl DocumentSession {
     pub fn mark_saved(&mut self, revision: u64) {
         self.saved_revision = revision;
         self.written_to_disk = true;
+        self.refresh_disk_fingerprint();
     }
 
     /// Promote a draft (or Save As) to a user-selected `new_path`, returning the old draft path
@@ -326,6 +524,7 @@ impl DocumentSession {
         self.draft_label = None;
         self.saved_revision = revision;
         self.written_to_disk = true;
+        self.refresh_disk_fingerprint();
         old_draft
     }
 
@@ -1112,5 +1311,136 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn sniff_image_dimensions_supports_png_gif_jpeg_webp_and_bmp() {
+        // Minimal PNG header (800x600)
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&800u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        assert_eq!(sniff_image_dimensions(&png), Some((800, 600)));
+
+        // Minimal GIF89a header (320x240)
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&320u16.to_le_bytes());
+        gif.extend_from_slice(&240u16.to_le_bytes());
+        assert_eq!(sniff_image_dimensions(&gif), Some((320, 240)));
+
+        // Minimal JPEG SOI + SOF0 segment (1280x720)
+        let mut jpg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08];
+        jpg.extend_from_slice(&720u16.to_be_bytes());
+        jpg.extend_from_slice(&1280u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00]);
+        assert_eq!(sniff_image_dimensions(&jpg), Some((1280, 720)));
+
+        // Minimal WebP VP8X header (1920x1080)
+        let mut webp_x = Vec::new();
+        webp_x.extend_from_slice(b"RIFF");
+        webp_x.extend_from_slice(&22u32.to_le_bytes());
+        webp_x.extend_from_slice(b"WEBP");
+        webp_x.extend_from_slice(b"VP8X");
+        webp_x.extend_from_slice(&10u32.to_le_bytes());
+        webp_x.extend_from_slice(&[0u8; 4]);
+        let w_m1: u32 = 1920 - 1;
+        let h_m1: u32 = 1080 - 1;
+        webp_x.extend_from_slice(&[
+            (w_m1 & 0xff) as u8,
+            ((w_m1 >> 8) & 0xff) as u8,
+            ((w_m1 >> 16) & 0xff) as u8,
+            (h_m1 & 0xff) as u8,
+            ((h_m1 >> 8) & 0xff) as u8,
+            ((h_m1 >> 16) & 0xff) as u8,
+        ]);
+        assert_eq!(sniff_image_dimensions(&webp_x), Some((1920, 1080)));
+
+        // Minimal WebP VP8L header (640x480)
+        let mut webp_l = Vec::new();
+        webp_l.extend_from_slice(b"RIFF");
+        webp_l.extend_from_slice(&17u32.to_le_bytes());
+        webp_l.extend_from_slice(b"WEBP");
+        webp_l.extend_from_slice(b"VP8L");
+        webp_l.extend_from_slice(&5u32.to_le_bytes());
+        webp_l.push(0x2f);
+        let packed: u32 = (640 - 1) | ((480 - 1) << 14);
+        webp_l.extend_from_slice(&packed.to_le_bytes());
+        assert_eq!(sniff_image_dimensions(&webp_l), Some((640, 480)));
+
+        // Minimal WebP VP8 lossy header (512x256)
+        let mut webp_v = Vec::new();
+        webp_v.extend_from_slice(b"RIFF");
+        webp_v.extend_from_slice(&22u32.to_le_bytes());
+        webp_v.extend_from_slice(b"WEBP");
+        webp_v.extend_from_slice(b"VP8 ");
+        webp_v.extend_from_slice(&10u32.to_le_bytes());
+        webp_v.extend_from_slice(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a]);
+        webp_v.extend_from_slice(&512u16.to_le_bytes());
+        webp_v.extend_from_slice(&256u16.to_le_bytes());
+        assert_eq!(sniff_image_dimensions(&webp_v), Some((512, 256)));
+
+        // Minimal BMP header (400x300, negative height top-down)
+        let mut bmp = vec![0u8; 26];
+        bmp[0] = b'B';
+        bmp[1] = b'M';
+        bmp[18..22].copy_from_slice(&400i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-300i32).to_le_bytes());
+        assert_eq!(sniff_image_dimensions(&bmp), Some((400, 300)));
+
+        // AssetStore::image_dimensions + merge_from
+        let mut store_a = AssetStore::new();
+        let k_jpg = store_a.insert_bytes(jpg, "jpg");
+        let mut store_b = AssetStore::new();
+        let k_webp = store_b.insert_bytes(webp_x, "webp");
+        store_a.merge_from(&store_b);
+        let dims = store_a.image_dimensions();
+        assert_eq!(dims.get(&k_jpg), Some(&(1280, 720)));
+        assert_eq!(dims.get(&k_webp), Some(&(1920, 1080)));
+    }
+
+    #[test]
+    fn document_session_detects_external_disk_changes_and_dirty_conflicts() {
+        let dir = unique_test_dir("external_reload");
+        let path = dir.join("deck.telluma");
+        fs::write(&path, b"initial-v1").unwrap();
+
+        let mut session = DocumentSession::from_file(path.clone(), 0);
+        let fp1 = read_disk_fingerprint(&path).expect("initial fingerprint");
+        assert_eq!(session.disk_fingerprint, Some(fp1));
+        assert_eq!(
+            session.check_external_change(0, Some(fp1)),
+            ExternalChangeStatus::Unchanged
+        );
+
+        // External process writes a longer payload (simulating MCP edit_board).
+        fs::write(&path, b"external-mcp-update-v2").unwrap();
+        let fp2 = read_disk_fingerprint(&path).expect("updated fingerprint");
+        assert_ne!(fp1, fp2);
+
+        // Clean in-memory revision -> safe to auto-reload.
+        assert_eq!(
+            session.check_external_change(0, Some(fp2)),
+            ExternalChangeStatus::ReloadClean
+        );
+        // Dirty in-memory revision -> conflict, must not silently overwrite.
+        assert_eq!(
+            session.check_external_change(3, Some(fp2)),
+            ExternalChangeStatus::ConflictDirty
+        );
+
+        // After mark_saved (or reload sync), fingerprint catches up -> Unchanged.
+        session.mark_saved(3);
+        assert_eq!(
+            session.check_external_change(3, Some(fp2)),
+            ExternalChangeStatus::Unchanged
+        );
+
+        // Unwritten draft never flags external change.
+        let draft = DocumentSession::new_draft(0, None);
+        assert_eq!(
+            draft.check_external_change(0, Some(fp2)),
+            ExternalChangeStatus::Unchanged
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

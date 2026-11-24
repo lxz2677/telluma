@@ -108,6 +108,10 @@ const fn is_false(v: &bool) -> bool {
     !*v
 }
 
+fn is_default_style(style: &StyleId) -> bool {
+    style.as_str().is_empty() || style.as_str() == StyleId::DEFAULT_ID
+}
+
 /// Per-board override for the signature overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasSignature {
@@ -260,10 +264,12 @@ pub enum FreeContent {
         #[serde(default)]
         text: String,
     },
-    /// Grouping frame with a corner title badge.
+    /// Grouping frame with a corner title badge and optional semantic style slot.
     Frame {
         #[serde(default)]
         title: String,
+        #[serde(default, skip_serializing_if = "is_default_style")]
+        style: StyleId,
     },
     /// Geometric shape (v1 supports ellipse only).
     Shape {
@@ -830,6 +836,7 @@ mod tests {
             group_id: None,
             content: FreeContent::Frame {
                 title: "拼图".into(),
+                style: StyleId::sage(),
             },
         });
         board.edges.push(Edge {

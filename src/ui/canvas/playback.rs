@@ -1,0 +1,340 @@
+//! Playback mode lifecycle, camera focus sync, texture prewarming, and playback actions.
+
+use super::*;
+
+impl CanvasView {
+    /// Pre-bake all board cards, free labels, frame titles, and edge labels at `Standard (2x)`
+    /// right before entering playback so long-distance camera flights never hitch on first pass.
+    pub(super) fn prewarm_standard_textures(&mut self) {
+        let board = self.store.board();
+        for node in &board.nodes {
+            let _ = self.card_cache.get_or_bake_card(
+                node,
+                RasterTier::Standard,
+                &self.template,
+                &self.highlight_cache,
+                &self.image_dims,
+            );
+        }
+        for free in &board.frees {
+            match &free.content {
+                FreeContent::Frame { title, style } if !title.is_empty() => {
+                    let fs = self.template.frame_style(style);
+                    let _ = self.card_cache.get_or_bake_label(
+                        title,
+                        false,
+                        13.0,
+                        FontWeight::MEDIUM,
+                        1.35,
+                        fs.label_text,
+                        RasterTier::Standard,
+                    );
+                }
+                FreeContent::Label { text } if !text.is_empty() => {
+                    let _ = self.card_cache.get_or_bake_label(
+                        text,
+                        false,
+                        self.template.free_label_size,
+                        FontWeight::MEDIUM,
+                        1.35,
+                        self.template.free_label_text,
+                        RasterTier::Standard,
+                    );
+                }
+                _ => {}
+            }
+        }
+        for edge in &board.edges {
+            if !edge.label.is_empty() {
+                let _ = self.card_cache.get_or_bake_label(
+                    &edge.label,
+                    false,
+                    14.0,
+                    FontWeight::MEDIUM,
+                    1.35,
+                    self.template.frame_label_text,
+                    RasterTier::Standard,
+                );
+            }
+        }
+    }
+
+    pub(super) fn playback_always_hide_cursor(&self, cx: &App) -> bool {
+        global_settings(cx).is_some_and(|s| s.read(cx).settings().playback.always_hide_cursor)
+    }
+
+    pub(super) fn sync_play_cursor_visibility(&self, window: &Window, cx: &App) {
+        let hide = self.play.is_some()
+            && !self.shortcuts_modal_open
+            && !self.export_modal_open
+            && window.is_window_active()
+            && self.playback_always_hide_cursor(cx);
+        platform::set_cursor_always_hidden(hide);
+    }
+
+    pub(super) fn on_keyboard_play_flip(&self, cx: &App) {
+        if !self.playback_always_hide_cursor(cx) {
+            platform::hide_cursor_until_mouse_moves();
+        }
+    }
+
+    // =========================================================================
+    // Playback lifecycle & controls
+    // =========================================================================
+
+    pub(super) fn enter_play_mode(&mut self, start_step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            return;
+        }
+        let Some(player) = PlayerState::start(self.store.board(), start_step) else {
+            return;
+        };
+
+        // Commit any active inline text edit and cancel any in-progress edit drag cleanly.
+        self.commit_title_rename(window, cx);
+        self.commit_order_edit(window, cx);
+        self.commit_inline_edit(window, cx);
+        if self.store.is_editing_transaction() {
+            self.store.cancel_edit();
+        }
+        self.drag = None;
+        self.order_drag = None;
+        self.revisit_pick_after = None;
+        self.revisit_hover_node = None;
+        self.active_menu = None;
+        self.signature_popover_open = false;
+        self.shortcuts_modal_open = false;
+        self.export_modal_open = false;
+        self.snap_guides.clear();
+        self.prewarm_standard_textures();
+
+        let now = self.now_secs();
+        let saved_edit_camera = self.camera.sample(now);
+        let auto_16_9 = global_settings(cx)
+            .is_some_and(|s| s.read(cx).settings().playback.auto_resize_16_9);
+        let viewport = if auto_16_9
+            && let Some((w, h)) = platform::resize_window_to_max_16_9(window)
+        {
+            Size2::new(w as f32, h as f32)
+        } else {
+            Self::viewport_size2(window)
+        };
+        let target = player.target_camera(self.store.board(), &self.node_rects_cache, viewport);
+        let mut anim = PlayAnimState::new(self.store.board(), &self.node_rects_cache, &player, now);
+
+        window.set_native_titlebar_visibility(false);
+        if self.playback_always_hide_cursor(cx) && window.is_window_active() {
+            platform::set_cursor_always_hidden(true);
+        }
+
+        let pointer_near_bottom =
+            f32::from(window.mouse_position().y) >= (viewport.h - HUD_TRIGGER_BOTTOM_PX);
+        if pointer_near_bottom {
+            anim.set_hud_visible(true, now, &self.template.motion);
+        }
+
+        self.play = Some(PlayRuntime {
+            player,
+            anim,
+            saved_edit_camera,
+            hud_hovered: false,
+            pointer_near_bottom,
+            f_down: false,
+            f_hold_triggered: false,
+            f_hold_task: None,
+            hovering_clickable_node: false,
+        });
+
+        let duration = saved_edit_camera.recommended_play_duration(
+            target,
+            viewport,
+            self.template.motion.camera_play_secs,
+        );
+        self.camera.animate_to_viewport(
+            target,
+            viewport,
+            now,
+            duration,
+            self.template.motion.camera_easing,
+        );
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn exit_play_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(play) = self.play.take() else {
+            return;
+        };
+        platform::set_cursor_always_hidden(false);
+        window.set_native_titlebar_visibility(true);
+
+        let now = self.now_secs();
+        let viewport = Self::viewport_size2(window);
+        self.camera.animate_to_viewport(
+            play.saved_edit_camera,
+            viewport,
+            now,
+            self.template.motion.camera_edit_secs,
+            self.template.motion.camera_easing,
+        );
+        cx.notify();
+    }
+
+    /// Reconcile animation timelines and fly the camera after mutating `PlayerState`.
+    pub(super) fn sync_playback(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_playback_inner(false, window, cx);
+    }
+
+    /// Snap all element visibility/reveal tracks immediately (zero intermediate card/edge animations)
+    /// while flying the camera smoothly to the new target (used for direct jumps like long-press `F`
+    /// click-jump, `Home`, and `End`).
+    pub(super) fn sync_playback_jump(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_playback_inner(true, window, cx);
+    }
+
+    pub(super) fn sync_playback_inner(
+        &mut self,
+        instant_elements: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now_secs();
+        let viewport = Self::viewport_size2(window);
+        let motion = self.template.motion;
+        let board = self.store.board();
+
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        if instant_elements {
+            play.anim
+                .snap_to_state(board, &self.node_rects_cache, &play.player);
+        } else {
+            play.anim
+                .sync(board, &self.node_rects_cache, &play.player, now, &motion);
+        }
+        let target = play
+            .player
+            .target_camera(board, &self.node_rects_cache, viewport);
+        let current = self.camera.sample(now);
+        let duration =
+            current.recommended_play_duration(target, viewport, motion.camera_play_secs);
+        self.camera
+            .animate_to_viewport(target, viewport, now, duration, motion.camera_easing);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_hud_visibility(&mut self, cx: &mut Context<Self>) {
+        let now = self.now_secs();
+        let motion = self.template.motion;
+        if let Some(play) = &mut self.play {
+            let should_show = play.hud_hovered || play.pointer_near_bottom;
+            if play.anim.hud_visible() != should_show {
+                play.anim.set_hud_visible(should_show, now, &motion);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn hit_test_play_node(&self, screen_pos: Point<Pixels>) -> Option<NodeId> {
+        let play = self.play.as_ref()?;
+        let cam = self.current_camera();
+        let world = cam.screen_to_world(Point2::new(
+            f32::from(screen_pos.x),
+            f32::from(screen_pos.y),
+        ));
+        let board = self.store.board();
+
+        for node in board.nodes.iter().rev() {
+            let clickable =
+                play.player.preview_all || play.player.is_node_revealed(board, node.id);
+            if clickable
+                && let Some(&rect) = self.node_rects_cache.get(&node.id)
+                && crate::engine::point_in_rotated_rect(world, rect, node.rotation)
+            {
+                return Some(node.id);
+            }
+        }
+        None
+    }
+
+    pub(super) fn on_play_from_start(
+        &mut self,
+        _: &PlayFromStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_play_mode(0, window, cx);
+    }
+
+    pub(super) fn on_play_from_selected(
+        &mut self,
+        _: &PlayFromSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board = self.store.board();
+        let start_step = self
+            .editor
+            .selected_nodes()
+            .into_iter()
+            .filter_map(|nid| board.rank(nid))
+            .min()
+            .unwrap_or(0);
+        self.enter_play_mode(start_step, window, cx);
+    }
+
+    pub(super) fn on_play_next(&mut self, _: &PlayNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(play) = &mut self.play {
+            play.player.next(self.store.board());
+            self.on_keyboard_play_flip(cx);
+            self.sync_playback(window, cx);
+        }
+    }
+
+    pub(super) fn on_play_prev(&mut self, _: &PlayPrev, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(play) = &mut self.play {
+            play.player.prev();
+            self.on_keyboard_play_flip(cx);
+            self.sync_playback(window, cx);
+        }
+    }
+
+    pub(super) fn on_play_home(&mut self, _: &PlayHome, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(play) = &mut self.play {
+            play.player.go_home();
+            self.on_keyboard_play_flip(cx);
+            self.sync_playback_jump(window, cx);
+        }
+    }
+
+    pub(super) fn on_play_end(&mut self, _: &PlayEnd, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(play) = &mut self.play {
+            play.player.go_end(self.store.board());
+            self.on_keyboard_play_flip(cx);
+            self.sync_playback_jump(window, cx);
+        }
+    }
+
+    pub(super) fn on_play_escape(&mut self, _: &PlayEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_modal_open {
+            self.export_modal_open = false;
+            self.sync_play_cursor_visibility(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.shortcuts_modal_open {
+            self.shortcuts_modal_open = false;
+            self.sync_play_cursor_visibility(window, cx);
+            cx.notify();
+            return;
+        }
+        let outcome = self.play.as_mut().map(|p| p.player.escape());
+        match outcome {
+            Some(EscapeOutcome::Handled) => self.sync_playback(window, cx),
+            Some(EscapeOutcome::ExitPlayMode) => self.exit_play_mode(window, cx),
+            None => {}
+        }
+    }
+
+}

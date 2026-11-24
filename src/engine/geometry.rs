@@ -806,6 +806,7 @@ mod tests {
             group_id: Some(gid),
             content: FreeContent::Frame {
                 title: "分组".into(),
+                style: StyleId::default_slot(),
             },
         };
         let outside = Node {

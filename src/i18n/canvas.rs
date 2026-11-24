@@ -1,0 +1,1387 @@
+//! Localized strings for Canvas UI, order panel, overlays, modals, menus, toasts, and HTML export.
+
+use super::Lang;
+
+impl Lang {
+    // =========================================================================
+    // Canvas UI, Modals, Menus & Toasts (`canvas.rs`, `edit_chrome.rs`, etc.)
+    // =========================================================================
+
+    pub const fn canvas_rename_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "输入画布名称",
+            Self::En => "Board name",
+        }
+    }
+
+    pub fn toast_renamed(self, name: &str) -> String {
+        match self {
+            Self::Zh => format!("已重命名为「{name}」"),
+            Self::En => format!("Renamed to “{name}”"),
+        }
+    }
+
+    pub const fn sig_hidden_badge(self) -> &'static str {
+        match self {
+            Self::Zh => "署名已隐藏",
+            Self::En => "Signature Hidden",
+        }
+    }
+
+    pub const fn sig_popover_show_on_board(self) -> &'static str {
+        match self {
+            Self::Zh => "在此画布显示署名",
+            Self::En => "Show signature on this board",
+        }
+    }
+
+    pub const fn sig_popover_board_corner(self) -> &'static str {
+        match self {
+            Self::Zh => "此画布位置",
+            Self::En => "Corner for this board",
+        }
+    }
+
+    pub const fn sig_popover_edit_content(self) -> &'static str {
+        match self {
+            Self::Zh => "编辑署名内容…",
+            Self::En => "Edit Signature…",
+        }
+    }
+
+    // --- Shortcuts Modal ---
+
+    pub const fn shortcuts_modal_title(self) -> &'static str {
+        match self {
+            Self::Zh => "快捷键",
+            Self::En => "Keyboard Shortcuts",
+        }
+    }
+
+    pub const fn shortcuts_sec_edit(self) -> &'static str {
+        match self {
+            Self::Zh => "编辑与创作",
+            Self::En => "Editing & Creation",
+        }
+    }
+
+    pub const fn shortcuts_sec_play(self) -> &'static str {
+        match self {
+            Self::Zh => "播放与演示",
+            Self::En => "Playback & Presenting",
+        }
+    }
+
+    pub const fn shortcuts_sec_view(self) -> &'static str {
+        match self {
+            Self::Zh => "视图与窗口",
+            Self::En => "View & Window",
+        }
+    }
+
+    pub const fn shortcuts_sec_file(self) -> &'static str {
+        match self {
+            Self::Zh => "文件与应用",
+            Self::En => "File & App",
+        }
+    }
+
+    pub const fn sc_select_tool(self) -> &'static str {
+        match self {
+            Self::Zh => "选择工具",
+            Self::En => "Select tool",
+        }
+    }
+
+    pub const fn sc_new_cards(self) -> &'static str {
+        match self {
+            Self::Zh => "新建文本 / 图片 / 代码 / 便签",
+            Self::En => "New Text / Image / Code / Sticky",
+        }
+    }
+
+    pub const fn sc_edit_card(self) -> &'static str {
+        match self {
+            Self::Zh => "编辑卡片文字（完成）",
+            Self::En => "Edit card text (Done)",
+        }
+    }
+
+    pub const fn sc_connect_order(self) -> &'static str {
+        match self {
+            Self::Zh => "按多选顺序连线",
+            Self::En => "Connect in selection order",
+        }
+    }
+
+    pub const fn sc_group_step(self) -> &'static str {
+        match self {
+            Self::Zh => "将多选卡片合为同一步",
+            Self::En => "Combine into one step",
+        }
+    }
+
+    pub const fn sc_lock_group(self) -> &'static str {
+        match self {
+            Self::Zh => "锁定 / 解锁多选组合",
+            Self::En => "Lock / Unlock group",
+        }
+    }
+
+    pub const fn sc_smart_paste(self) -> &'static str {
+        match self {
+            Self::Zh => "智能粘贴（图片 / 代码 / 文本）",
+            Self::En => "Smart paste (image / code / text)",
+        }
+    }
+
+    pub const fn sc_undo_redo(self) -> &'static str {
+        match self {
+            Self::Zh => "撤销 / 重做",
+            Self::En => "Undo / Redo",
+        }
+    }
+
+    pub const fn sc_select_all_delete(self) -> &'static str {
+        match self {
+            Self::Zh => "全选 / 删除选中",
+            Self::En => "Select all / Delete",
+        }
+    }
+
+    pub const fn sc_disable_snap(self) -> &'static str {
+        match self {
+            Self::Zh => "拖拽时临时关闭吸附对齐",
+            Self::En => "Disable snapping while dragging",
+        }
+    }
+
+    pub const fn sc_hold_cmd(self) -> &'static str {
+        match self {
+            Self::Zh => "按住 ⌘",
+            Self::En => "Hold ⌘",
+        }
+    }
+
+    pub const fn sc_play_start(self) -> &'static str {
+        match self {
+            Self::Zh => "从第一步开始播放",
+            Self::En => "Play from first step",
+        }
+    }
+
+    pub const fn sc_play_selected(self) -> &'static str {
+        match self {
+            Self::Zh => "从选中卡片开始播放",
+            Self::En => "Play from selected card",
+        }
+    }
+
+    pub const fn sc_next_step(self) -> &'static str {
+        match self {
+            Self::Zh => "下一步",
+            Self::En => "Next step",
+        }
+    }
+
+    pub const fn sc_next_step_keys(self) -> &'static str {
+        match self {
+            Self::Zh => "→ / 空格 / ⏎",
+            Self::En => "→ / Space / ⏎",
+        }
+    }
+
+    pub const fn sc_prev_step(self) -> &'static str {
+        match self {
+            Self::Zh => "上一步",
+            Self::En => "Previous step",
+        }
+    }
+
+    pub const fn sc_toggle_overview(self) -> &'static str {
+        match self {
+            Self::Zh => "切换已揭示全景",
+            Self::En => "Toggle revealed overview",
+        }
+    }
+
+    pub const fn sc_tap_f(self) -> &'static str {
+        match self {
+            Self::Zh => "短按 F",
+            Self::En => "Tap F",
+        }
+    }
+
+    pub const fn sc_hold_overview(self) -> &'static str {
+        match self {
+            Self::Zh => "锁存全部全景（点卡片直达）",
+            Self::En => "Lock full overview (click to jump)",
+        }
+    }
+
+    pub const fn sc_hold_f(self) -> &'static str {
+        match self {
+            Self::Zh => "长按 F",
+            Self::En => "Hold F",
+        }
+    }
+
+    pub const fn sc_home_end(self) -> &'static str {
+        match self {
+            Self::Zh => "跳至开头 / 结尾",
+            Self::En => "Jump to start / end",
+        }
+    }
+
+    pub const fn sc_exit_play(self) -> &'static str {
+        match self {
+            Self::Zh => "退出全景或返回编辑",
+            Self::En => "Exit overview or playback",
+        }
+    }
+
+    pub const fn sc_zoom(self) -> &'static str {
+        match self {
+            Self::Zh => "放大 / 缩小画布",
+            Self::En => "Zoom in / out",
+        }
+    }
+
+    pub const fn sc_fit_all(self) -> &'static str {
+        match self {
+            Self::Zh => "适合窗口显示全部",
+            Self::En => "Zoom to fit all",
+        }
+    }
+
+    pub const fn sc_toggle_order(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏播放顺序面板",
+            Self::En => "Show / hide Play Order panel",
+        }
+    }
+
+    pub const fn sc_max_16_9(self) -> &'static str {
+        match self {
+            Self::Zh => "调整窗口为最大 16:9",
+            Self::En => "Fit window to max 16:9",
+        }
+    }
+
+    pub const fn sc_fullscreen(self) -> &'static str {
+        match self {
+            Self::Zh => "进入 / 退出全屏",
+            Self::En => "Toggle full screen",
+        }
+    }
+
+    pub const fn sc_toggle_shortcuts(self) -> &'static str {
+        match self {
+            Self::Zh => "打开 / 关闭快捷键",
+            Self::En => "Show / hide shortcuts",
+        }
+    }
+
+    pub const fn sc_new_board(self) -> &'static str {
+        match self {
+            Self::Zh => "新建画布",
+            Self::En => "New board",
+        }
+    }
+
+    pub const fn sc_open_board(self) -> &'static str {
+        match self {
+            Self::Zh => "打开画布…",
+            Self::En => "Open board…",
+        }
+    }
+
+    pub const fn sc_save_as(self) -> &'static str {
+        match self {
+            Self::Zh => "存储 / 另存为…",
+            Self::En => "Save / Save As…",
+        }
+    }
+
+    pub const fn sc_export_html(self) -> &'static str {
+        match self {
+            Self::Zh => "导出为 HTML…",
+            Self::En => "Export as HTML…",
+        }
+    }
+
+    pub const fn sc_close_window(self) -> &'static str {
+        match self {
+            Self::Zh => "关闭当前窗口",
+            Self::En => "Close window",
+        }
+    }
+
+    pub const fn sc_open_settings(self) -> &'static str {
+        match self {
+            Self::Zh => "打开设置",
+            Self::En => "Open Settings",
+        }
+    }
+
+    pub const fn sc_quit(self) -> &'static str {
+        match self {
+            Self::Zh => "退出 Telluma",
+            Self::En => "Quit Telluma",
+        }
+    }
+
+    // --- Export HTML Modal ---
+
+    pub const fn export_modal_title(self) -> &'static str {
+        match self {
+            Self::Zh => "导出为 HTML",
+            Self::En => "Export as HTML",
+        }
+    }
+
+    pub const fn export_modal_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "导出为单个离线播放 HTML 文件，可在任意电脑、平板或手机浏览器中演示。",
+            Self::En => "Creates a single self-contained HTML file you can present offline on any desktop, tablet, or phone.",
+        }
+    }
+
+    pub const fn export_include_sig_title(self) -> &'static str {
+        match self {
+            Self::Zh => "包含画布署名",
+            Self::En => "Include signature",
+        }
+    }
+
+    pub const fn export_include_sig_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "将当前全局署名快照内联到导出的演示页角落",
+            Self::En => "Embed your current signature watermark in the corner",
+        }
+    }
+
+    pub const fn export_include_sig_unconfigured(self) -> &'static str {
+        match self {
+            Self::Zh => "尚未在设置中配置署名内容",
+            Self::En => "No signature configured in Settings yet",
+        }
+    }
+
+    pub const fn export_open_browser_title(self) -> &'static str {
+        match self {
+            Self::Zh => "导出后在浏览器中打开",
+            Self::En => "Open in browser after export",
+        }
+    }
+
+    pub const fn export_open_browser_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "写入完成后自动调用默认浏览器预览播放效果",
+            Self::En => "Preview the presentation right away in your default browser",
+        }
+    }
+
+    pub const fn btn_cancel(self) -> &'static str {
+        match self {
+            Self::Zh => "取消",
+            Self::En => "Cancel",
+        }
+    }
+
+    pub const fn btn_export(self) -> &'static str {
+        match self {
+            Self::Zh => "导出…",
+            Self::En => "Export…",
+        }
+    }
+
+    // --- Canvas Toasts & Prompts ---
+
+    pub fn toast_autosave_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("自动保存失败：{err}"),
+            Self::En => format!("Autosave failed: {err}"),
+        }
+    }
+
+    pub const fn toast_reloaded_external(self) -> &'static str {
+        match self {
+            Self::Zh => "已同步磁盘最新修改（可 ⌘Z 撤销）",
+            Self::En => "Reloaded external changes (⌘Z to undo)",
+        }
+    }
+
+    pub const fn toast_external_conflict(self) -> &'static str {
+        match self {
+            Self::Zh => "磁盘文件已被外部修改，已暂停自动保存（按 ⌘S 覆盖）",
+            Self::En => "File changed on disk; autosave paused (⌘S to overwrite)",
+        }
+    }
+
+    pub const fn toast_new_empty_board(self) -> &'static str {
+        match self {
+            Self::Zh => "已新建空白画布",
+            Self::En => "Created new board",
+        }
+    }
+
+    pub fn toast_opened(self, title: &str) -> String {
+        match self {
+            Self::Zh => format!("已打开「{title}」"),
+            Self::En => format!("Opened “{title}”"),
+        }
+    }
+
+    pub const fn toast_saved(self) -> &'static str {
+        match self {
+            Self::Zh => "已保存",
+            Self::En => "Saved",
+        }
+    }
+
+    pub fn toast_saved_named(self, title: &str) -> String {
+        match self {
+            Self::Zh => format!("已保存「{title}」"),
+            Self::En => format!("Saved “{title}”"),
+        }
+    }
+
+    pub fn toast_save_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("保存失败：{err}"),
+            Self::En => format!("Save failed: {err}"),
+        }
+    }
+
+    pub const fn toast_export_empty(self) -> &'static str {
+        match self {
+            Self::Zh => "当前画布还没有卡片，无法导出播放页",
+            Self::En => "Add at least one card before exporting",
+        }
+    }
+
+    pub const fn export_fallback_filename(self) -> &'static str {
+        match self {
+            Self::Zh => "演示.html",
+            Self::En => "presentation.html",
+        }
+    }
+
+    pub fn toast_exported(self, file_name: &str) -> String {
+        match self {
+            Self::Zh => format!("已导出「{file_name}」"),
+            Self::En => format!("Exported “{file_name}”"),
+        }
+    }
+
+    pub fn toast_export_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("导出失败：{err}"),
+            Self::En => format!("Export failed: {err}"),
+        }
+    }
+
+    pub const fn toast_pasted_image(self) -> &'static str {
+        match self {
+            Self::Zh => "已粘贴图片",
+            Self::En => "Pasted image",
+        }
+    }
+
+    pub const fn toast_pasted(self) -> &'static str {
+        match self {
+            Self::Zh => "已粘贴",
+            Self::En => "Pasted",
+        }
+    }
+
+    pub const fn toast_replaced_image(self) -> &'static str {
+        match self {
+            Self::Zh => "已替换图片",
+            Self::En => "Image replaced",
+        }
+    }
+
+    pub fn toast_imported_images(self, count: usize) -> String {
+        match self {
+            Self::Zh => {
+                if count <= 1 {
+                    "已导入图片".to_string()
+                } else {
+                    format!("已导入 {count} 张图片")
+                }
+            }
+            Self::En => {
+                if count <= 1 {
+                    "Image imported".to_string()
+                } else {
+                    format!("Imported {count} images")
+                }
+            }
+        }
+    }
+
+    pub const fn toast_drop_image_formats(self) -> &'static str {
+        match self {
+            Self::Zh => "请拖入 PNG / JPG / WebP / GIF / SVG 图片文件",
+            Self::En => "Drop a PNG, JPG, WebP, GIF, or SVG image",
+        }
+    }
+
+    pub const fn prompt_pick_image(self) -> &'static str {
+        match self {
+            Self::Zh => "选择图片",
+            Self::En => "Choose Image",
+        }
+    }
+
+    pub const fn toast_unsupported_image(self) -> &'static str {
+        match self {
+            Self::Zh => "不支持的图片格式（支持 PNG / JPG / WebP / GIF / SVG）",
+            Self::En => "Unsupported image format (PNG, JPG, WebP, GIF, or SVG only)",
+        }
+    }
+
+    pub const fn toast_updated_image(self) -> &'static str {
+        match self {
+            Self::Zh => "已更新图片",
+            Self::En => "Image updated",
+        }
+    }
+
+    pub fn toast_read_image_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("读取图片失败：{err}"),
+            Self::En => format!("Failed to read image: {err}"),
+        }
+    }
+
+    pub const fn toast_fullscreen_no_16_9(self) -> &'static str {
+        match self {
+            Self::Zh => "全屏状态下无需调整 16:9",
+            Self::En => "Already in full screen",
+        }
+    }
+
+    pub fn toast_resized_16_9(self, w: u32, h: u32) -> String {
+        match self {
+            Self::Zh => format!("窗口已调整为 {w}×{h}（16:9）"),
+            Self::En => format!("Window fitted to {w}×{h} (16:9)"),
+        }
+    }
+
+    pub const fn toast_undone(self) -> &'static str {
+        match self {
+            Self::Zh => "已撤销",
+            Self::En => "Undone",
+        }
+    }
+
+    pub const fn toast_redone(self) -> &'static str {
+        match self {
+            Self::Zh => "已重做",
+            Self::En => "Redone",
+        }
+    }
+
+    pub const fn toast_connect_need_two(self) -> &'static str {
+        match self {
+            Self::Zh => "先按住 ⇧ 选中两个节点，再按 L",
+            Self::En => "Shift-click at least two cards, then press L",
+        }
+    }
+
+    pub const fn toast_edge_already_exists(self) -> &'static str {
+        match self {
+            Self::Zh => "选中节点之间已有连线",
+            Self::En => "Selected cards are already connected",
+        }
+    }
+
+    pub fn toast_connected_edges(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("已按顺序连好 {count} 条线"),
+            Self::En => {
+                if count == 1 {
+                    "Connected 1 link".to_string()
+                } else {
+                    format!("Connected {count} links in order")
+                }
+            }
+        }
+    }
+
+    pub const fn toast_group_need_two(self) -> &'static str {
+        match self {
+            Self::Zh => "先按住 ⇧ 选中两个以上节点，再按 G",
+            Self::En => "Shift-click two or more cards, then press G",
+        }
+    }
+
+    pub const fn toast_grouped_step(self) -> &'static str {
+        match self {
+            Self::Zh => "已合成一步，播放时同时出现",
+            Self::En => "Combined into one step — reveals together",
+        }
+    }
+
+    pub const fn toast_already_same_step(self) -> &'static str {
+        match self {
+            Self::Zh => "选中节点已在同一步中",
+            Self::En => "Already in the same step",
+        }
+    }
+
+    pub const fn toast_opened_link(self) -> &'static str {
+        match self {
+            Self::Zh => "已在浏览器中打开链接",
+            Self::En => "Opened link in browser",
+        }
+    }
+
+    pub const fn toast_split_step(self) -> &'static str {
+        match self {
+            Self::Zh => "已单独成为一步",
+            Self::En => "Split into its own step",
+        }
+    }
+
+    pub const fn toast_reordered_steps(self) -> &'static str {
+        match self {
+            Self::Zh => "已调整顺序",
+            Self::En => "Step order updated",
+        }
+    }
+
+    pub const fn toast_reordered_in_step(self) -> &'static str {
+        match self {
+            Self::Zh => "已调整组内先后",
+            Self::En => "Order within step updated",
+        }
+    }
+
+    pub const fn toast_merged_into_step(self) -> &'static str {
+        match self {
+            Self::Zh => "已合进这一组，播放时同时出现",
+            Self::En => "Merged into step — reveals together",
+        }
+    }
+
+    pub fn toast_added_revisit(self, step_num: usize) -> String {
+        match self {
+            Self::Zh => format!("已添加到第 {step_num} 步（再次聚焦）"),
+            Self::En => format!("Added revisit at step {step_num}"),
+        }
+    }
+
+    pub const fn toast_inserted_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "已插入再次聚焦步骤，可拖拽调整位置",
+            Self::En => "Revisit step added — drag to place",
+        }
+    }
+
+    pub const fn toast_removed_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "已移除该回看步骤",
+            Self::En => "Removed revisit step",
+        }
+    }
+
+    pub const fn toast_revisit_pick_earlier_only(self) -> &'static str {
+        match self {
+            Self::Zh => "请选择当前步之前出现过的卡片",
+            Self::En => "Pick a card that appeared earlier",
+        }
+    }
+
+    pub fn order_pick_revisit_banner(self, step_num: usize) -> String {
+        match self {
+            Self::Zh => format!("点击前面卡片或步骤，在第 {step_num} 步后回看"),
+            Self::En => format!("Click an earlier card or step to revisit after step {step_num}"),
+        }
+    }
+
+    pub const fn order_pick_revisit_cursor(self) -> &'static str {
+        match self {
+            Self::Zh => "点选要回看的卡片",
+            Self::En => "Pick card to revisit",
+        }
+    }
+
+    pub fn order_pick_revisit_cursor_target(self, name: &str) -> String {
+        match self {
+            Self::Zh => format!("回看：{name}"),
+            Self::En => format!("Revisit: {name}"),
+        }
+    }
+
+    pub const fn order_pick_revisit_cancel(self) -> &'static str {
+        match self {
+            Self::Zh => "取消",
+            Self::En => "Cancel",
+        }
+    }
+
+    pub const fn toast_two_nodes_already_connected(self) -> &'static str {
+        match self {
+            Self::Zh => "这两个节点之间已有连线",
+            Self::En => "These two cards are already connected",
+        }
+    }
+
+    pub const fn toast_reverse_edge_exists(self) -> &'static str {
+        match self {
+            Self::Zh => "反方向连线已存在",
+            Self::En => "Reverse connection already exists",
+        }
+    }
+
+    pub const fn toast_unlocked(self) -> &'static str {
+        match self {
+            Self::Zh => "已解除锁定",
+            Self::En => "Group unlocked",
+        }
+    }
+
+    pub const fn toast_locked(self) -> &'static str {
+        match self {
+            Self::Zh => "已锁定，拖动时将联动移动",
+            Self::En => "Locked — items now move together",
+        }
+    }
+
+    // --- Inline Editor Placeholders ---
+
+    pub const fn placeholder_image_caption(self) -> &'static str {
+        match self {
+            Self::Zh => "# 图片说明（支持 Markdown）",
+            Self::En => "# Image caption (Markdown supported)",
+        }
+    }
+
+    pub const fn placeholder_sticky(self) -> &'static str {
+        match self {
+            Self::Zh => "写点什么…（支持 Markdown）",
+            Self::En => "Jot something down… (Markdown supported)",
+        }
+    }
+
+    pub const fn placeholder_text_card(self) -> &'static str {
+        match self {
+            Self::Zh => "# 输入标题，支持 > 标签、- / 1. 列表、**加粗**",
+            Self::En => "# Heading — supports > kicker, lists, **bold**",
+        }
+    }
+
+    pub const fn placeholder_code_title(self) -> &'static str {
+        match self {
+            Self::Zh => "标题",
+            Self::En => "Title",
+        }
+    }
+
+    pub const fn placeholder_code_file(self) -> &'static str {
+        match self {
+            Self::Zh => "文件名",
+            Self::En => "Filename",
+        }
+    }
+
+    pub const fn placeholder_code_body(self) -> &'static str {
+        match self {
+            Self::Zh => "输入代码…",
+            Self::En => "Write code…",
+        }
+    }
+
+    pub const fn placeholder_free_label(self) -> &'static str {
+        match self {
+            Self::Zh => "纯文字",
+            Self::En => "Label",
+        }
+    }
+
+    pub const fn placeholder_frame_title(self) -> &'static str {
+        match self {
+            Self::Zh => "分组名称",
+            Self::En => "Group title",
+        }
+    }
+
+    pub const fn placeholder_edge_label(self) -> &'static str {
+        match self {
+            Self::Zh => "输入标签…",
+            Self::En => "Add label…",
+        }
+    }
+
+    pub const fn inline_image_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "图片",
+            Self::En => "Image",
+        }
+    }
+
+    pub const fn inline_label_fallback(self) -> &'static str {
+        match self {
+            Self::Zh => "自由标签",
+            Self::En => "Label",
+        }
+    }
+
+    pub const fn inline_frame_fallback(self) -> &'static str {
+        match self {
+            Self::Zh => "分组标题",
+            Self::En => "Frame Title",
+        }
+    }
+
+    pub const fn inline_edge_fallback(self) -> &'static str {
+        match self {
+            Self::Zh => "连线说明",
+            Self::En => "Edge Label",
+        }
+    }
+
+    // --- Context Menus & Edit Chrome (`canvas.rs`, `edit_chrome.rs`) ---
+
+    pub const fn ctx_new_and_connect(self) -> &'static str {
+        match self {
+            Self::Zh => "新建并连上",
+            Self::En => "New & Connect",
+        }
+    }
+
+    pub const fn ctx_new_header(self) -> &'static str {
+        match self {
+            Self::Zh => "新建",
+            Self::En => "New",
+        }
+    }
+
+    pub const fn card_text_short(self) -> &'static str {
+        match self {
+            Self::Zh => "文本卡",
+            Self::En => "Text Card",
+        }
+    }
+
+    pub const fn card_image_short(self) -> &'static str {
+        match self {
+            Self::Zh => "图片",
+            Self::En => "Image",
+        }
+    }
+
+    pub const fn card_code_short(self) -> &'static str {
+        match self {
+            Self::Zh => "代码",
+            Self::En => "Code",
+        }
+    }
+
+    pub const fn card_sticky_short(self) -> &'static str {
+        match self {
+            Self::Zh => "便签",
+            Self::En => "Sticky Note",
+        }
+    }
+
+    pub const fn free_label_short(self) -> &'static str {
+        match self {
+            Self::Zh => "纯文字",
+            Self::En => "Text Label",
+        }
+    }
+
+    pub const fn free_frame_short(self) -> &'static str {
+        match self {
+            Self::Zh => "分组框",
+            Self::En => "Frame",
+        }
+    }
+
+    pub const fn free_shape_short(self) -> &'static str {
+        match self {
+            Self::Zh => "形状",
+            Self::En => "Shape",
+        }
+    }
+
+    pub const fn ctx_edit_label(self) -> &'static str {
+        match self {
+            Self::Zh => "修改标签",
+            Self::En => "Edit Label",
+        }
+    }
+
+    pub const fn ctx_add_label(self) -> &'static str {
+        match self {
+            Self::Zh => "添加标签",
+            Self::En => "Add Label",
+        }
+    }
+
+    pub const fn ctx_reverse_edge(self) -> &'static str {
+        match self {
+            Self::Zh => "反转方向",
+            Self::En => "Reverse Direction",
+        }
+    }
+
+    pub const fn ctx_delete_edge(self) -> &'static str {
+        match self {
+            Self::Zh => "删除连线",
+            Self::En => "Delete Connection",
+        }
+    }
+
+    pub const fn ctx_edit_text(self) -> &'static str {
+        match self {
+            Self::Zh => "编辑文字",
+            Self::En => "Edit Text",
+        }
+    }
+
+    pub const fn ctx_play_from_here(self) -> &'static str {
+        match self {
+            Self::Zh => "从这里开始播放",
+            Self::En => "Play from Here",
+        }
+    }
+
+    pub const fn ctx_split_step(self) -> &'static str {
+        match self {
+            Self::Zh => "单独成为一步",
+            Self::En => "Split into Own Step",
+        }
+    }
+
+    pub const fn ctx_add_revisit(self) -> &'static str {
+        match self {
+            Self::Zh => "再次聚焦（加到末尾）",
+            Self::En => "Add Revisit Step",
+        }
+    }
+
+    pub const fn ctx_connect_in_order(self) -> &'static str {
+        match self {
+            Self::Zh => "按选择顺序连线",
+            Self::En => "Connect in Order",
+        }
+    }
+
+    pub const fn ctx_combine_step(self) -> &'static str {
+        match self {
+            Self::Zh => "合成一步",
+            Self::En => "Combine into One Step",
+        }
+    }
+
+    pub const fn empty_canvas_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "双击任意位置，新建一张卡片",
+            Self::En => "Double-click anywhere to add a card",
+        }
+    }
+
+    // --- Floating Toolbar (`edit_chrome.rs`) ---
+
+    pub const fn tb_line_numbers(self) -> &'static str {
+        match self {
+            Self::Zh => "行号",
+            Self::En => "Lines",
+        }
+    }
+
+    pub const fn tb_connect_l(self) -> &'static str {
+        match self {
+            Self::Zh => "连线 L",
+            Self::En => "Link L",
+        }
+    }
+
+    pub const fn tb_group_g(self) -> &'static str {
+        match self {
+            Self::Zh => "合步 G",
+            Self::En => "Step G",
+        }
+    }
+
+    pub const fn side_auto(self) -> &'static str {
+        match self {
+            Self::Zh => "自动",
+            Self::En => "Auto",
+        }
+    }
+
+    pub const fn side_top(self) -> &'static str {
+        match self {
+            Self::Zh => "上",
+            Self::En => "T",
+        }
+    }
+
+    pub const fn side_right(self) -> &'static str {
+        match self {
+            Self::Zh => "右",
+            Self::En => "R",
+        }
+    }
+
+    pub const fn side_bottom(self) -> &'static str {
+        match self {
+            Self::Zh => "下",
+            Self::En => "B",
+        }
+    }
+
+    pub const fn side_left(self) -> &'static str {
+        match self {
+            Self::Zh => "左",
+            Self::En => "L",
+        }
+    }
+
+    pub const fn tb_edge_from(self) -> &'static str {
+        match self {
+            Self::Zh => "起",
+            Self::En => "From",
+        }
+    }
+
+    pub const fn tb_edge_to(self) -> &'static str {
+        match self {
+            Self::Zh => "终",
+            Self::En => "To",
+        }
+    }
+
+    pub const fn tb_edit_label(self) -> &'static str {
+        match self {
+            Self::Zh => "改标签",
+            Self::En => "Edit Label",
+        }
+    }
+
+    pub const fn tb_add_label(self) -> &'static str {
+        match self {
+            Self::Zh => "加标签",
+            Self::En => "Label",
+        }
+    }
+
+    pub const fn tb_reverse(self) -> &'static str {
+        match self {
+            Self::Zh => "反转",
+            Self::En => "Flip",
+        }
+    }
+
+    // --- Play Order Panel (`order_panel.rs`) ---
+
+    pub const fn order_panel_title(self) -> &'static str {
+        match self {
+            Self::Zh => "播放顺序",
+            Self::En => "Play Order",
+        }
+    }
+
+    pub fn order_steps_badge(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("{count} 步"),
+            Self::En => {
+                if count == 1 {
+                    "1 step".to_string()
+                } else {
+                    format!("{count} steps")
+                }
+            }
+        }
+    }
+
+    pub const fn order_panel_empty(self) -> &'static str {
+        match self {
+            Self::Zh => "放下第一个节点后，这里会按播放顺序列出来",
+            Self::En => "Add your first card to arrange playback steps here",
+        }
+    }
+
+    pub const fn order_node_fallback_text(self) -> &'static str {
+        match self {
+            Self::Zh => "文本卡片",
+            Self::En => "Text Card",
+        }
+    }
+
+    pub const fn order_node_fallback_image(self) -> &'static str {
+        match self {
+            Self::Zh => "图片",
+            Self::En => "Image",
+        }
+    }
+
+    pub const fn order_node_fallback_code(self) -> &'static str {
+        match self {
+            Self::Zh => "代码块",
+            Self::En => "Code Block",
+        }
+    }
+
+    pub const fn order_node_fallback_sticky(self) -> &'static str {
+        match self {
+            Self::Zh => "便签",
+            Self::En => "Sticky Note",
+        }
+    }
+
+    pub fn order_drag_step_label(self, step_num: usize, card_count: usize) -> String {
+        match self {
+            Self::Zh => format!("第 {step_num} 步（{card_count} 张卡片）"),
+            Self::En => {
+                if card_count == 1 {
+                    format!("Step {step_num} (1 card)")
+                } else {
+                    format!("Step {step_num} ({card_count} cards)")
+                }
+            }
+        }
+    }
+
+    pub const fn order_add_chapter(self) -> &'static str {
+        match self {
+            Self::Zh => "+ 章节",
+            Self::En => "+ Chapter",
+        }
+    }
+
+    pub const fn order_default_chapter_title(self) -> &'static str {
+        match self {
+            Self::Zh => "新章节",
+            Self::En => "New Chapter",
+        }
+    }
+
+    pub const fn order_chapter_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "输入章节名…",
+            Self::En => "Chapter name…",
+        }
+    }
+
+    pub const fn order_step_name_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "自定义步骤名…",
+            Self::En => "Custom step name…",
+        }
+    }
+
+    pub const fn order_show_progress_label(self) -> &'static str {
+        match self {
+            Self::Zh => "顶部章节进度",
+            Self::En => "Top chapter progress",
+        }
+    }
+
+    pub const fn order_show_progress_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "添加章节后生效",
+            Self::En => "Add a chapter to display",
+        }
+    }
+
+    pub const fn html_hud_toggle_progress_title(self) -> &'static str {
+        match self {
+            Self::Zh => "显示 / 隐藏顶部章节进度",
+            Self::En => "Show / Hide Chapter Progress",
+        }
+    }
+
+    pub fn order_drag_chapter_label(self, title: &str, step_count: usize) -> String {
+        let name = if title.trim().is_empty() {
+            self.order_default_chapter_title()
+        } else {
+            title.trim()
+        };
+        match self {
+            Self::Zh => format!("{name}（{step_count} 步）"),
+            Self::En => {
+                if step_count == 1 {
+                    format!("{name} (1 step)")
+                } else {
+                    format!("{name} ({step_count} steps)")
+                }
+            }
+        }
+    }
+
+    // --- Signature Platforms (`settings.rs`) ---
+
+    pub const fn platform_youtube(self) -> &'static str {
+        "YouTube"
+    }
+
+    pub const fn platform_x(self) -> &'static str {
+        "𝕏"
+    }
+
+    pub const fn platform_bilibili(self) -> &'static str {
+        match self {
+            Self::Zh => "B 站",
+            Self::En => "Bilibili",
+        }
+    }
+
+    pub const fn platform_douyin(self) -> &'static str {
+        match self {
+            Self::Zh => "抖音",
+            Self::En => "Douyin",
+        }
+    }
+
+    pub const fn platform_xiaohongshu(self) -> &'static str {
+        match self {
+            Self::Zh => "小红书",
+            Self::En => "RedNote",
+        }
+    }
+
+    pub const fn platform_website(self) -> &'static str {
+        match self {
+            Self::Zh => "网站",
+            Self::En => "Website",
+        }
+    }
+
+    pub const fn platform_email(self) -> &'static str {
+        match self {
+            Self::Zh => "邮箱",
+            Self::En => "Email",
+        }
+    }
+
+    pub const fn platform_text_only(self) -> &'static str {
+        match self {
+            Self::Zh => "仅文字",
+            Self::En => "Text Only",
+        }
+    }
+
+    pub const fn platform_custom(self) -> &'static str {
+        match self {
+            Self::Zh => "自定义",
+            Self::En => "Custom",
+        }
+    }
+
+    // --- Exported Offline HTML (`export_html.rs`) ---
+
+    pub const fn html_default_title(self) -> &'static str {
+        match self {
+            Self::Zh => "Telluma 演示",
+            Self::En => "Telluma Presentation",
+        }
+    }
+
+    pub const fn html_empty_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "当前画布暂无可播放卡片",
+            Self::En => "No playable cards on this board",
+        }
+    }
+
+    pub const fn html_hud_prev_title(self) -> &'static str {
+        match self {
+            Self::Zh => "上一步 (← / PageUp)",
+            Self::En => "Previous step (← / PageUp)",
+        }
+    }
+
+    pub const fn html_hud_next_title(self) -> &'static str {
+        match self {
+            Self::Zh => "下一步 (→ / 空格 / PageDown)",
+            Self::En => "Next step (→ / Space / PageDown)",
+        }
+    }
+
+    pub const fn html_hud_overview_title(self) -> &'static str {
+        match self {
+            Self::Zh => "全景预览 (短按 F 看已揭示 · 长按 F 看全部)",
+            Self::En => "Overview (Tap F for revealed · Hold F for all)",
+        }
+    }
+
+    pub const fn html_hud_fullscreen_title(self) -> &'static str {
+        match self {
+            Self::Zh => "进入 / 退出全屏",
+            Self::En => "Toggle Full Screen",
+        }
+    }
+
+    pub const fn html_hud_theme_title(self) -> &'static str {
+        match self {
+            Self::Zh => "切换浅色 / 深色模式",
+            Self::En => "Toggle Light / Dark Mode",
+        }
+    }
+
+    // --- Storage / Rename / Icon Import Errors (`storage.rs`) ---
+
+    pub const fn err_name_empty(self) -> &'static str {
+        match self {
+            Self::Zh => "名称不能为空",
+            Self::En => "Name cannot be empty",
+        }
+    }
+
+    pub const fn err_name_invalid_chars(self) -> &'static str {
+        match self {
+            Self::Zh => "文件名不能包含 / \\ : 等特殊字符",
+            Self::En => "Name cannot contain special characters like / \\ :",
+        }
+    }
+
+    pub const fn err_name_exists(self) -> &'static str {
+        match self {
+            Self::Zh => "当前目录已存在同名画布",
+            Self::En => "A board with this name already exists in this folder",
+        }
+    }
+
+    pub fn err_rename_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("重命名失败：{err}"),
+            Self::En => format!("Rename failed: {err}"),
+        }
+    }
+
+    pub const fn err_icon_unsupported_format(self) -> &'static str {
+        match self {
+            Self::Zh => "请选择常见图片格式（PNG / JPG / WebP / SVG 等）",
+            Self::En => "Please choose a supported image format (PNG, JPG, WebP, or SVG)",
+        }
+    }
+
+    pub const fn err_icon_empty(self) -> &'static str {
+        match self {
+            Self::Zh => "图标文件为空",
+            Self::En => "Icon file is empty",
+        }
+    }
+
+    pub fn err_icon_read_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("读取图标文件失败：{err}"),
+            Self::En => format!("Failed to read icon file: {err}"),
+        }
+    }
+
+    pub fn err_icon_save_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("保存图标文件失败：{err}"),
+            Self::En => format!("Failed to save icon file: {err}"),
+        }
+    }
+}

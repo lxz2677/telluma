@@ -25,10 +25,33 @@ pub struct CardStyleDef {
     pub tag: Hsla,
     /// Body text, list text, and subtitle color.
     pub body: Hsla,
+    /// Inline Markdown link foreground color harmonized with this card's own hue.
+    pub link: Hsla,
     /// Play-mode focus highlight ring color matched to this card's own hue.
     pub focus_ring: Hsla,
     /// Corner radius in world px.
     pub radius: f32,
+}
+
+/// Visual definition for one grouping-frame semantic color slot in a [`Template`].
+///
+/// Always rendered as a subtle, airy background container so cards inside remain the focal point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameStyleDef {
+    /// Stable slot identifier stored on `FreeContent::Frame::style` (`"default"`, `"sage"`, `"sky"`, `"rose"`, `"lavender"`).
+    pub id: StyleId,
+    /// User-facing swatch label.
+    pub name: &'static str,
+    /// Toolbar swatch dot fill color (opaque tint representative of this frame style).
+    pub swatch: Hsla,
+    /// Subtle translucent background fill painted inside the frame.
+    pub fill: Hsla,
+    /// Dashed frame outline stroke color.
+    pub border: Hsla,
+    /// Title pill text color.
+    pub label_text: Hsla,
+    /// Title pill outline border color.
+    pub pill_border: Hsla,
 }
 
 /// Syntax highlight palette for code blocks.
@@ -291,6 +314,7 @@ pub struct Template {
     // Free elements.
     pub free_label_text: Hsla,
     pub free_label_size: f32,
+    pub frame_styles: Vec<FrameStyleDef>,
     pub frame_border: Hsla,
     pub frame_fill: Hsla,
     pub frame_radius: f32,
@@ -342,6 +366,15 @@ impl Template {
             .unwrap_or(&self.card_styles[0])
     }
 
+    /// Resolve a grouping-frame style ID against this template's 5-slot frame palette,
+    /// falling back to the default frame style if the ID is empty or unknown.
+    pub fn frame_style(&self, id: &StyleId) -> &FrameStyleDef {
+        self.frame_styles
+            .iter()
+            .find(|s| s.id == *id)
+            .unwrap_or(&self.frame_styles[0])
+    }
+
     /// Resolve the play-mode focus ring color matched to `node`'s own card palette.
     pub fn node_focus_ring(&self, node: &crate::model::Node) -> Hsla {
         match &node.content {
@@ -361,6 +394,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                link: hex(0x9c523a),
                 focus_ring: hex(0x7d7a72),
                 radius: 12.0,
             },
@@ -372,6 +406,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                link: hex(0x9c523a),
                 focus_ring: hex(0x9c9282),
                 radius: 16.0,
             },
@@ -383,6 +418,7 @@ impl Template {
                 text: hex(0xfaf9f5),
                 tag: hex(0xa09d96),
                 body: hex(0xd9d6cf),
+                link: hex(0x9bc4e2),
                 focus_ring: hex(0x4a4843),
                 radius: 16.0,
             },
@@ -394,6 +430,7 @@ impl Template {
                 text: hex(0xffffff),
                 tag: hex_alpha(0xffffff, 0.76),
                 body: hex_alpha(0xffffff, 0.92),
+                link: hex(0xffffff),
                 focus_ring: hex(0xb85c3f),
                 radius: 16.0,
             },
@@ -405,6 +442,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6b5a3a),
                 body: hex(0x141413),
+                link: hex(0x7c5522),
                 focus_ring: hex(0xc49a52),
                 radius: 6.0,
             },
@@ -416,6 +454,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x4f6b52),
                 body: hex(0x2c3a2e),
+                link: hex(0x36613c),
                 focus_ring: hex(0x6a946f),
                 radius: 16.0,
             },
@@ -427,6 +466,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x4a647a),
                 body: hex(0x2b3844),
+                link: hex(0x2f5a80),
                 focus_ring: hex(0x648bb0),
                 radius: 16.0,
             },
@@ -438,6 +478,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x8a4b44),
                 body: hex(0x442b29),
+                link: hex(0x8c433c),
                 focus_ring: hex(0xc2766e),
                 radius: 16.0,
             },
@@ -449,6 +490,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x63557a),
                 body: hex(0x362f42),
+                link: hex(0x5a4580),
                 focus_ring: hex(0x8a77b0),
                 radius: 16.0,
             },
@@ -552,6 +594,53 @@ impl Template {
             card_shadow: hex_alpha(0x141413, 0.10),
             free_label_text: hex(0x3d3d3a),
             free_label_size: 34.0,
+            frame_styles: vec![
+                FrameStyleDef {
+                    id: StyleId::default_slot(),
+                    name: "暖米",
+                    swatch: hex(0xe9e1d2),
+                    fill: hex_alpha(0xefe9de, 0.35),
+                    border: hex(0xc9bfae),
+                    label_text: hex(0x3d3d3a),
+                    pill_border: hex(0xe6dfd8),
+                },
+                FrameStyleDef {
+                    id: StyleId::sage(),
+                    name: "绿",
+                    swatch: hex(0xd6e5d7),
+                    fill: hex_alpha(0xdbe8dc, 0.36),
+                    border: hex(0xa8bfa9),
+                    label_text: hex(0x3b533e),
+                    pill_border: hex(0xcad9cb),
+                },
+                FrameStyleDef {
+                    id: StyleId::sky(),
+                    name: "蓝",
+                    swatch: hex(0xd4e2ee),
+                    fill: hex_alpha(0xdbe6f0, 0.36),
+                    border: hex(0xa5b9cc),
+                    label_text: hex(0x364d61),
+                    pill_border: hex(0xc8d7e4),
+                },
+                FrameStyleDef {
+                    id: StyleId::rose(),
+                    name: "红",
+                    swatch: hex(0xeed7d2),
+                    fill: hex_alpha(0xf2deda, 0.36),
+                    border: hex(0xd2aba5),
+                    label_text: hex(0x6e3a34),
+                    pill_border: hex(0xe4cbc6),
+                },
+                FrameStyleDef {
+                    id: StyleId::lavender(),
+                    name: "紫",
+                    swatch: hex(0xe2d8ee),
+                    fill: hex_alpha(0xe7dff1, 0.36),
+                    border: hex(0xb8accb),
+                    label_text: hex(0x4d4061),
+                    pill_border: hex(0xd5cbe3),
+                },
+            ],
             frame_border: hex(0xc9bfae),
             frame_fill: hex_alpha(0xefe9de, 0.35),
             frame_radius: 28.0,
@@ -597,6 +686,7 @@ impl Template {
                 text: hex(0xf5f3ee),
                 tag: hex(0x9e9a90),
                 body: hex(0xd4d0c7),
+                link: hex(0xe09c7e),
                 focus_ring: hex(0x8e8a80),
                 radius: 12.0,
             },
@@ -608,6 +698,7 @@ impl Template {
                 text: hex(0xf5f3ee),
                 tag: hex(0xa7a093),
                 body: hex(0xd6d1c6),
+                link: hex(0xe09c7e),
                 focus_ring: hex(0x9e9585),
                 radius: 16.0,
             },
@@ -619,6 +710,7 @@ impl Template {
                 text: hex(0x141413),
                 tag: hex(0x6c6a64),
                 body: hex(0x3d3d3a),
+                link: hex(0x9c523a),
                 focus_ring: hex(0xb8b2a6),
                 radius: 16.0,
             },
@@ -630,6 +722,7 @@ impl Template {
                 text: hex(0xffffff),
                 tag: hex_alpha(0xffffff, 0.76),
                 body: hex_alpha(0xffffff, 0.92),
+                link: hex(0xffffff),
                 focus_ring: hex(0xd47a5d),
                 radius: 16.0,
             },
@@ -641,6 +734,7 @@ impl Template {
                 text: hex(0xf7e7c4),
                 tag: hex(0xc7ae7e),
                 body: hex(0xeee0c2),
+                link: hex(0xe8c682),
                 focus_ring: hex(0xc9a55c),
                 radius: 6.0,
             },
@@ -652,6 +746,7 @@ impl Template {
                 text: hex(0xe4f0e6),
                 tag: hex(0x90b597),
                 body: hex(0xc4d8c8),
+                link: hex(0x94cfa0),
                 focus_ring: hex(0x7fa886),
                 radius: 16.0,
             },
@@ -663,6 +758,7 @@ impl Template {
                 text: hex(0xe3edf7),
                 tag: hex(0x8ab0ce),
                 body: hex(0xc0d3e4),
+                link: hex(0x96c6ec),
                 focus_ring: hex(0x7ca6cc),
                 radius: 16.0,
             },
@@ -674,6 +770,7 @@ impl Template {
                 text: hex(0xf7e5e3),
                 tag: hex(0xd18f88),
                 body: hex(0xe2c4c0),
+                link: hex(0xe6a49d),
                 focus_ring: hex(0xcf867e),
                 radius: 16.0,
             },
@@ -685,6 +782,7 @@ impl Template {
                 text: hex(0xefe9f8),
                 tag: hex(0xac9bcc),
                 body: hex(0xd1c7e3),
+                link: hex(0xc2aee6),
                 focus_ring: hex(0xa692cc),
                 radius: 16.0,
             },
@@ -721,6 +819,53 @@ impl Template {
             card_shadow: hex_alpha(0x000000, 0.36),
             free_label_text: hex(0xdcd8cf),
             free_label_size: base.free_label_size,
+            frame_styles: vec![
+                FrameStyleDef {
+                    id: StyleId::default_slot(),
+                    name: "暖米",
+                    swatch: hex(0x4a453d),
+                    fill: hex_alpha(0x2d2a25, 0.42),
+                    border: hex(0x534e46),
+                    label_text: hex(0xd6d2c9),
+                    pill_border: hex(0x3a3731),
+                },
+                FrameStyleDef {
+                    id: StyleId::sage(),
+                    name: "绿",
+                    swatch: hex(0x2e4636),
+                    fill: hex_alpha(0x1d2b22, 0.44),
+                    border: hex(0x3f5a47),
+                    label_text: hex(0xb9d4be),
+                    pill_border: hex(0x2f4335),
+                },
+                FrameStyleDef {
+                    id: StyleId::sky(),
+                    name: "蓝",
+                    swatch: hex(0x2c4154),
+                    fill: hex_alpha(0x1c2834, 0.44),
+                    border: hex(0x3d556c),
+                    label_text: hex(0xb7cee3),
+                    pill_border: hex(0x2d3f50),
+                },
+                FrameStyleDef {
+                    id: StyleId::rose(),
+                    name: "红",
+                    swatch: hex(0x523433),
+                    fill: hex_alpha(0x312020, 0.44),
+                    border: hex(0x664442),
+                    label_text: hex(0xe2bdb9),
+                    pill_border: hex(0x4a3130),
+                },
+                FrameStyleDef {
+                    id: StyleId::lavender(),
+                    name: "紫",
+                    swatch: hex(0x403654),
+                    fill: hex_alpha(0x262033, 0.44),
+                    border: hex(0x52466a),
+                    label_text: hex(0xcfc4e3),
+                    pill_border: hex(0x3c334e),
+                },
+            ],
             frame_border: hex(0x534e46),
             frame_fill: hex_alpha(0x2d2a25, 0.42),
             frame_radius: base.frame_radius,
@@ -766,6 +911,17 @@ mod tests {
         // Unknown style IDs safely fall back to the template's primary default style.
         let fallback = tpl.card_style(&StyleId::new("future_neon_green"));
         assert_eq!(fallback.id, StyleId::default_slot());
+
+        // 5-slot frame palette resolves all semantic hues and falls back safely.
+        assert_eq!(tpl.frame_styles.len(), 5);
+        assert_eq!(tpl.frame_style(&StyleId::sage()).border, hex(0xa8bfa9));
+        assert_eq!(tpl.frame_style(&StyleId::sky()).border, hex(0xa5b9cc));
+        assert_eq!(tpl.frame_style(&StyleId::rose()).border, hex(0xd2aba5));
+        assert_eq!(tpl.frame_style(&StyleId::lavender()).border, hex(0xb8accb));
+        assert_eq!(
+            tpl.frame_style(&StyleId::new("unknown_frame")).id,
+            StyleId::default_slot()
+        );
     }
 
     #[test]
@@ -804,6 +960,10 @@ mod tests {
         for (l, d) in light.card_styles.iter().zip(dark.card_styles.iter()) {
             assert_eq!(l.id, d.id);
             assert_eq!(l.radius, d.radius);
+        }
+        assert_eq!(light.frame_styles.len(), dark.frame_styles.len());
+        for (l, d) in light.frame_styles.iter().zip(dark.frame_styles.iter()) {
+            assert_eq!(l.id, d.id);
         }
         // Contrast slot (`dark`) inverts to a warm light paper card in Dark mode.
         assert!(dark.card_style(&StyleId::dark()).bg.l > 0.85);

@@ -37,8 +37,9 @@ pub use geometry::{
     lock_group_bounds, nearest_node_for_free, node_rects_from_min_h,
 };
 pub use highlight::{
-    CodeSpan, CodeTokenKind, InlineSpan, InlineStyle, InlineText, highlight_code,
-    highlight_code_lines, is_safe_link_url, parse_inline_markup,
+    CodeSpan, CodeTokenKind, InlineSpan, InlineStyle, InlineText, format_bare_url_display,
+    format_markdown_link_paste, highlight_code, highlight_code_lines, is_safe_link_url,
+    parse_inline_markup,
 };
 pub use history::{History, MAX_HISTORY_LEN};
 pub use layout::{
@@ -48,10 +49,11 @@ pub use layout::{
 pub use ops::BoardStore;
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
 pub use storage::{
-    ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DocumentSession,
-    FILE_EXTENSION, StorageError, TellumaArchive, app_support_dir, default_documents_dir,
-    display_name_from_path, drafts_dir, ensure_telluma_extension, import_signature_icon,
-    import_signature_icon_for, is_draft_path, is_path_in_dir, load_archive,
-    parse_open_url_to_path, peek_archive_meta, rename_board_file, rename_board_file_for,
-    save_archive, scan_draft_files, scan_draft_files_in, settings_file_path, signature_icons_dir,
+    ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DiskFileFingerprint,
+    DocumentSession, ExternalChangeStatus, FILE_EXTENSION, StorageError, TellumaArchive,
+    app_support_dir, default_documents_dir, display_name_from_path, drafts_dir,
+    ensure_telluma_extension, import_signature_icon, import_signature_icon_for, is_draft_path,
+    is_path_in_dir, load_archive, parse_open_url_to_path, peek_archive_meta, read_disk_fingerprint,
+    rename_board_file, rename_board_file_for, save_archive, scan_draft_files, scan_draft_files_in,
+    settings_file_path, signature_icons_dir, sniff_image_dimensions,
 };

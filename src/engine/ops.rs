@@ -129,6 +129,19 @@ impl BoardStore {
         }
     }
 
+    /// Replace the entire board with `next` as a single undoable step (used for external reloads).
+    /// Returns `false` if `next` is identical to the current board.
+    pub fn replace_board_undoable(&mut self, next: Board) -> bool {
+        self.finish_edit();
+        if self.board == next {
+            return false;
+        }
+        let prev = std::mem::replace(&mut self.board, next);
+        self.history.record(prev);
+        self.revision += 1;
+        true
+    }
+
     /// Run a mutation closure, recording a snapshot outside transactions only if the board changed.
     fn mutate<R>(&mut self, f: impl FnOnce(&mut Board) -> R) -> R {
         if self.pending_snapshot.is_some() {
@@ -487,11 +500,23 @@ impl BoardStore {
         self.mutate(|board| {
             if let Some(free) = board.frees.iter_mut().find(|f| f.id == id) {
                 match &mut free.content {
-                    FreeContent::Label { text: slot } | FreeContent::Frame { title: slot } => {
+                    FreeContent::Label { text: slot }
+                    | FreeContent::Frame { title: slot, .. } => {
                         *slot = text;
                     }
                     FreeContent::Shape { .. } => {}
                 }
+            }
+        });
+    }
+
+    /// Update the semantic style slot of a grouping frame free element.
+    pub fn set_frame_style(&mut self, id: FreeId, style: StyleId) {
+        self.mutate(|board| {
+            if let Some(free) = board.frees.iter_mut().find(|f| f.id == id)
+                && let FreeContent::Frame { style: slot, .. } = &mut free.content
+            {
+                *slot = style;
             }
         });
     }
@@ -1319,6 +1344,19 @@ mod tests {
         assert_eq!(store.delete_frees(&[free_id]), 1);
         assert!(store.board().free(free_id).is_none());
         assert!(store.board().validate().is_ok());
+
+        // Frame style updates are undoable.
+        let frame_id = sample_free_id(100);
+        store.set_frame_style(frame_id, StyleId::sky());
+        assert!(matches!(
+            &store.board().free(frame_id).unwrap().content,
+            FreeContent::Frame { style, .. } if style.as_str() == StyleId::SKY_ID
+        ));
+        assert!(store.undo());
+        assert!(matches!(
+            &store.board().free(frame_id).unwrap().content,
+            FreeContent::Frame { style, .. } if style.as_str() == StyleId::DEFAULT_ID
+        ));
     }
 
     #[test]
@@ -1481,5 +1519,36 @@ mod tests {
         store.delete_nodes(&[n0]);
         assert!(store.board().validate().is_ok());
         assert_eq!(store.board().steps, vec![vec![n1], vec![n2]]);
+    }
+
+    #[test]
+    fn replace_board_undoable_records_single_undo_step_and_skips_noop() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("本地初稿"));
+        let rev_before = store.revision();
+
+        // Replacing with identical board is a no-op.
+        let same = store.board().clone();
+        assert!(!store.replace_board_undoable(same));
+        assert_eq!(store.revision(), rev_before);
+
+        // Replacing with an externally modified board bumps revision and is undoable/redoable.
+        let mut external = Board::empty(TemplateId::Beige);
+        let ext_node = make_text_node("Agent 改版");
+        let ext_id = ext_node.id;
+        external.nodes.push(ext_node);
+        external.steps.push(vec![ext_id]);
+
+        assert!(store.replace_board_undoable(external));
+        assert_eq!(store.revision(), rev_before + 1);
+        assert_eq!(store.board().nodes.len(), 1);
+        assert_eq!(store.board().nodes[0].id, ext_id);
+
+        assert!(store.undo());
+        assert_eq!(store.board().nodes.len(), 1);
+        assert_eq!(store.board().nodes[0].id, n0);
+
+        assert!(store.redo());
+        assert_eq!(store.board().nodes[0].id, ext_id);
     }
 }

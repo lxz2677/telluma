@@ -876,6 +876,7 @@ mod tests {
             group_id: None,
             content: FreeContent::Frame {
                 title: "核心模块".into(),
+                style: StyleId::default_slot(),
             },
         });
         board.steps = vec![vec![n0.id], vec![n1.id, n2.id], vec![n3.id]];

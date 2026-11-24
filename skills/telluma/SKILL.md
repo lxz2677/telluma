@@ -40,7 +40,7 @@ You control the exact output file location via the `path` parameter (parent dire
 When calling `create_board`:
 - Assign short semantic `key` identifiers (e.g., `"intro"`, `"brain"`, `"code_loop"`) to wire `edges`, `frees`, and `steps`.
 - Omit `x` and `y` unless using `manual` layout—Telluma measures real CoreText heights on macOS and guarantees zero card overlap.
-- Use `wrap_nodes: ["key1", "key2"]` on `frame` elements so Telluma automatically wraps the group tightly.
+- Use `wrap_nodes: ["key1", "key2"]` on `frame` elements so Telluma automatically wraps the group tightly, and optionally set `style` (`default`, `sage`, `sky`, `rose`, `lavender`) to distinguish thematic zones cleanly.
 - Use `above_node` / `below_node` on `label` elements and `around_node` on `ellipse` elements for automatic anchoring.
 
 ### 4. Deliver, Open, or Export

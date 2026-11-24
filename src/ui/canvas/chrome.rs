@@ -1,0 +1,679 @@
+//! Context menus, floating selection toolbar, alignment/distribution, and lock groups.
+
+use super::*;
+
+impl CanvasView {
+    /// Build the menu entries for the currently open floating popup / context menu.
+    pub(super) fn build_active_menu_entries(
+        &self,
+        menu: ActiveMenu,
+        cx: &Context<Self>,
+    ) -> (Point2, Vec<MenuEntry>) {
+        let entity = cx.entity().downgrade();
+        let make_action = |id: &'static str,
+                           label: &'static str,
+                           shortcut: Option<&'static str>,
+                           danger: bool,
+                           f: Box<dyn Fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>)>|
+         -> MenuEntry {
+            let weak = entity.clone();
+            MenuEntry::Action {
+                id,
+                label,
+                shortcut,
+                danger,
+                on_click: Box::new(move |window, cx| {
+                    let _ = weak.update(cx, |view, cx| f(view, window, cx));
+                }),
+            }
+        };
+
+        let lang = current_lang(cx);
+        match menu {
+            ActiveMenu::NewAndConnect {
+                from_node,
+                from_side,
+                screen_pos,
+                world_pos,
+            } => {
+                let entries = vec![
+                    MenuEntry::Header(lang.ctx_new_and_connect()),
+                    make_action(
+                        "menu-nc-text",
+                        lang.card_text_short(),
+                        Some("T"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.create_and_connect_node(
+                                from_node,
+                                from_side,
+                                EditTool::Text,
+                                world_pos,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                    make_action(
+                        "menu-nc-image",
+                        lang.card_image_short(),
+                        Some("I"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.create_and_connect_node(
+                                from_node,
+                                from_side,
+                                EditTool::Image,
+                                world_pos,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                    make_action(
+                        "menu-nc-code",
+                        lang.card_code_short(),
+                        Some("C"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.create_and_connect_node(
+                                from_node,
+                                from_side,
+                                EditTool::Code,
+                                world_pos,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                    make_action(
+                        "menu-nc-sticky",
+                        lang.card_sticky_short(),
+                        Some("S"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.create_and_connect_node(
+                                from_node,
+                                from_side,
+                                EditTool::Sticky,
+                                world_pos,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                ];
+                (screen_pos, entries)
+            }
+            ActiveMenu::ContextEmpty {
+                screen_pos,
+                world_pos,
+            } => {
+                let entries = vec![
+                    MenuEntry::Header(lang.ctx_new_header()),
+                    make_action(
+                        "menu-new-text",
+                        lang.card_text_short(),
+                        Some("T"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Text, world_pos, window, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-new-image",
+                        lang.card_image_short(),
+                        Some("I"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Image, world_pos, window, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-new-code",
+                        lang.card_code_short(),
+                        Some("C"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Code, world_pos, window, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-new-sticky",
+                        lang.card_sticky_short(),
+                        Some("S"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Sticky, world_pos, window, cx);
+                        }),
+                    ),
+                    MenuEntry::Separator,
+                    make_action(
+                        "menu-new-label",
+                        lang.free_label_short(),
+                        None,
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Label, world_pos, window, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-new-frame",
+                        lang.free_frame_short(),
+                        None,
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Frame, world_pos, window, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-new-shape",
+                        lang.free_shape_short(),
+                        None,
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.place_tool_at(EditTool::Shape, world_pos, window, cx);
+                        }),
+                    ),
+                    MenuEntry::Separator,
+                    make_action(
+                        "menu-paste",
+                        lang.menu_paste(),
+                        Some("⌘V"),
+                        false,
+                        Box::new(move |v, _, cx| {
+                            v.active_menu = None;
+                            v.paste_at_world(world_pos, cx);
+                        }),
+                    ),
+                    make_action(
+                        "menu-fit-window",
+                        lang.menu_fit_to_window(),
+                        Some("⇧1"),
+                        false,
+                        Box::new(|v, window, cx| {
+                            v.active_menu = None;
+                            v.on_fit_to_window(&FitToWindow, window, cx);
+                        }),
+                    ),
+                ];
+                (screen_pos, entries)
+            }
+            ActiveMenu::ContextSelection { screen_pos } => {
+                let mut entries = Vec::new();
+                if let Some(edge_id) = self.editor.selected_edge {
+                    let has_label = self
+                        .store
+                        .board()
+                        .edge(edge_id)
+                        .is_some_and(|e| !e.label.is_empty());
+                    entries.push(make_action(
+                        "menu-edge-edit-label",
+                        if has_label {
+                            lang.ctx_edit_label()
+                        } else {
+                            lang.ctx_add_label()
+                        },
+                        Some("⏎"),
+                        false,
+                        Box::new(move |v, window, cx| {
+                            v.begin_inline_edit_edge(edge_id, window, cx);
+                        }),
+                    ));
+                    entries.push(make_action(
+                        "menu-edge-reverse",
+                        lang.ctx_reverse_edge(),
+                        None,
+                        false,
+                        Box::new(move |v, _, cx| {
+                            v.active_menu = None;
+                            if !v.store.reverse_edge(edge_id) {
+                                let lang = current_lang(cx);
+                                v.show_toast(lang.toast_reverse_edge_exists(), cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    ));
+                    entries.push(MenuEntry::Separator);
+                    entries.push(make_action(
+                        "menu-edge-delete",
+                        lang.ctx_delete_edge(),
+                        Some("⌫"),
+                        true,
+                        Box::new(|v, _, cx| v.delete_selected(cx)),
+                    ));
+                } else {
+                    let selected_nodes = self.editor.selected_nodes();
+                    let selected_frees = self.editor.selected_frees();
+                    if selected_nodes.len() == 1 && selected_frees.is_empty() {
+                        let nid = selected_nodes[0];
+                        entries.push(make_action(
+                            "menu-edit-node-text",
+                            lang.ctx_edit_text(),
+                            Some("⏎"),
+                            false,
+                            Box::new(move |v, window, cx| {
+                                v.begin_inline_edit_node(nid, window, cx);
+                            }),
+                        ));
+                    } else if selected_nodes.is_empty()
+                        && selected_frees.len() == 1
+                        && self.store.board().free(selected_frees[0]).is_some_and(|f| {
+                            matches!(
+                                f.content,
+                                FreeContent::Label { .. } | FreeContent::Frame { .. }
+                            )
+                        })
+                    {
+                        let fid = selected_frees[0];
+                        entries.push(make_action(
+                            "menu-edit-free-text",
+                            lang.ctx_edit_text(),
+                            Some("⏎"),
+                            false,
+                            Box::new(move |v, window, cx| {
+                                v.begin_inline_edit_free(fid, window, cx);
+                            }),
+                        ));
+                    }
+
+                    if !selected_nodes.is_empty() {
+                        entries.push(make_action(
+                            "menu-play-here",
+                            lang.ctx_play_from_here(),
+                            Some("⌥⌘⏎"),
+                            false,
+                            Box::new(|v, window, cx| {
+                                v.on_play_from_selected(&PlayFromSelected, window, cx);
+                            }),
+                        ));
+                    }
+
+                    if selected_nodes.len() == 1 && self.editor.selected_frees().is_empty() {
+                        let nid = selected_nodes[0];
+                        let board = self.store.board();
+                        let can_split = board
+                            .rank(nid)
+                            .is_some_and(|step| board.steps[step].len() > 1);
+                        if can_split {
+                            entries.push(make_action(
+                                "menu-split-step",
+                                lang.ctx_split_step(),
+                                None,
+                                false,
+                                Box::new(move |v, _, cx| {
+                                    v.active_menu = None;
+                                    v.store.split_node_to_own_step(nid);
+                                    let lang = current_lang(cx);
+                                    v.show_toast(lang.toast_split_step(), cx);
+                                }),
+                            ));
+                        }
+                        entries.push(make_action(
+                            "menu-add-revisit",
+                            lang.ctx_add_revisit(),
+                            None,
+                            false,
+                            Box::new(move |v, _, cx| {
+                                v.active_menu = None;
+                                let end = v.store.board().steps.len();
+                                if let Some(idx) = v.store.add_revisit_step(&[nid], end, None) {
+                                    let lang = current_lang(cx);
+                                    v.show_toast(lang.toast_added_revisit(idx + 1), cx);
+                                }
+                            }),
+                        ));
+                    } else if selected_nodes.len() >= 2 {
+                        entries.push(MenuEntry::Separator);
+                        entries.push(make_action(
+                            "menu-connect-chain",
+                            lang.ctx_connect_in_order(),
+                            Some("L"),
+                            false,
+                            Box::new(|v, _, cx| v.connect_selected_nodes(cx)),
+                        ));
+                        entries.push(make_action(
+                            "menu-merge-step",
+                            lang.ctx_combine_step(),
+                            Some("G"),
+                            false,
+                            Box::new(|v, _, cx| v.merge_selected_into_step(cx)),
+                        ));
+                    }
+
+                    if !entries.is_empty() {
+                        entries.push(MenuEntry::Separator);
+                    }
+                    entries.push(make_action(
+                        "menu-delete-sel",
+                        lang.menu_delete(),
+                        Some("⌫"),
+                        true,
+                        Box::new(|v, _, cx| v.delete_selected(cx)),
+                    ));
+                }
+                (screen_pos, entries)
+            }
+        }
+    }
+
+    /// Build the floating selection toolbar if edit-mode selection is active and not dragging.
+    pub(super) fn selected_item_rects(&self) -> Vec<(Selectable, Rect)> {
+        let board = self.store.board();
+        self.editor
+            .selected
+            .iter()
+            .filter_map(|&item| match item {
+                Selectable::Node(nid) => self
+                    .node_rects_cache
+                    .get(&nid)
+                    .copied()
+                    .map(|r| (item, r)),
+                Selectable::Free(fid) => board
+                    .free(fid)
+                    .map(|f| (item, Rect::new(f.x, f.y, f.w, f.h))),
+            })
+            .collect()
+    }
+
+    pub(super) fn align_selected(&mut self, axis: AlignAxis, cx: &mut Context<Self>) {
+        let items = self.selected_item_rects();
+        let deltas = compute_align_deltas(&items, axis);
+        if self.store.apply_item_deltas(&deltas) {
+            self.sync_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn distribute_selected(&mut self, axis: DistributeAxis, cx: &mut Context<Self>) {
+        let items = self.selected_item_rects();
+        let deltas = compute_distribute_deltas(&items, axis);
+        if self.store.apply_item_deltas(&deltas) {
+            self.sync_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_lock_selected(&mut self, cx: &mut Context<Self>) {
+        if self.editor.selected.len() < 2 {
+            return;
+        }
+        let lang = current_lang(cx);
+        let selected = self.editor.selected.clone();
+        if selection_shared_group(self.store.board(), &selected).is_some() {
+            if self.store.ungroup_items(&selected) {
+                self.sync_autosave(cx);
+                self.show_toast(lang.toast_unlocked(), cx);
+                cx.notify();
+            }
+        } else if self.store.group_items(&selected).is_some() {
+            self.sync_autosave(cx);
+            self.show_toast(lang.toast_locked(), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn unlock_selected(&mut self, cx: &mut Context<Self>) {
+        let lang = current_lang(cx);
+        let selected = self.editor.selected.clone();
+        if self.store.ungroup_items(&selected) {
+            self.sync_autosave(cx);
+            self.show_toast(lang.toast_unlocked(), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_toggle_lock_group(
+        &mut self,
+        _: &ToggleLockGroup,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        self.toggle_lock_selected(cx);
+    }
+
+    pub(super) fn on_unlock_group(
+        &mut self,
+        _: &UnlockGroup,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        self.unlock_selected(cx);
+    }
+
+    pub(super) fn build_floating_toolbar(
+        &self,
+        cam: Camera,
+        viewport: Size2,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let is_moving = self.is_dragging_selection();
+        let is_resizing = self.is_resizing();
+        let is_wiring = matches!(
+            self.drag,
+            Some(DragSession::ConnectWire { started: true, .. })
+        );
+        let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
+        if self.play.is_some()
+            || self.inline_edit.is_some()
+            || self.active_menu.is_some()
+            || self.revisit_pick_after.is_some()
+            || self.order_drag.as_ref().is_some_and(|d| d.started)
+            || is_moving
+            || is_resizing
+            || is_wiring
+            || is_panning
+        {
+            return None;
+        }
+
+        let board = self.store.board();
+        let (world_bounds, kind) = if let Some(edge_id) = self.editor.selected_edge {
+            let edge = board.edge(edge_id)?;
+            let geo = self.edge_cache.iter().find(|g| g.edge_id == edge_id)?;
+            let anchor_rect = Rect::new(
+                geo.label_center.x - 16.0,
+                geo.label_center.y - 16.0,
+                32.0,
+                32.0,
+            );
+            (
+                anchor_rect,
+                FloatingToolbarKind::Edge {
+                    edge_id,
+                    from_side: edge.from_side,
+                    to_side: edge.to_side,
+                    has_label: !edge.label.is_empty(),
+                },
+            )
+        } else if self.editor.selected.is_empty() {
+            return None;
+        } else {
+            let bounds = self.editor.selection_bounds(board, &self.node_rects_cache)?;
+            let kind = if self.editor.selected.len() == 1 {
+                match self.editor.selected[0] {
+                    Selectable::Node(nid) => {
+                        let node = board.node(nid)?;
+                        match &node.content {
+                            NodeContent::Text { size, .. } => FloatingToolbarKind::SingleText {
+                                node_id: nid,
+                                style: node.style.clone(),
+                                size: *size,
+                            },
+                            NodeContent::Sticky { .. } => FloatingToolbarKind::SingleStyledCard {
+                                node_id: nid,
+                                style: node.style.clone(),
+                            },
+                            NodeContent::Image { .. } => FloatingToolbarKind::SingleImage {
+                                node_id: nid,
+                                style: node.style.clone(),
+                            },
+                            NodeContent::Code {
+                                lang, line_numbers, ..
+                            } => FloatingToolbarKind::SingleCode {
+                                node_id: nid,
+                                lang: *lang,
+                                line_numbers: *line_numbers,
+                            },
+                        }
+                    }
+                    Selectable::Free(fid) => {
+                        let free = board.free(fid)?;
+                        match &free.content {
+                            FreeContent::Frame { style, .. } => FloatingToolbarKind::SingleFrame {
+                                free_id: fid,
+                                style: style.clone(),
+                            },
+                            _ => return None,
+                        }
+                    }
+                }
+            } else {
+                let node_count = self.editor.selected_nodes().len();
+                let is_locked = selection_shared_group(board, &self.editor.selected).is_some();
+                FloatingToolbarKind::Multi {
+                    count: self.editor.selected.len(),
+                    node_count,
+                    is_locked,
+                }
+            };
+            (bounds, kind)
+        };
+
+        let target_screen = cam.world_rect_to_screen(world_bounds);
+        // Leave clearance above the top floating connection port whenever ports are visible
+        // (single selected card or single selected lock-group).
+        let port_clearance =
+            if active_port_source(board, &self.node_rects_cache, &self.editor).is_some() {
+                crate::engine::port_outset_screen_px(cam.s)
+                    + crate::engine::port_diameter_screen_px(cam.s) * 0.5
+                    + 6.0
+            } else if matches!(kind, FloatingToolbarKind::SingleFrame { .. }) {
+                (14.0 * cam.s + 10.0).max(16.0)
+            } else {
+                10.0
+            };
+        let entity = cx.entity().downgrade();
+        let e_style = entity.clone();
+        let e_frame_style = entity.clone();
+        let e_size = entity.clone();
+        let e_pick_img = entity.clone();
+        let e_lang = entity.clone();
+        let e_ln = entity.clone();
+        let e_sides = entity.clone();
+        let e_edge_lbl = entity.clone();
+        let e_rev = entity.clone();
+        let e_align = entity.clone();
+        let e_dist = entity.clone();
+        let e_lock = entity.clone();
+        let e_conn = entity.clone();
+        let e_merge = entity.clone();
+        let e_play = entity;
+
+        let ui_lang = current_lang(cx);
+        Some(render_floating_toolbar(
+            target_screen,
+            port_clearance,
+            viewport,
+            kind,
+            &self.template,
+            &self.ui_theme,
+            ui_lang,
+            ToolbarCallbacks {
+                on_set_style: Box::new(move |nid, style, _window, cx| {
+                    let _ = e_style.update(cx, |view, cx| {
+                        view.store.set_node_style(nid, style);
+                        cx.notify();
+                    });
+                }),
+                on_set_frame_style: Box::new(move |fid, style, _window, cx| {
+                    let _ = e_frame_style.update(cx, |view, cx| {
+                        view.store.set_frame_style(fid, style);
+                        cx.notify();
+                    });
+                }),
+                on_set_text_size: Box::new(move |nid, size, _window, cx| {
+                    let _ = e_size.update(cx, |view, cx| {
+                        view.store.set_text_size(nid, size);
+                        cx.notify();
+                    });
+                }),
+                on_pick_image: Box::new(move |nid, window, cx| {
+                    let _ = e_pick_img.update(cx, |view, cx| {
+                        view.pick_image_for_node(nid, window, cx);
+                    });
+                }),
+                on_set_code_lang: Box::new(move |nid, lang, _window, cx| {
+                    let _ = e_lang.update(cx, |view, cx| {
+                        view.store.set_code_lang(nid, lang);
+                        cx.notify();
+                    });
+                }),
+                on_toggle_line_numbers: Box::new(move |nid, show, _window, cx| {
+                    let _ = e_ln.update(cx, |view, cx| {
+                        view.store.set_code_line_numbers(nid, show);
+                        cx.notify();
+                    });
+                }),
+                on_set_edge_sides: Box::new(move |eid, from_side, to_side, _window, cx| {
+                    let _ = e_sides.update(cx, |view, cx| {
+                        view.store.set_edge_sides(eid, from_side, to_side);
+                        cx.notify();
+                    });
+                }),
+                on_edit_edge_label: Box::new(move |eid, window, cx| {
+                    let _ = e_edge_lbl.update(cx, |view, cx| {
+                        view.begin_inline_edit_edge(eid, window, cx);
+                    });
+                }),
+                on_reverse_edge: Box::new(move |eid, _window, cx| {
+                    let _ = e_rev.update(cx, |view, cx| {
+                        if !view.store.reverse_edge(eid) {
+                            let lang = current_lang(cx);
+                            view.show_toast(lang.toast_reverse_edge_exists(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    });
+                }),
+                on_align: Box::new(move |axis, _window, cx| {
+                    let _ = e_align.update(cx, |view, cx| {
+                        view.align_selected(axis, cx);
+                    });
+                }),
+                on_distribute: Box::new(move |axis, _window, cx| {
+                    let _ = e_dist.update(cx, |view, cx| {
+                        view.distribute_selected(axis, cx);
+                    });
+                }),
+                on_toggle_lock: Box::new(move |_window, cx| {
+                    let _ = e_lock.update(cx, |view, cx| {
+                        view.toggle_lock_selected(cx);
+                    });
+                }),
+                on_connect_chain: Box::new(move |_window, cx| {
+                    let _ = e_conn.update(cx, |view, cx| {
+                        view.connect_selected_nodes(cx);
+                    });
+                }),
+                on_merge_step: Box::new(move |_window, cx| {
+                    let _ = e_merge.update(cx, |view, cx| {
+                        view.merge_selected_into_step(cx);
+                    });
+                }),
+                on_play_from_here: Box::new(move |window, cx| {
+                    let _ = e_play.update(cx, |view, cx| {
+                        view.on_play_from_selected(&PlayFromSelected, window, cx);
+                    });
+                }),
+            },
+        ))
+    }
+}

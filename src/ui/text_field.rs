@@ -15,6 +15,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
+use crate::engine::format_markdown_link_paste;
 use crate::model::{
     MarkdownLineKind, apply_markdown_list_indent, apply_markdown_smart_enter,
     classify_markdown_line,
@@ -613,7 +614,16 @@ impl TextField {
     fn on_paste(&mut self, _: &TfPaste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let clean = self.sanitize_inserted(&text);
-            self.replace_text_in_range(None, &clean, window, cx);
+            let to_insert = if self.cfg.markdown_theme.is_some()
+                && self.marked_range.is_none()
+                && let Some(wrapped) =
+                    format_markdown_link_paste(&self.content, self.selected_range.clone(), &clean)
+            {
+                wrapped
+            } else {
+                clean
+            };
+            self.replace_text_in_range(None, &to_insert, window, cx);
         }
     }
 

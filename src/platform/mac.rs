@@ -60,7 +60,8 @@ const KAPPA: f64 = 0.552_284_749_8;
 struct LaidOutText {
     base_font: CTFont,
     lines: Vec<CTLine>,
-    bg_ranges: Vec<(isize, isize, [f32; 4])>,
+    /// `(u16_start, u16_end, fill_rgba, optional_pill_border_rgba)`.
+    bg_ranges: Vec<(isize, isize, [f32; 4], Option<[f32; 4]>)>,
     strike_ranges: Vec<(isize, isize, [f32; 4])>,
     underline_ranges: Vec<(isize, isize, [f32; 4])>,
     world_w: f32,
@@ -416,7 +417,7 @@ fn layout_text(
         attr_str.set_attribute(full_range, kCTForegroundColorAttributeName, &base_color);
     }
 
-    let mut bg_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
+    let mut bg_ranges: Vec<(isize, isize, [f32; 4], Option<[f32; 4]>)> = Vec::new();
     let mut strike_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
     let mut underline_ranges: Vec<(isize, isize, [f32; 4])> = Vec::new();
     for span in spans {
@@ -433,7 +434,28 @@ fn layout_text(
         }
         let range = CFRange::init(u16_start, u16_len);
 
-        if span.bold
+        if let Some(scale) = span.font_scale {
+            let scaled_size = (font_size * scale).max(1.0) as f64;
+            let scaled_weight = if span.bold {
+                if font_weight >= 500.0 {
+                    700.0
+                } else {
+                    font_weight.max(600.0)
+                }
+            } else {
+                font_weight
+            };
+            let mut sf = build_ct_font(mono, scaled_size, scaled_weight);
+            if span.italic
+                && let Some(it) =
+                    sf.clone_with_symbolic_traits(kCTFontItalicTrait, kCTFontItalicTrait)
+            {
+                sf = it;
+            }
+            unsafe {
+                attr_str.set_attribute(range, kCTFontAttributeName, &sf);
+            }
+        } else if span.bold
             && let Some(bf) = &bold_font
         {
             unsafe {
@@ -453,7 +475,7 @@ fn layout_text(
             }
         }
         if let Some(bg) = span.background {
-            bg_ranges.push((u16_start, u16_end, bg));
+            bg_ranges.push((u16_start, u16_end, bg, span.border));
         }
         let deco_color = span.color.unwrap_or(color);
         if span.strikethrough {
@@ -552,7 +574,7 @@ fn draw_laid_out_text(
             let line_range = line.get_string_range();
             let line_start = line_range.location;
             let line_end = line_range.location + line_range.length;
-            for &(bg_start, bg_end, bg_rgba) in &laid.bg_ranges {
+            for &(bg_start, bg_end, bg_rgba, border_rgba) in &laid.bg_ranges {
                 let s = bg_start.max(line_start);
                 let e = bg_end.min(line_end);
                 if s < e {
@@ -565,15 +587,46 @@ fn draw_laid_out_text(
                             bg_rgba[2] as f64,
                             bg_rgba[3] as f64,
                         );
-                        trace_rounded_rect(
-                            ctx,
-                            x0 - 2.0,
-                            baseline_y - descent as f64 - 1.0,
-                            (x1 - x0) + 4.0,
-                            (ascent + descent + 2.0) as f64,
-                            3.0,
-                        );
-                        ctx.fill_path();
+                        if let Some(bd_rgba) = border_rgba {
+                            let pad_x = (ascent as f64 * 0.28).clamp(4.0, 6.0);
+                            let pill_x = x0 - pad_x;
+                            let pill_bottom = baseline_y - (descent as f64 * 0.78) - 1.4;
+                            let pill_h =
+                                (ascent as f64 * 0.76 + descent as f64 * 0.78 + 2.8).max(12.0);
+                            let pill_w = (x1 - x0) + pad_x * 2.0;
+                            let radius = (pill_h * 0.28).clamp(4.5, 6.0);
+                            trace_rounded_rect(ctx, pill_x, pill_bottom, pill_w, pill_h, radius);
+                            ctx.fill_path();
+
+                            let lw = 0.85_f64;
+                            let inset = lw * 0.5;
+                            ctx.set_rgb_stroke_color(
+                                bd_rgba[0] as f64,
+                                bd_rgba[1] as f64,
+                                bd_rgba[2] as f64,
+                                bd_rgba[3] as f64,
+                            );
+                            ctx.set_line_width(lw);
+                            trace_rounded_rect(
+                                ctx,
+                                pill_x + inset,
+                                pill_bottom + inset,
+                                (pill_w - lw).max(0.5),
+                                (pill_h - lw).max(0.5),
+                                (radius - inset).max(0.0),
+                            );
+                            ctx.stroke_path();
+                        } else {
+                            trace_rounded_rect(
+                                ctx,
+                                x0 - 2.0,
+                                baseline_y - descent as f64 - 1.0,
+                                (x1 - x0) + 4.0,
+                                (ascent + descent + 2.0) as f64,
+                                3.0,
+                            );
+                            ctx.fill_path();
+                        }
                     }
                 }
             }
@@ -586,7 +639,7 @@ fn draw_laid_out_text(
             let line_range = line.get_string_range();
             let line_start = line_range.location;
             let line_end = line_range.location + line_range.length;
-            let ul_y = baseline_y - (descent as f64 * 0.42).max(1.5);
+            let ul_y = baseline_y - (descent as f64 * 0.72).max(2.8);
             for &(u_start, u_end, rgba) in &laid.underline_ranges {
                 let s = u_start.max(line_start);
                 let e = u_end.min(line_end);
@@ -594,13 +647,18 @@ fn draw_laid_out_text(
                     let x0 = line_x + line.get_string_offset_for_string_index(s);
                     let x1 = line_x + line.get_string_offset_for_string_index(e);
                     if x1 > x0 {
+                        let ul_alpha = if rgba[0] > 0.95 && rgba[1] > 0.95 && rgba[2] > 0.95 {
+                            0.48
+                        } else {
+                            0.34
+                        };
                         ctx.set_rgb_stroke_color(
                             rgba[0] as f64,
                             rgba[1] as f64,
                             rgba[2] as f64,
-                            (rgba[3] as f64 * 0.62).clamp(0.0, 1.0),
+                            (rgba[3] as f64 * ul_alpha).clamp(0.0, 1.0),
                         );
-                        ctx.set_line_width(1.1);
+                        ctx.set_line_width(1.0);
                         ctx.begin_path();
                         ctx.move_to_point(x0, ul_y);
                         ctx.add_line_to_point(x1, ul_y);
@@ -1063,6 +1121,8 @@ mod tests {
             byte_range: 0..8,
             color: Some([0.8, 0.4, 0.2, 1.0]),
             background: Some([0.9, 0.9, 0.85, 1.0]),
+            border: None,
+            font_scale: None,
             bold: true,
             italic: false,
             strikethrough: false,
@@ -1146,5 +1206,67 @@ mod tests {
         let png = render_telluma_app_icon_png(512).expect("icon png should render");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png.len() > 2_000, "unexpectedly tiny icon png: {} bytes", png.len());
+    }
+
+    #[test]
+    fn rasterizes_bare_link_pill_badge_with_scaled_arrow_cleanly() {
+        let text = "教程：x.\u{2060}com/\u{2060}RayAlwaysDay1\u{2060}\u{202F}\u{2060}↗";
+        let pill_start = "教程：".len();
+        let arrow_start = text.find('↗').unwrap();
+        let arrow_end = arrow_start + '↗'.len_utf8();
+        let spans = [
+            TextSpanStyle {
+                byte_range: pill_start..text.len(),
+                color: Some([0.35, 0.27, 0.50, 1.0]),
+                background: Some([0.35, 0.27, 0.50, 0.085]),
+                border: Some([0.35, 0.27, 0.50, 0.18]),
+                font_scale: Some(0.90),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            },
+            TextSpanStyle {
+                byte_range: arrow_start..arrow_end,
+                color: Some([0.35, 0.27, 0.50, 0.68]),
+                background: None,
+                border: None,
+                font_scale: Some(0.76),
+                bold: false,
+                italic: false,
+                strikethrough: false,
+                underline: false,
+            },
+        ];
+        let spec = TextRasterSpec {
+            text,
+            mono: false,
+            font_size: 18.0,
+            font_weight: 500.0,
+            line_height: 27.0,
+            color: [0.21, 0.18, 0.26, 1.0],
+            max_width: Some(360.0),
+            spans: &spans,
+            scale: 2.0,
+        };
+        let (w, h, rects) = measure_text_block_with_span_rects(
+            &spec,
+            &[pill_start..text.len()],
+            DrawTextAlign::Left,
+        );
+        // Entire pill stays on one single line at normal card width.
+        assert_eq!(rects.len(), 1);
+        assert!(h <= 28.0 && w > 120.0);
+        assert!(rects[0].1.w > 100.0);
+        let out = rasterize_text_block(&spec).expect("should rasterize pill text block");
+        let raw = out.image.as_bytes(0).expect("frame 0 bytes");
+        assert!(raw.chunks_exact(4).any(|px| px[3] > 200));
+
+        // Even at a very narrow width, CoreText wraps safely without panicking.
+        let narrow = TextRasterSpec {
+            max_width: Some(90.0),
+            ..spec
+        };
+        assert!(rasterize_text_block(&narrow).is_some());
     }
 }

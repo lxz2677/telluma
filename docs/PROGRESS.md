@@ -21,10 +21,12 @@
 | **Phase 9** | Telluma 内置 MCP 服务（`Telluma --mcp`）+ 4 模式自动布局引擎（含 360° 放射 `radial`）+ 配套 Skill + 设置「Agent 接入」页签 | ✅ 完成 | `8c0c96f` |
 | **Phase 10** | 中英双语国际化（默认跟随 macOS 系统语言 + 设置「通用」热切换无需重启 + 地道英文文案 + 英文交互式「使用指南」+ 离线 HTML 随应用语言导出） | ✅ 完成 | `60db6af` |
 | **Phase 11** | 全局统一深色模式（跟随系统 / 浅色 / 深色 + 米黄暖炭黑同度量深色面 + 编辑态太阳/月亮一键切换 + 离线 HTML 同步）与「首页 / Home」闭环交互优化 | ✅ 完成 | `12d1571` |
-| **Phase 12** | 播放顺序步骤自定义命名、父级章节分组、模板化顶部章节进度条（深浅色双适配 + 1:1 离线 HTML 导出 + 内置 MCP / Skill / 双语使用指南同步） | ✅ 完成 | *(本提交)* |
+| **Phase 12** | 播放顺序步骤自定义命名、父级章节分组、模板化顶部章节进度条（深浅色双适配 + 1:1 离线 HTML 导出 + 内置 MCP / Skill / 双语使用指南同步） | ✅ 完成 | `36b6fc2` |
+| **Phase 12.5** | 三级标题/二级嵌套列表/Markdown 表格、等距吸附引导线、锁定组外框连线、步骤复访（Revisit）与竖/宽屏聚焦打磨 | ✅ 完成 | `f45d685` |
+| **Phase 13** | 工程瘦身与高频体验打磨：6 个超大文件模块化拆分、多格式图片宽高嗅探、MCP 外部修改热重载与防覆盖、5 色语义同源分组框（浅/深双色 + HTML/MCP 同步）、裸链接紧凑胶囊与选中粘贴转 Markdown 链接 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，92/92 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，108/108 单元测试全绿**。
 
 ---
 
@@ -115,6 +117,23 @@
     - 模板能力采用**动态查询**（`list_templates` + `tools/list` 动态枚举），未来新增模板/卡片类型/配色后 Agent 自动感知，无需手改 Skill；
     - 自动布局引擎支持 4 种模式：`flow_horizontal`（默认左→右）、`flow_vertical`（上→下）、**`radial`（首步居中、其余步骤 360° 放射扩散并自动避碰）** 与 `manual`；
     - 配套单一真源 `skills/telluma/SKILL.md` 内嵌进二进制（`include_str!`）并随 `.app` Resources 打包，设置窗口新增第 4 个页签 **「Agent 接入」**，支持 Antigravity 一键配置 MCP 与一键安装 Skill，以及通用客户端 JSON/Skill 一键复制。
+12. **拉框多选交互（`Shift + 拖空白`）**：
+    - 统一 `Shift` 为多选修饰键（`Shift + 点击` 逐个加选、`Shift + 拖空白` 拉框多选），普通左键拖空白保持平移画布不变，零破坏现有手感；
+    - 采用**叠加选中 + 交叉命中**（保留原有已选元素，框碰到元素边缘即纳入选中）。
+13. **讲稿与演讲者视图（单屏录屏 + 双屏投影 + 离线 HTML 统一闭环）**：
+    - **数据与编辑入口**：`Board` 新增向后兼容的可选字段 `step_notes: Vec<String>`（与 `step_names` 同构，MCP 同步读写）；编辑入口仅收在「播放顺序」面板内按需展开，主画布零常驻控件；
+    - **桌面独立演讲者窗口（`PresenterWindow`）**：默认开启 macOS 原生 `NSWindowSharingNone`（录屏隐身），与主播放窗实时双向同步，支持两种形态一键切换：
+      - **紧凑提词条（单屏录屏）**：置顶半透明浮条，可放屏幕顶部正对摄像头，仅显示「当前讲稿 + 下一步标题预告 + 计时器」；
+      - **完整演讲者视图（双屏 / 外接投影仪）**：左侧「当前画面预览 + 下一步预览」，右侧「大字讲稿」，顶部「章节/步数与计时器」，观众看外接大屏、讲者看本机屏幕即可全程脱稿；
+    - **离线 HTML 导出同步支持**：仅当画布写过讲稿时，导出弹窗出现 `包含演讲讲稿` 勾选（发给观众可不勾选保护隐私，自带去讲课可勾选）；播放端通过 `window.open('#presenter')` + `postMessage` 实现纯离线 `file://` 双屏演讲者视图与双向翻页同步。
+14. **多模板架构原则（路线 B：同构换气质，不锁死模板）**：
+    - 所有画布模板保持**数据结构与卡片类型完全同构**，通过底纹、卡片材质/边框、字体搭配、9 色色板、连线风格与进度条风格拉开强烈视觉气质差异，并支持**已有画布随时一键无损切换模板**；
+    - 绝不为单一模板绑死专属卡片类型（避免画布被锁死及渲染/HTML/MCP 五条链路复杂度爆炸）；未来若需更强展示冲击力（如类 PPT 大标题封面），统一做成全模板通用的轻量排版能力。
+15. **明确不做与暂缓的功能（保持产品克制）**：
+    - **明确不做**：图片原位裁剪（系统截图工具已足够顺手，直接粘贴后缩放即可）、按步骤导出 PNG 序列与 PDF 讲义；
+    - **暂缓**：画布内卡片复制/复刻（`⌘C` / `⌘D` / `⌥+拖`）、代码卡语言扩展与静态高亮行、播放态临时光标聚光/淡出画笔。
+16. **MCP 体验待专项打磨记录（「去 AI 味」）**：
+    - 用户实测反馈当前 Agent 通过 MCP 生成的画布仍有「AI 味偏重」的问题；待用户深度使用收集具体样本后，结合 `render_preview` 视觉自检工具，对 `SKILL.md` 叙事约束、卡片密度/文案腔调与自动布局呼吸感做一轮专项调优。
 
 ---
 
@@ -124,45 +143,74 @@
 src/
   main.rs                 应用入口、`--mcp` 无头分流、窗口创建与快捷键注册
   lib.rs                  Crate 根模块导出
-  mcp.rs                  内置 stdio MCP 服务端（7 个工具）与 Antigravity 一键接入辅助
+  i18n/                   编译期类型安全中英双语模块（零 GPUI 依赖）
+    mod.rs                LanguagePreference / Lang 解析与核心单测
+    menu.rs               顶部原生菜单栏与「首页 / Home」文案
+    settings.rs           设置窗口 4 页签文案
+    canvas.rs             画布 UI、顺序面板、弹窗、右键菜单、Toast 与 HTML 导出文案
+  mcp/                    内置 stdio MCP 服务端（8 个工具）与多客户端一键接入
+    mod.rs                stdio JSON-RPC 2.0 主循环、SKILL 内嵌与端到端单测
+    installer.rs          Antigravity / Codex / 通用客户端配置与 Skill 安装器
+    schema.rs             动态工具 Schema 定义
+    tools.rs              8 个语义化画布工具实现
+    measure.rs            节点构造、引用解析与 CoreText 精确测高
   model/                  纯数据结构与序列化（零 GPUI 依赖）
-    types.rs              UUID 强类型 ID、枚举、颜色/模板标识
-    board.rs              Board / Node / Edge / FreeElement / 校验
-    markdown.rs           轻量 Markdown 块与行内语法解析（Text/Sticky/Image 共享）
+    types.rs              UUID 强类型 ID、枚举、外观/颜色/模板标识
+    board.rs              Board / Node / Edge / FreeElement / Chapter / 校验
+    markdown.rs           轻量 Markdown 块（含 H3、二级嵌套列表、表格）与行内语法解析
     settings.rs           跨平台全局设置、最近文件列表与署名配置（settings.json）
-    sample.rs             内置示例画布（测试夹具 `sample_board` + 交互式「Telluma 使用指南」`guide_board`）
+    sample.rs             内置示例画布（测试夹具 `sample_board` + 双语「Telluma 使用指南」`guide_board_for`）
   engine/                 纯逻辑引擎（零 GPUI 依赖，全部配单元测试）
     camera.rs             对数缩放插值、自适应飞镜时长、网格参数
-    geometry.rs           贝塞尔连线、自动选边、障碍避让、弧长裁剪
+    geometry.rs           贝塞尔连线、自动选边、锁定组外框连线、障碍避让、弧长裁剪
     highlight.rs          Tree-sitter 语法高亮与行内样式解析
     history.rs            撤销/重做快照栈
     layout.rs             4 模式防重叠自动布局引擎（flow_horizontal / flow_vertical / radial 360° / manual）
-    ops.rs                BoardStore（所有文档修改与事务合批入口）
-    player.rs             播放模式状态机
-    editor.rs             编辑态选择、命中测试、缩放几何、对齐吸附、智能粘贴分类
-    export_html.rs        单文件离线播放模式 HTML 导出引擎（Markdown/高亮预渲染、Base64/SVG 内联与原生 JS 播放内核）
-    storage.rs            跨平台单文件 ZIP .telluma 归档读写、重命名与自定义图标导入
+    ops.rs                BoardStore（所有文档修改、事务合批与可撤销外部重载入口）
+    player.rs             播放模式状态机（含复访步骤与章节进度）
+    editor/               编辑态纯逻辑引擎
+      mod.rs              EditorState、选择状态、常量与单测
+      hit_test.rs         端口 / 缩放把柄 / 连线 / 分组框 / 卡片命中测试
+      snap.rs             对齐吸附、等距分布吸附与缩放几何约束
+      factory.rs          默认元素工厂、对齐分布增量、锁定组与智能粘贴分类
+    export_html/          单文件离线播放模式 HTML 导出引擎
+      mod.rs              Rust 预渲染（Markdown/高亮/Base64/SVG）与 HTML 组装
+      player.css          离线播放器样式表（浅/深双色 + 移动端适配）
+      player.js           原生 JS 播放内核（飞镜、缩放归位、触屏手势、章节条、主题同步）
+    storage.rs            跨平台单文件 ZIP .telluma 归档读写、多格式图片宽高嗅探与外部变更检测
   theme/
-    ui.rs                 应用界面 token（与画布模板解耦）
-    template.rs           Beige 模板配色、排版度量与动效曲线
+    ui.rs                 应用界面 token（浅/深双色，与画布模板解耦）
+    template.rs           Beige 模板（浅色 + 暖炭深色）配色、排版度量、进度条与动效曲线
   platform/
     mod.rs                跨平台原生能力抽象
-    mac.rs                CoreText + CoreGraphics Retina 卡片/文本烘焙
+    mac.rs                CoreText + CoreGraphics Retina 卡片/文本烘焙与 macOS 原生能力
   ui/                     GPUI 视图层
-    app_state.rs          SettingsStore 全局实体、多窗口协调与 macOS 原生菜单栏
-    welcome.rs            880×560 欢迎窗口（新矢量 Logo + 带缩略图最近文件列表）
-    settings_window.rs    720×640 跨平台单实例设置窗口（通用 · 署名 · 播放 · Agent 接入）
+    app_state.rs          SettingsStore / UiThemeStore 全局实体、多窗口协调与 macOS 原生菜单栏
+    welcome.rs            880×560「首页 / Home」窗口（新矢量 Logo + 带缩略图最近文件列表）
+    settings_window/      720×640 跨平台单实例设置窗口
+      mod.rs              窗口壳、Tab 栏与通用开关控件
+      general_playback.rs 「通用」与「播放」页签
+      signature_tab.rs    「署名」页签与自定义图标上传
+      agent_tab.rs        「Agent 接入」页签（多客户端安装与配置片段）
     thumbnail.rs          480×300 画布 PNG 缩略图生成器
-    canvas.rs             CanvasView 主视图（编辑 + 播放 + 标题栏重命名 + 角落署名）
+    canvas/               CanvasView 主视图（编辑 + 播放）
+      mod.rs              CanvasView 状态定义、快捷键注册、缓存与标题重命名
+      render.rs           GPUI `Render` 主视图树组装
+      input.rs            编辑命令、键盘/滚轮/捏合/指针拖拽手势
+      playback.rs         播放生命周期、聚焦同步、纹理预热与播放动作
+      inline.rs           无框实时行内编辑器与播放顺序面板联动
+      persistence.rs      自动保存、外部变更热重载、文件面板与剪贴板/图片导入
+      chrome.rs           右键菜单、浮动工具栏、对齐分布与锁定成组
+      overlays.rs         角落署名浮层、快捷键总览与 HTML 导出弹窗
     card_cache.rs         内容哈希 Retina 纹理缓存与 Markdown/Code 排版
     node.rs               卡片、真实图片、自由元素、吸附线、缩放把柄、连接点与拖线预览
     edge.rs               贝塞尔连线、实线/虚线、箭头与标签渲染
     edit_chrome.rs        左侧工具条、浮动工具栏、右键菜单、空画布引导
-    order_panel.rs        可收起左侧「播放顺序」面板与指针拖拽排序
+    order_panel.rs        可收起左侧「播放顺序」面板（步骤命名、章节分组、复访与指针拖拽排序）
     text_field.rs         原生 macOS IME 多行/单行文本输入组件（画布编辑 + 设置表单共用）
     inline_editor.rs      无框实时 Markdown / 代码 / 标签原位编辑器
-    play_anim.rs          播放模式元素/连线/HUD 动画时间线
-    play_hud.rs           播放模式底部自动隐藏 HUD
+    play_anim.rs          播放模式元素/连线/HUD/进度条动画时间线
+    play_hud.rs           播放模式底部自动隐藏 HUD 与顶部章节进度条
     icons.rs              Retina 矢量图标、Telluma Logo 与内置官方风格平台图标
 ```
 
@@ -270,10 +318,47 @@ src/
    - 内置 MCP 的 `create_board` / `edit_board` / `inspect_board` 与配套 `SKILL.md` 同步支持 `step_names`、`chapters` 与 `show_progress`；
    - 更新内置中英文「使用指南 / User Guide」画布（`guide_board_for`），补充播放顺序与章节进度说明并直接启用 4 个章节 + 顶部进度条供开箱体验。
 
-### 后续演进方向
-- 可选 Apple Developer ID 正式签名与公证（直接向 `scripts/package-macos.sh` 传入 `SIGN_IDENTITY` 与 `NOTARY_PROFILE`）；
-- Windows 平台适配（只需补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）；
-- 扩展画布模板与更多创作者细节打磨。
+### Phase 13：工程瘦身、MCP 协作加固与 5 色语义分组框（✅ 已完成）
+1. **全仓 6 个超大文件无损模块化拆分（全仓 `.rs` 文件均 < 1,800 行，0 warnings）**：
+   - `src/ui/canvas.rs`（7,053 行）→ `src/ui/canvas/{mod, render, input, playback, inline, persistence, chrome, overlays}.rs`；
+   - `src/engine/export_html.rs`（4,645 行）→ `src/engine/export_html/{mod.rs, player.css, player.js}`（`include_str!` 引入）；
+   - `src/mcp.rs`（2,717 行）→ `src/mcp/{mod, installer, schema, tools, measure}.rs`；
+   - `src/ui/settings_window.rs`（2,719 行）→ `src/ui/settings_window/{mod, general_playback, signature_tab, agent_tab}.rs`；
+   - `src/engine/editor.rs`（2,289 行）→ `src/engine/editor/{mod, hit_test, snap, factory}.rs`；
+   - `src/i18n.rs`（2,811 行）→ `src/i18n/{mod, menu, settings, canvas}.rs`。
+2. **多格式图片宽高探测统一与 MCP 测高修复（[src/engine/storage.rs](../src/engine/storage.rs)、[src/mcp/tools.rs](../src/mcp/tools.rs)、[src/mcp/measure.rs](../src/mcp/measure.rs)）**：
+   - 抽离零依赖纯逻辑 `sniff_image_dimensions`（支持 PNG / GIF / JPEG / WebP VP8/VP8L/VP8X / BMP）与 `AssetStore::image_dimensions()`，修复 MCP 在非 PNG 图片及 `edit_board` / `relayout_board` / `export_html` 中的图片高度测算盲区。
+3. **外部修改实时热重载与防静默覆盖（[src/engine/storage.rs](../src/engine/storage.rs)、[src/engine/ops.rs](../src/engine/ops.rs)、[src/ui/canvas/persistence.rs](../src/ui/canvas/persistence.rs)、[src/ui/app_state.rs](../src/ui/app_state.rs)）**：
+   - 新增 `DiskFileFingerprint`、`DocumentSession::check_external_change` 与 `BoardStore::replace_board_undoable`；
+   - 当 MCP 等外部进程修改已打开的 `.telluma` 并触发 `open_in_telluma` 或窗口切回前台时：本地无未保存修改则自动热重载最新画布与图片资源（合并保留旧资源使 `⌘Z` 可一键回退）；本地有未保存修改时暂停后台自动保存并提示用户按 `⌘S` 手动确认覆盖。
+4. **5 色语义同源分组框（[src/model/board.rs](../src/model/board.rs)、[src/theme/template.rs](../src/theme/template.rs)、[src/ui/edit_chrome.rs](../src/ui/edit_chrome.rs)、[src/ui/node.rs](../src/ui/node.rs)、[src/ui/thumbnail.rs](../src/ui/thumbnail.rs)、[src/engine/export_html/](../src/engine/export_html/)、[src/mcp/](../src/mcp/)、[skills/telluma/SKILL.md](../skills/telluma/SKILL.md)）**：
+   - `FreeContent::Frame` 新增向后兼容可选字段 `style: StyleId`（默认 `"default"` 序列化省略），在 `Template` 定义 5 套极低饱和同源分区色（默认暖米 `default` + 绿 `sage` / 蓝 `sky` / 红 `rose` / 紫 `lavender`，浅/深双色全适配，作为通透背景层绝不与卡片抢视觉）；
+   - 单选分组框弹出极简 5 色点小浮条（支持 `⌘Z` 撤销），全链路同步桌面渲染、首页缩略图、离线 HTML 导出（浅/深 CSS）及 MCP `list_templates` / `create_board` / `edit_board` / `inspect_board` 与 Skill。
+5. **Markdown 链接排版与编辑打磨（[src/engine/highlight.rs](../src/engine/highlight.rs)、[src/platform/mac.rs](../src/platform/mac.rs)、[src/ui/card_cache.rs](../src/ui/card_cache.rs)、[src/ui/text_field.rs](../src/ui/text_field.rs)）**：
+   - 裸网址自动提炼为紧凑胶囊徽章、带标签链接配轻巧外链箭头，并支持选中文字直接 `⌘V` 粘贴 URL 自动包装为 `[文字](url)`。
+
+---
+
+### 后续演进路线（已确认分步计划：A → B → C → D）
+
+> 以下路线与取舍均已与用户对齐确认，按 **阶段 A → B → C → D** 逐个小步实现，每步保持 0 warnings、单测全绿并实测验收后再进入下一步。
+
+- **阶段 A — 桌面播放态追平离线 HTML**
+  - [ ] **Step A1 — 桌面播放态自由缩放/平移与一键归位**：放开播放模式下的滚轮/双指捏合缩放、左键/双指拖拽平移、`+`/`-`/`0` 与双击空白丝滑归位（自由漫游期间仍不剧透未播内容，翻页自动回正），与离线 HTML 1:1 对齐。
+  - [ ] **Step A2 — 桌面顶部章节条交互与长画布 HUD 收敛**：顶部章节进度条支持悬停显示章节名、点击直达跳章；底部 HUD 超过 ~25 步自动切换为紧凑进度胶囊，防止窄窗溢出。
+- **阶段 B — 编辑态高频顺手操作**
+  - [ ] **Step B1 — `Shift + 拖空白` 叠加交叉框选**：左键拖空白保持平移不变，`Shift + 拖空白` 拉出半透明选框，采用「保留原选中 + 碰到元素边缘即选中」规则，统一 `Shift` 多选心智模型。
+  - [ ] **Step B2 — `⌘F` 轻悬浮画布搜索**：顶部居中轻量搜索条，实时匹配卡片正文/标题/代码/自由标签并显示命中计数，回车 / `⌘G` 依次飞镜聚焦，`Esc` 关闭。
+- **阶段 C — 演讲者视图与提词闭环（单屏录屏 + 双屏投影 + 离线 HTML）**
+  - [ ] **Step C1 — 讲稿数据模型、顺序面板编辑与 MCP 同步**：`Board` 新增向后兼容 `step_notes: Vec<String>`，`BoardStore` 随步骤操作自动维护，顺序面板提供极简讲稿展开编辑，MCP `create_board` / `edit_board` / `inspect_board` 与 `SKILL.md` 同步支持。
+  - [ ] **Step C2 — 桌面独立演讲者窗口（`PresenterWindow`）**：接入 macOS 原生 `NSWindowSharingNone`（录屏隐身）+ 置顶悬浮，与主播放窗实时双向同步；支持「紧凑提词条（单屏录屏）」与「完整演讲者视图（双屏/外接投影：当前画面预览 + 下一步预览 + 大字讲稿 + 章节进度与计时器）」一键切换。
+  - [ ] **Step C3 — 离线 HTML 导出双屏演讲者视图**：有讲稿时导出弹窗增加 `包含演讲讲稿` 勾选（保护分享隐私）；离线 `.html` 支持 `window.open('#presenter')` + `postMessage`（兼容 `file://` 双击运行）弹出双屏演讲者窗口并双向同步翻页。
+- **阶段 D — 新模板与 MCP 进阶打磨**
+  - [ ] **Step D1 — 新增第 2~3 套同构画布模板 + 单画布热切换**：严格遵循「路线 B（同构换气质、不锁死模板）」，新增 1–2 套视觉气质差异鲜明的浅/深双色模板（如极简杂志风、工程科技风），支持单画布随时无损切换，HTML 导出与 MCP `list_templates` 自动感知。
+  - [ ] **Step D2 — MCP 视觉自检（`render_preview`）与「去 AI 味」专项打磨**：新增离屏预览渲染 MCP 工具供多模态 Agent 自检排版；结合用户深度实测样本，专项优化 `SKILL.md` 叙事约束、卡片节奏密度与布局呼吸感。
+- **远期保留项**
+  - Apple Developer ID 正式签名与公证（`scripts/package-macos.sh` 已预留 `SIGN_IDENTITY` / `NOTARY_PROFILE`）；
+  - Windows 平台适配（补齐 `src/platform/win.rs` 即可复用全部 `model/`、`engine/`、`ui/`）。
 
 ---
 

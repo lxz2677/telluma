@@ -19,15 +19,20 @@ pub struct TextSpanStyle {
     pub byte_range: Range<usize>,
     /// Optional foreground RGBA override (`0.0..=1.0`).
     pub color: Option<[f32; 4]>,
-    /// Optional inline background pill RGBA (`0.0..=1.0`, used for inline `` `code` `` and `==mark==`).
+    /// Optional inline background fill RGBA (`0.0..=1.0`, used for `` `code` ``, `==mark==`, and bare-link pills).
     pub background: Option<[f32; 4]>,
+    /// Optional inline rounded-badge border RGBA (`0.0..=1.0`); when set, paints a sleek pill badge
+    /// fitted strictly to the span's own bounds (used for shortened bare-URL chips).
+    pub border: Option<[f32; 4]>,
+    /// Optional font-size multiplier relative to the block's base `font_size` (e.g. `0.90` for pills, `0.76` for `↗`).
+    pub font_scale: Option<f32>,
     /// Render this span with Semibold weight.
     pub bold: bool,
     /// Render this span in italic slant (`*italic*`).
     pub italic: bool,
     /// Render a horizontal strikethrough line across this span (`~~strike~~`).
     pub strikethrough: bool,
-    /// Render a subtle underline beneath this span (links).
+    /// Render a subtle underline beneath this span (explicit Markdown links).
     pub underline: bool,
 }
 

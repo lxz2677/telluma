@@ -374,6 +374,7 @@ Hit `⌘/` anytime for the full shortcut cheat sheet.",
             group_id: None,
             content: FreeContent::Frame {
                 title: frame_title.into(),
+                style: StyleId::default_slot(),
             },
         },
         // Subtle floating label above the dark playback card
@@ -733,6 +734,7 @@ pub fn sample_board() -> Board {
             group_id: None,
             content: FreeContent::Frame {
                 title: "Agent 的三块拼图".into(),
+                style: StyleId::default_slot(),
             },
         },
         FreeElement {

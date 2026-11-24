@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-use crate::model::CodeLang;
+use crate::model::{CodeLang, MarkdownLineKind, classify_markdown_line};
 
 // =============================================================================
 // Syntax highlighting (Tree-sitter)
@@ -336,7 +336,10 @@ pub enum InlineStyle {
     Strikethrough,
     Highlight,
     Code,
+    /// Explicit Markdown link `[label](url)` rendered as flowing underlined text.
     Link,
+    /// Auto-linked bare URL (`https://...` / `http://...`) shortened and rendered as a compact pill.
+    BareLink,
 }
 
 /// A styled byte range inside [`InlineText::text`].
@@ -344,7 +347,7 @@ pub enum InlineStyle {
 pub struct InlineSpan {
     pub range: Range<usize>,
     pub style: InlineStyle,
-    /// Validated target URL (`http://`, `https://`, or `mailto:`) when `style == InlineStyle::Link`.
+    /// Validated target URL (`http://`, `https://`, or `mailto:`) for `Link` and `BareLink`.
     pub url: Option<String>,
 }
 
@@ -489,17 +492,18 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
             continue;
         }
 
-        // 7. Bare URL auto-link: `https://...` or `http://...`
+        // 7. Bare URL auto-link: `https://...` or `http://...` (shortened cleanly for display)
         if (input[i..].starts_with("https://") || input[i..].starts_with("http://"))
             && let Some(url_len) = scan_bare_url_len(&input[i..])
         {
             let url = &input[i..i + url_len];
+            let display = format_bare_url_display(url);
             let start = text.len();
-            text.push_str(url);
+            text.push_str(&display);
             let end = text.len();
             spans.push(InlineSpan {
                 range: start..end,
-                style: InlineStyle::Link,
+                style: InlineStyle::BareLink,
                 url: Some(url.to_string()),
             });
             i += url_len;
@@ -514,6 +518,300 @@ pub fn parse_inline_markup(input: &str) -> InlineText {
     InlineText { text, spans }
 }
 
+/// Maximum visual column budget for a shortened bare URL pill (`ASCII = 1`, non-ASCII = `2`).
+const BARE_URL_MAX_COLS: usize = 32;
+
+/// Format a bare `http://` / `https://` URL into a compact, human-readable pill label
+/// (stripping scheme, `www.`, query/fragment tracking noise, and opaque trailing IDs).
+///
+/// The original URL is preserved untouched in [`InlineSpan::url`] for clicking and editing.
+pub fn format_bare_url_display(url: &str) -> String {
+    let trimmed = url.trim();
+    let without_scheme = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+
+    // Strip `?query` and `#fragment` tracking parameters, plus trailing slashes.
+    let no_query = without_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(without_scheme)
+        .trim_end_matches('/');
+
+    let (raw_host, raw_path) = match no_query.find('/') {
+        Some(slash) => (&no_query[..slash], &no_query[slash + 1..]),
+        None => (no_query, ""),
+    };
+
+    let host = if raw_host.len() > 4 && raw_host[..4].eq_ignore_ascii_case("www.") {
+        &raw_host[4..]
+    } else {
+        raw_host
+    };
+    if host.is_empty() {
+        return truncate_display_cols(trimmed, BARE_URL_MAX_COLS);
+    }
+    if raw_path.is_empty() {
+        return truncate_display_cols(host, BARE_URL_MAX_COLS);
+    }
+
+    let segments: Vec<String> = raw_path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(clean_url_segment)
+        .collect();
+    if segments.is_empty() {
+        return truncate_display_cols(host, BARE_URL_MAX_COLS);
+    }
+
+    let mut kept: Vec<&str> = Vec::with_capacity(2);
+    for (idx, seg) in segments.iter().enumerate() {
+        if kept.len() >= 2 {
+            break;
+        }
+        if is_opaque_url_segment(seg) {
+            break;
+        }
+        if is_route_wrapper_segment(seg) {
+            let next_readable = segments
+                .get(idx + 1)
+                .is_some_and(|n| !is_opaque_url_segment(n) && !is_route_wrapper_segment(n));
+            // Drop generic wrappers like `/watch`, `/status/<id>`, `/explore/<hex>`, `/s/<token>`.
+            if !kept.is_empty() || !next_readable {
+                break;
+            }
+        }
+        kept.push(seg.as_str());
+    }
+
+    if kept.is_empty() {
+        return truncate_display_cols(host, BARE_URL_MAX_COLS);
+    }
+
+    let first_candidate = format!("{host}/{}", kept[0]);
+    if display_cols(&first_candidate) > BARE_URL_MAX_COLS {
+        return if display_cols(host) >= BARE_URL_MAX_COLS.saturating_sub(4) {
+            truncate_display_cols(host, BARE_URL_MAX_COLS)
+        } else {
+            truncate_display_cols(&first_candidate, BARE_URL_MAX_COLS)
+        };
+    }
+
+    if kept.len() >= 2 {
+        let second_candidate = format!("{first_candidate}/{}", kept[1]);
+        if display_cols(&second_candidate) <= BARE_URL_MAX_COLS {
+            return second_candidate;
+        }
+    }
+
+    first_candidate
+}
+
+/// If `pasted` is a safe browser-openable URL and `selection` highlights a non-empty single-line
+/// label inside a Markdown card, return a `[label](url)` replacement that preserves surrounding
+/// whitespace and any leading line-level Markdown syntax prefix (`- `, `1. `, `- [ ] `, `# `, etc.).
+pub fn format_markdown_link_paste(
+    content: &str,
+    selection: Range<usize>,
+    pasted: &str,
+) -> Option<String> {
+    let start = selection.start.min(content.len());
+    let end = selection.end.min(content.len());
+    if start >= end || !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+        return None;
+    }
+
+    let url = pasted.trim();
+    if !is_safe_link_url(url) || !has_balanced_parens(url) {
+        return None;
+    }
+
+    let selected = &content[start..end];
+    if selected.contains('\n') || selected.contains('\r') {
+        return None;
+    }
+
+    // When the selection starts at column 0 of a line (e.g. double-clicking a list item), keep
+    // the Markdown block prefix outside the link brackets so list/heading formatting stays intact.
+    let at_line_start = start == 0 || content.as_bytes()[start - 1] == b'\n';
+    let line_prefix_len = if at_line_start {
+        match classify_markdown_line(selected) {
+            MarkdownLineKind::Tag { prefix_len }
+            | MarkdownLineKind::Heading1 { prefix_len }
+            | MarkdownLineKind::Heading2 { prefix_len }
+            | MarkdownLineKind::Heading3 { prefix_len }
+            | MarkdownLineKind::Bullet { prefix_len, .. }
+            | MarkdownLineKind::Ordered { prefix_len, .. }
+            | MarkdownLineKind::Checklist { prefix_len, .. } => prefix_len.min(selected.len()),
+            MarkdownLineKind::Divider | MarkdownLineKind::TableRow | MarkdownLineKind::Body => 0,
+        }
+    } else {
+        0
+    };
+
+    let syntax_prefix = &selected[..line_prefix_len];
+    let body = &selected[line_prefix_len..];
+    let lead_ws_len = body.len() - body.trim_start().len();
+    let lead_ws = &body[..lead_ws_len];
+    let after_lead = &body[lead_ws_len..];
+    let label = after_lead.trim_end();
+    let trail_ws = &after_lead[label.len()..];
+
+    if label.is_empty()
+        || label.contains('[')
+        || label.contains(']')
+        || is_safe_link_url(label)
+    {
+        return None;
+    }
+
+    Some(format!("{syntax_prefix}{lead_ws}[{label}]({url}){trail_ws}"))
+}
+
+fn clean_url_segment(seg: &str) -> String {
+    let decoded = percent_decode_utf8(seg);
+    // Strip trailing 32-hex Notion-style page IDs (e.g. `My-Doc-9f8e7d6c5b4a...` -> `My-Doc`).
+    if let Some((prefix, tail)) = decoded.rsplit_once('-')
+        && !prefix.is_empty()
+        && tail.len() == 32
+        && tail.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return prefix.to_string();
+    }
+    decoded
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    if !input.as_bytes().contains(&b'%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_opaque_url_segment(seg: &str) -> bool {
+    let len = seg.len();
+    if len == 0 || !seg.is_ascii() {
+        return false;
+    }
+    // Pure long numeric ID (e.g. tweet/post ID `2105476872884924483`).
+    if len >= 6 && seg.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    // Long hex hash or UUID (e.g. `65a1b2c3d4e5f67890123456`).
+    if len >= 12
+        && seg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        && seg.bytes().any(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    // Long opaque random token (e.g. base64url / WeChat `/s/AbCdEf...`).
+    if len >= 16
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+        let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+        let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+        let has_hyphen = seg.as_bytes().contains(&b'-');
+        if (has_digit && (has_upper || has_lower) && !has_hyphen)
+            || (len >= 18 && has_upper && has_lower && !has_hyphen)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_route_wrapper_segment(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "status"
+            | "statuses"
+            | "watch"
+            | "explore"
+            | "s"
+            | "p"
+            | "dp"
+            | "item"
+            | "detail"
+            | "article"
+            | "post"
+            | "posts"
+            | "share"
+            | "redirect"
+            | "i"
+    )
+}
+
+fn display_cols(s: &str) -> usize {
+    s.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum()
+}
+
+fn truncate_display_cols(s: &str, max_cols: usize) -> String {
+    if display_cols(s) <= max_cols {
+        return s.to_string();
+    }
+    let budget = max_cols.saturating_sub(1);
+    let mut out = String::with_capacity(s.len());
+    let mut cols = 0;
+    for ch in s.chars() {
+        let w = if ch.is_ascii() { 1 } else { 2 };
+        if cols + w > budget {
+            break;
+        }
+        out.push(ch);
+        cols += w;
+    }
+    out.push('…');
+    out
+}
+
+fn has_balanced_parens(s: &str) -> bool {
+    let mut depth = 0i32;
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 fn parse_markdown_link(s: &str) -> Option<(&str, &str, usize)> {
     debug_assert!(s.starts_with('['));
     let close_bracket = s[1..].find(']')? + 1;
@@ -525,7 +823,24 @@ fn parse_markdown_link(s: &str) -> Option<(&str, &str, usize)> {
     if !after.starts_with('(') {
         return None;
     }
-    let close_paren = after[1..].find(')')? + 1;
+    // Support balanced parentheses inside URLs such as Wikipedia links.
+    let mut depth = 0usize;
+    let mut close_paren = None;
+    for (idx, ch) in after.char_indices().skip(1) {
+        match ch {
+            '\n' | '\r' => return None,
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    close_paren = Some(idx);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let close_paren = close_paren?;
     let raw_url = after[1..close_paren].trim();
     if !is_safe_link_url(raw_url) {
         return None;
@@ -734,7 +1049,7 @@ mod tests {
         );
         assert_eq!(
             parsed.text,
-            "模型通过 tool_use 调用外部能力，见 文档 与 https://example.com/a(b)。"
+            "模型通过 tool_use 调用外部能力，见 文档 与 example.com/a(b)。"
         );
         assert_eq!(parsed.spans.len(), 4);
         assert_eq!(&parsed.text[parsed.spans[0].range.clone()], "tool_use");
@@ -746,9 +1061,9 @@ mod tests {
         assert_eq!(parsed.spans[2].url.as_deref(), Some("https://telluma.app"));
         assert_eq!(
             &parsed.text[parsed.spans[3].range.clone()],
-            "https://example.com/a(b)"
+            "example.com/a(b)"
         );
-        assert_eq!(parsed.spans[3].style, InlineStyle::Link);
+        assert_eq!(parsed.spans[3].style, InlineStyle::BareLink);
         assert_eq!(
             parsed.spans[3].url.as_deref(),
             Some("https://example.com/a(b)")
@@ -770,5 +1085,103 @@ mod tests {
         assert_eq!(&rich.text[rich.spans[2].range.clone()], "核心结论");
         assert_eq!(rich.spans[3].style, InlineStyle::Code);
         assert_eq!(&rich.text[rich.spans[3].range.clone()], "**not bold**");
+
+        // Balanced parentheses inside explicit Markdown link URLs.
+        let wiki = parse_inline_markup("[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))");
+        assert_eq!(wiki.text, "Rust");
+        assert_eq!(wiki.spans.len(), 1);
+        assert_eq!(wiki.spans[0].style, InlineStyle::Link);
+        assert_eq!(
+            wiki.spans[0].url.as_deref(),
+            Some("https://en.wikipedia.org/wiki/Rust_(programming_language)")
+        );
+    }
+
+    #[test]
+    fn shortens_bare_urls_cleanly_for_pill_display() {
+        assert_eq!(
+            format_bare_url_display(
+                "https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20"
+            ),
+            "x.com/RayAlwaysDay1"
+        );
+        assert_eq!(
+            format_bare_url_display("https://github.com/zed-industries/zed/pull/12345"),
+            "github.com/zed-industries/zed"
+        );
+        assert_eq!(
+            format_bare_url_display("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"),
+            "youtube.com"
+        );
+        assert_eq!(
+            format_bare_url_display("https://www.youtube.com/@mkbhd"),
+            "youtube.com/@mkbhd"
+        );
+        assert_eq!(
+            format_bare_url_display(
+                "https://www.xiaohongshu.com/explore/65a1b2c3d4e5f67890123456?xsec_token=abc"
+            ),
+            "xiaohongshu.com"
+        );
+        assert_eq!(
+            format_bare_url_display("https://mp.weixin.qq.com/s/AbCdEfGhIjKlMnOpQrStUv"),
+            "mp.weixin.qq.com"
+        );
+        assert_eq!(
+            format_bare_url_display("https://www.pirateship.com/rates/"),
+            "pirateship.com/rates"
+        );
+        assert_eq!(
+            format_bare_url_display("https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"),
+            "zh.wikipedia.org/wiki/人工智能"
+        );
+        assert_eq!(
+            format_bare_url_display(
+                "https://www.notion.so/My-Awesome-Doc-9f8e7d6c5b4a32109f8e7d6c5b4a3210"
+            ),
+            "notion.so/My-Awesome-Doc"
+        );
+        assert_eq!(
+            format_bare_url_display(
+                "https://example.com/very-long-blog-post-slug-that-goes-on-forever"
+            ),
+            "example.com/very-long-blog-post…"
+        );
+    }
+
+    #[test]
+    fn formats_markdown_link_paste_on_selected_text_safely() {
+        let line = "- 自己打单教程";
+        // Selecting label text inside a bullet wraps cleanly.
+        assert_eq!(
+            format_markdown_link_paste(line, 2..line.len(), "https://x.com/RayAlwaysDay1/status/1"),
+            Some("[自己打单教程](https://x.com/RayAlwaysDay1/status/1)".into())
+        );
+        // Double-clicking the whole bullet line preserves the `- ` marker outside `[...]`.
+        assert_eq!(
+            format_markdown_link_paste(line, 0..line.len(), " https://x.com/a "),
+            Some("- [自己打单教程](https://x.com/a)".into())
+        );
+        // Preserves surrounding whitespace.
+        let para = "详见 教程 说明";
+        assert_eq!(
+            format_markdown_link_paste(para, 6..14, "https://telluma.app"),
+            Some(" [教程](https://telluma.app) ".into())
+        );
+        // Rejects empty selection, already-URL selection, existing Markdown link, multiline, and non-URL paste.
+        assert_eq!(format_markdown_link_paste(line, 2..2, "https://x.com"), None);
+        assert_eq!(
+            format_markdown_link_paste("https://old.com", 0..15, "https://new.com"),
+            None
+        );
+        assert_eq!(
+            format_markdown_link_paste("[旧](https://old.com)", 0..23, "https://new.com"),
+            None
+        );
+        assert_eq!(
+            format_markdown_link_paste("a\nb", 0..3, "https://x.com"),
+            None
+        );
+        assert_eq!(format_markdown_link_paste(line, 2..line.len(), "普通文本"), None);
     }
 }

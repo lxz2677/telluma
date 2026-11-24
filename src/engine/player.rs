@@ -452,7 +452,7 @@ impl PlayerState {
 /// Visual bounding rect of a free element, adding top headroom for a `Frame`'s floating title pill.
 fn free_visual_rect(free: &FreeElement) -> Rect {
     let top_pad = match free.content {
-        FreeContent::Frame { ref title } if !title.trim().is_empty() => 18.0,
+        FreeContent::Frame { ref title, .. } if !title.trim().is_empty() => 18.0,
         _ => 0.0,
     };
     Rect::new(free.x, free.y - top_pad, free.w, free.h + top_pad)
