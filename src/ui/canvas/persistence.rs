@@ -548,6 +548,56 @@ impl CanvasView {
         decoded_any
     }
 
+    pub(super) fn copy_selected_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.play.is_some() || self.inline_edit.is_some() {
+            return;
+        }
+        let Some((payload, plain_text)) = extract_clipboard_payload(
+            self.store.board(),
+            &self.editor.selected,
+            &self.node_rects_cache,
+            &self.assets,
+        ) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
+            plain_text, payload,
+        ));
+        let lang = current_lang(cx);
+        self.show_toast(lang.toast_copied(), cx);
+    }
+
+    pub(super) fn on_edit_copy(&mut self, _: &EditCopy, _window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selected_to_clipboard(cx);
+    }
+
+    pub(super) fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+        if self.play.is_some() || self.inline_edit.is_some() || self.editor.selected.is_empty() {
+            return;
+        }
+        self.active_menu = None;
+        let cloned = self
+            .store
+            .duplicate_selection(&self.editor.selected, 28.0, 28.0);
+        if cloned.is_empty() {
+            return;
+        }
+        self.editor.set_tool(EditTool::Select);
+        self.editor.select_many(cloned);
+        let lang = current_lang(cx);
+        self.show_toast(lang.toast_duplicated(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn on_edit_duplicate(
+        &mut self,
+        _: &EditDuplicate,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.duplicate_selected(cx);
+    }
+
     pub(super) fn on_edit_paste(&mut self, _: &EditPaste, window: &mut Window, cx: &mut Context<Self>) {
         if self.play.is_some() || self.inline_edit.is_some() {
             return;
@@ -567,6 +617,36 @@ impl CanvasView {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
+
+        // 0. Internal Telluma board elements copied via `⌘C` (same-window or cross-window).
+        if let Some(meta) = item.metadata()
+            && let Some(payload) = parse_clipboard_payload(meta)
+        {
+            for (key, b64) in &payload.assets_b64 {
+                if !self.assets.contains(key)
+                    && let Some(bytes) = decode_base64(b64)
+                {
+                    self.assets.insert_raw(key.clone(), bytes);
+                }
+            }
+            if !payload.assets_b64.is_empty() {
+                self.sync_decoded_images(cx);
+            }
+            let pasted = self.store.paste_clipboard_payload(
+                &payload,
+                Some(anchor_world),
+                (28.0, 28.0),
+                &self.editor.selected,
+            );
+            if !pasted.is_empty() {
+                self.editor.set_tool(EditTool::Select);
+                self.editor.select_many(pasted);
+                let lang = current_lang(cx);
+                self.show_toast(lang.toast_pasted(), cx);
+                cx.notify();
+                return;
+            }
+        }
 
         // 1. Pasted screenshot or copied image bitmap.
         for entry in item.entries() {

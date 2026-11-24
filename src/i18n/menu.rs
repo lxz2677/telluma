@@ -133,10 +133,24 @@ impl Lang {
         }
     }
 
+    pub const fn menu_copy(self) -> &'static str {
+        match self {
+            Self::Zh => "复制",
+            Self::En => "Copy",
+        }
+    }
+
     pub const fn menu_paste(self) -> &'static str {
         match self {
             Self::Zh => "粘贴",
             Self::En => "Paste",
+        }
+    }
+
+    pub const fn menu_duplicate(self) -> &'static str {
+        match self {
+            Self::Zh => "复刻",
+            Self::En => "Duplicate",
         }
     }
 

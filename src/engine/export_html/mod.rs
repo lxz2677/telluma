@@ -22,7 +22,7 @@ use crate::model::{
 };
 
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
-use super::storage::{AssetStore, sniff_image_dimensions};
+use super::storage::{AssetStore, encode_base64, sniff_image_dimensions};
 
 /// HTML 导出配置项。
 #[derive(Debug, Clone)]
@@ -1028,30 +1028,6 @@ fn sanitize_css_color(input: &str) -> String {
     } else {
         "#007AFF".to_string()
     }
-}
-
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 fn mime_for_asset_path(path: &str, bytes: &[u8]) -> &'static str {

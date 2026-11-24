@@ -18,7 +18,8 @@ use crate::platform;
 use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 
 use super::canvas::{
-    CanvasView, EditDelete, EditPaste, EditRedo, EditUndo, ExportHtml, FitToWindow, NewBoard,
+    CanvasView, EditCopy, EditDelete, EditDuplicate, EditPaste, EditRedo, EditUndo, ExportHtml,
+    FitToWindow, NewBoard,
     OpenBoard, PlayFromSelected, PlayFromStart, RenameBoard, ResizeMax16By9, SaveBoard,
     SaveBoardAs, SelectAll, ToggleFullscreen, ToggleOrderPanel, ZoomIn, ZoomOut,
 };
@@ -235,7 +236,9 @@ pub fn sync_app_menus(cx: &mut App) {
             MenuItem::os_action(lang.menu_undo(), EditUndo, OsAction::Undo),
             MenuItem::os_action(lang.menu_redo(), EditRedo, OsAction::Redo),
             MenuItem::separator(),
+            MenuItem::os_action(lang.menu_copy(), EditCopy, OsAction::Copy),
             MenuItem::os_action(lang.menu_paste(), EditPaste, OsAction::Paste),
+            MenuItem::action(lang.menu_duplicate(), EditDuplicate),
             MenuItem::action(lang.menu_delete(), EditDelete),
             MenuItem::os_action(lang.menu_select_all(), SelectAll, OsAction::SelectAll),
         ]),

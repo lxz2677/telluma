@@ -420,39 +420,57 @@ mod tests {
     }
 
     #[test]
-    fn frame_hit_test_hits_border_and_title_pill_but_passes_through_interior() {
+    fn frame_hit_test_hits_interior_border_and_title_pill_while_cards_on_top_win() {
         let board = sample_board();
-        let frame = board.free(sample_free_id(100)).unwrap();
+        let rects = sample_rects(&board);
+        let edges = compute_edges(&board, &rects);
+        let ed = EditorState::new();
+        let cam = Camera::new(1.0, 0.0, 0.0);
+        let frame_id = sample_free_id(100);
+        let frame = board.free(frame_id).unwrap();
 
-        // Interior empty point well away from borders must NOT hit the frame.
-        assert!(!hit_test_frame(
+        // Interior empty point hits the frame so users can click & drag from its middle.
+        assert!(hit_test_frame(
             frame,
             Point2::new(frame.x + frame.w * 0.5, frame.y + frame.h * 0.5),
             1.0
         ));
-        // Point within 14px of left border hits.
+        // Point on the left border and top-left title pill both hit.
         assert!(hit_test_frame(
             frame,
-            Point2::new(frame.x + 8.0, frame.y + 300.0),
+            Point2::new(frame.x - 4.0, frame.y + 300.0),
             1.0
         ));
-        // Point on the top-left title pill hits.
         assert!(hit_test_frame(
             frame,
             Point2::new(frame.x + 40.0, frame.y),
             1.0
         ));
-        // At 0.5x zoom, 14 screen px = 28 world px, so 22 world px from border hits at 0.5x but not 1.0x.
-        assert!(hit_test_frame(
-            frame,
-            Point2::new(frame.x + 22.0, frame.y + 300.0),
-            0.5
-        ));
+        // Well outside the frame does not hit.
         assert!(!hit_test_frame(
             frame,
-            Point2::new(frame.x + 22.0, frame.y + 300.0),
+            Point2::new(frame.x - 30.0, frame.y + 300.0),
             1.0
         ));
+        // Empty margin inside the frame resolves to the Frame via full hit_test,
+        // while a card sitting inside the frame still wins over the Frame.
+        assert_eq!(
+            hit_test(
+                &board,
+                &rects,
+                &edges,
+                &ed,
+                cam,
+                Point2::new(frame.x + 12.0, frame.y + 12.0),
+            ),
+            HitTarget::Free(frame_id)
+        );
+        let inner_card_id = sample_node_id(2);
+        let inner_card_center = rects[&inner_card_id].center();
+        assert_eq!(
+            hit_test(&board, &rects, &edges, &ed, cam, inner_card_center),
+            HitTarget::Node(inner_card_id)
+        );
     }
 
     #[test]

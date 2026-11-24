@@ -46,14 +46,18 @@ pub use layout::{
     LayoutAnchors, LayoutMode, apply_layout, default_node_width, estimate_node_height,
     infer_existing_frame_wraps,
 };
-pub use ops::BoardStore;
+pub use ops::{
+    BoardClipboardPayload, BoardStore, TELLUMA_CLIPBOARD_MAGIC, extract_clipboard_payload,
+    parse_clipboard_payload,
+};
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
 pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DiskFileFingerprint,
     DocumentSession, ExternalChangeStatus, FILE_EXTENSION, StorageError, TellumaArchive,
-    app_support_dir, default_documents_dir, display_name_from_path, drafts_dir,
-    ensure_telluma_extension, import_signature_icon, import_signature_icon_for, is_draft_path,
-    is_path_in_dir, load_archive, parse_open_url_to_path, peek_archive_meta, read_disk_fingerprint,
-    rename_board_file, rename_board_file_for, save_archive, scan_draft_files, scan_draft_files_in,
-    settings_file_path, signature_icons_dir, sniff_image_dimensions,
+    app_support_dir, decode_base64, default_documents_dir, display_name_from_path, drafts_dir,
+    encode_base64, ensure_telluma_extension, import_signature_icon, import_signature_icon_for,
+    is_draft_path, is_path_in_dir, load_archive, parse_open_url_to_path, peek_archive_meta,
+    read_disk_fingerprint, rename_board_file, rename_board_file_for, save_archive,
+    scan_draft_files, scan_draft_files_in, settings_file_path, signature_icons_dir,
+    sniff_image_dimensions,
 };

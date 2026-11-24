@@ -346,6 +346,24 @@ impl CanvasView {
                         entries.push(MenuEntry::Separator);
                     }
                     entries.push(make_action(
+                        "menu-copy-sel",
+                        lang.menu_copy(),
+                        Some("⌘C"),
+                        false,
+                        Box::new(|v, _, cx| {
+                            v.active_menu = None;
+                            v.copy_selected_to_clipboard(cx);
+                        }),
+                    ));
+                    entries.push(make_action(
+                        "menu-duplicate-sel",
+                        lang.menu_duplicate(),
+                        Some("⌘D"),
+                        false,
+                        Box::new(|v, _, cx| v.duplicate_selected(cx)),
+                    ));
+                    entries.push(MenuEntry::Separator);
+                    entries.push(make_action(
                         "menu-delete-sel",
                         lang.menu_delete(),
                         Some("⌫"),

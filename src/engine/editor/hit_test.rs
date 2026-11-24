@@ -72,8 +72,10 @@ pub fn frame_title_pill_rect(free: &FreeElement) -> Option<Rect> {
     ))
 }
 
-/// Hit-test a `Frame` element: hits ONLY within `FRAME_BORDER_HIT_SCREEN_PX` of its 4 borders
-/// or inside its title pill (clicking interior empty space passes through per `docs/edit-mode.md`).
+/// Hit-test a `Frame` element: hits anywhere inside the frame body, within a forgiving outward
+/// border margin, or inside its top-left title pill. Because `hit_test` evaluates foreground
+/// frees, cards, and edges before background frames, elements placed on top remain directly
+/// clickable while any empty interior area selects and drags the frame cleanly.
 pub fn hit_test_frame(free: &FreeElement, world_pt: Point2, cam_s: f32) -> bool {
     if !matches!(free.content, FreeContent::Frame { .. }) {
         return false;
@@ -84,24 +86,14 @@ pub fn hit_test_frame(free: &FreeElement, world_pt: Point2, cam_s: f32) -> bool 
         return true;
     }
 
-    let tol = FRAME_BORDER_HIT_SCREEN_PX / cam_s.max(0.05);
+    let tol = (FRAME_BORDER_HIT_SCREEN_PX * 0.5) / cam_s.max(0.05);
     let outer = Rect::new(
         free.x - tol,
         free.y - tol,
-        free.w + tol * 2.0,
-        free.h + tol * 2.0,
+        free.w.max(1.0) + tol * 2.0,
+        free.h.max(1.0) + tol * 2.0,
     );
-    if !outer.contains(world_pt) {
-        return false;
-    }
-
-    let inner_w = free.w - tol * 2.0;
-    let inner_h = free.h - tol * 2.0;
-    if inner_w <= 0.0 || inner_h <= 0.0 {
-        return true;
-    }
-    let inner = Rect::new(free.x + tol, free.y + tol, inner_w, inner_h);
-    !inner.contains(world_pt)
+    outer.contains(world_pt)
 }
 
 /// If the current selection exposes 4 outer floating connection ports, return
@@ -359,11 +351,19 @@ pub fn hit_test(
         return HitTarget::Edge(eid);
     }
 
-    // 5. Background grouping frames (border 14 screen px band or title pill only).
+    // 5. Background grouping frames (full interior, outward border band, or title pill).
+    // When frames are nested, prefer the smallest-area containing frame (ties break by topmost z-order).
+    let mut best_frame: Option<(FreeId, f32)> = None;
     for free in board.frees.iter().rev() {
         if hit_test_frame(free, world_pt, cam.s) {
-            return HitTarget::Free(free.id);
+            let area = free.w.max(1.0) * free.h.max(1.0);
+            if best_frame.is_none_or(|(_, best_area)| area < best_area) {
+                best_frame = Some((free.id, area));
+            }
         }
+    }
+    if let Some((fid, _)) = best_frame {
+        return HitTarget::Free(fid);
     }
 
     HitTarget::Empty

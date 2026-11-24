@@ -26,7 +26,7 @@
 | **Phase 13** | 工程瘦身与高频体验打磨：6 个超大文件模块化拆分、多格式图片宽高嗅探、MCP 外部修改热重载与防覆盖、5 色语义同源分组框（浅/深双色 + HTML/MCP 同步）、裸链接紧凑胶囊与选中粘贴转 Markdown 链接 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，108/108 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，110/110 单元测试全绿**。
 
 ---
 
@@ -131,8 +131,11 @@
     - 绝不为单一模板绑死专属卡片类型（避免画布被锁死及渲染/HTML/MCP 五条链路复杂度爆炸）；未来若需更强展示冲击力（如类 PPT 大标题封面），统一做成全模板通用的轻量排版能力。
 15. **明确不做与暂缓的功能（保持产品克制）**：
     - **明确不做**：图片原位裁剪（系统截图工具已足够顺手，直接粘贴后缩放即可）、按步骤导出 PNG 序列与 PDF 讲义；
-    - **暂缓**：画布内卡片复制/复刻（`⌘C` / `⌘D` / `⌥+拖`）、代码卡语言扩展与静态高亮行、播放态临时光标聚光/淡出画笔。
-16. **MCP 体验待专项打磨记录（「去 AI 味」）**：
+    - **暂缓**：代码卡语言扩展与静态高亮行、播放态临时光标聚光/淡出画笔。
+16. **画布内复制、复刻与 `⌥+拖拽` 克隆**：
+    - 支持 `⌘C`/`⌘V`（使用 GPUI 剪贴板 `metadata`，同画布/跨画布窗口完整复制卡片、自由元素、内部连线、锁定组与嵌入图片资源，复制到外部软件时自动回落为纯文本，与外部截图/文本 `⌘V` 智能粘贴零冲突）、`⌘D` 原位偏移复刻、`⌥+拖拽` 直接拖出副本；
+    - 复制出的新卡片自动插入到**原卡片所在步骤的紧邻下一步**（保持同步骤分组、章节归属与自定义步骤名对齐，单步 `⌘Z` 整体撤销）。
+17. **MCP 体验待专项打磨记录（「去 AI 味」）**：
     - 用户实测反馈当前 Agent 通过 MCP 生成的画布仍有「AI 味偏重」的问题；待用户深度使用收集具体样本后，结合 `render_preview` 视觉自检工具，对 `SKILL.md` 叙事约束、卡片密度/文案腔调与自动布局呼吸感做一轮专项调优。
 
 ---
@@ -336,6 +339,11 @@ src/
    - 单选分组框弹出极简 5 色点小浮条（支持 `⌘Z` 撤销），全链路同步桌面渲染、首页缩略图、离线 HTML 导出（浅/深 CSS）及 MCP `list_templates` / `create_board` / `edit_board` / `inspect_board` 与 Skill。
 5. **Markdown 链接排版与编辑打磨（[src/engine/highlight.rs](../src/engine/highlight.rs)、[src/platform/mac.rs](../src/platform/mac.rs)、[src/ui/card_cache.rs](../src/ui/card_cache.rs)、[src/ui/text_field.rs](../src/ui/text_field.rs)）**：
    - 裸网址自动提炼为紧凑胶囊徽章、带标签链接配轻巧外链箭头，并支持选中文字直接 `⌘V` 粘贴 URL 自动包装为 `[文字](url)`。
+6. **画布内复制、复刻与 `⌥+拖拽` 克隆（[src/engine/ops.rs](../src/engine/ops.rs)、[src/engine/storage.rs](../src/engine/storage.rs)、[src/ui/canvas/persistence.rs](../src/ui/canvas/persistence.rs)、[src/ui/canvas/input.rs](../src/ui/canvas/input.rs)、[src/ui/canvas/chrome.rs](../src/ui/canvas/chrome.rs)、[src/ui/app_state.rs](../src/ui/app_state.rs)）**：
+   - 新增纯逻辑 `BoardClipboardPayload`、`BoardStore::duplicate_selection` 与 `BoardStore::paste_clipboard_payload`，完整保留样式/尺寸/内部连线/锁定组（新 `group_id`）及 Base64 内嵌图片资源，并将新步骤自动插入原卡片所在步骤的紧邻下一步（自动顺延后续章节与步骤名、单步 `⌘Z` 可撤销）；
+   - 接入 `⌘C` / `⌘V`（基于 GPUI 剪贴板 `metadata`，支持跨画布复制且与外部智能粘贴零冲突）、`⌘D` 复刻、`⌥+拖拽` 拖出副本、原生编辑菜单、右键菜单与 `⌘/` 快捷键总览。
+7. **分组框整面点击选中与拖动（[src/engine/editor/hit_test.rs](../src/engine/editor/hit_test.rs)）**：
+   - 将 `hit_test_frame` 改为命中整块分组框区域（含标题胶囊与柔和外缘容差），同时保持卡片、连线与前景自由元素优先命中，并在嵌套分组框场景下优先选中面积更小的内层框；点分组框内部留白即可直接选中并拖动（锁定组整体联动）。
 
 ---
 

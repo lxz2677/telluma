@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
@@ -9,8 +10,195 @@ use crate::model::{
     Node, NodeContent, NodeId, Side, StyleId, TextSize,
 };
 
+use super::camera::{Point2, Rect};
 use super::editor::Selectable;
 use super::history::History;
+use super::storage::{AssetStore, encode_base64};
+
+/// Schema magic string identifying Telluma internal board clipboard metadata JSON.
+pub const TELLUMA_CLIPBOARD_MAGIC: &str = "telluma.board_clipboard.v1";
+
+/// Serializable snapshot of selected canvas items for `⌘C`/`⌘V` (including cross-window paste).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardClipboardPayload {
+    pub magic: String,
+    pub nodes: Vec<Node>,
+    pub frees: Vec<FreeElement>,
+    /// Internal edges whose `from` and `to` both lie inside `nodes`.
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+    /// Relative playback step grouping of the copied nodes (preserving same-step grouping).
+    #[serde(default)]
+    pub step_groups: Vec<Vec<NodeId>>,
+    /// Measured world-space center of the copied selection at copy time (for cursor-centered paste).
+    #[serde(default)]
+    pub bounds_center: Option<(f32, f32)>,
+    /// Base64-encoded image assets referenced by copied `Image` nodes (`archive_path -> base64`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub assets_b64: HashMap<String, String>,
+}
+
+/// Extract a serializable [`BoardClipboardPayload`] and a clean plain-text fallback for external apps.
+pub fn extract_clipboard_payload(
+    board: &Board,
+    selected: &[Selectable],
+    node_rects: &HashMap<NodeId, Rect>,
+    assets: &AssetStore,
+) -> Option<(BoardClipboardPayload, String)> {
+    if selected.is_empty() {
+        return None;
+    }
+    let selected_node_set: HashSet<NodeId> = selected
+        .iter()
+        .filter_map(|item| match item {
+            Selectable::Node(id) => Some(*id),
+            Selectable::Free(_) => None,
+        })
+        .collect();
+    let selected_free_set: HashSet<FreeId> = selected
+        .iter()
+        .filter_map(|item| match item {
+            Selectable::Free(id) => Some(*id),
+            Selectable::Node(_) => None,
+        })
+        .collect();
+
+    let nodes: Vec<Node> = board
+        .nodes
+        .iter()
+        .filter(|n| selected_node_set.contains(&n.id))
+        .cloned()
+        .collect();
+    let frees: Vec<FreeElement> = board
+        .frees
+        .iter()
+        .filter(|f| selected_free_set.contains(&f.id))
+        .cloned()
+        .collect();
+    if nodes.is_empty() && frees.is_empty() {
+        return None;
+    }
+
+    let kept_nodes: HashSet<NodeId> = nodes.iter().map(|n| n.id).collect();
+    let edges: Vec<Edge> = board
+        .edges
+        .iter()
+        .filter(|e| kept_nodes.contains(&e.from) && kept_nodes.contains(&e.to))
+        .cloned()
+        .collect();
+
+    let step_groups = extract_relative_step_groups(board, &kept_nodes);
+
+    // Compute world-space bounding box center using measured card rects when available.
+    let mut union: Option<Rect> = None;
+    for n in &nodes {
+        let r = node_rects
+            .get(&n.id)
+            .copied()
+            .unwrap_or_else(|| Rect::new(n.x, n.y, n.w, n.min_h.max(120.0)));
+        union = Some(match union {
+            Some(acc) => acc.union(r),
+            None => r,
+        });
+    }
+    for f in &frees {
+        let r = Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0));
+        union = Some(match union {
+            Some(acc) => acc.union(r),
+            None => r,
+        });
+    }
+    let bounds_center = union.map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
+
+    // Embed referenced image bytes as base64 so cross-window paste carries images cleanly.
+    let mut assets_b64 = HashMap::new();
+    for n in &nodes {
+        if let NodeContent::Image {
+            asset: Some(key), ..
+        } = &n.content
+            && !assets_b64.contains_key(key)
+            && let Some(bytes) = assets.get(key)
+        {
+            assets_b64.insert(key.clone(), encode_base64(bytes));
+        }
+    }
+
+    // Build clean plain-text fallback so pasting outside Telluma produces readable content.
+    let mut text_parts: Vec<String> = Vec::new();
+    for n in &nodes {
+        let piece = match &n.content {
+            NodeContent::Text { markdown, .. }
+            | NodeContent::Sticky { markdown }
+            | NodeContent::Image { markdown, .. } => markdown.trim().to_string(),
+            NodeContent::Code { code, .. } => code.trim().to_string(),
+        };
+        if !piece.is_empty() {
+            text_parts.push(piece);
+        }
+    }
+    for f in &frees {
+        let piece = match &f.content {
+            FreeContent::Label { text } => text.trim().to_string(),
+            FreeContent::Frame { title, .. } => title.trim().to_string(),
+            FreeContent::Shape { .. } => String::new(),
+        };
+        if !piece.is_empty() {
+            text_parts.push(piece);
+        }
+    }
+    let plain_text = if text_parts.is_empty() {
+        "Telluma".to_string()
+    } else {
+        text_parts.join("\n\n")
+    };
+
+    Some((
+        BoardClipboardPayload {
+            magic: TELLUMA_CLIPBOARD_MAGIC.to_string(),
+            nodes,
+            frees,
+            edges,
+            step_groups,
+            bounds_center,
+            assets_b64,
+        },
+        plain_text,
+    ))
+}
+
+/// Parse clipboard metadata JSON into a validated [`BoardClipboardPayload`].
+pub fn parse_clipboard_payload(raw: &str) -> Option<BoardClipboardPayload> {
+    let payload: BoardClipboardPayload = serde_json::from_str(raw).ok()?;
+    if payload.magic != TELLUMA_CLIPBOARD_MAGIC {
+        return None;
+    }
+    if payload.nodes.is_empty() && payload.frees.is_empty() {
+        return None;
+    }
+    Some(payload)
+}
+
+fn extract_relative_step_groups(board: &Board, target_nodes: &HashSet<NodeId>) -> Vec<Vec<NodeId>> {
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut groups: Vec<Vec<NodeId>> = Vec::new();
+    for step in &board.steps {
+        let mut group = Vec::new();
+        for &id in step {
+            if target_nodes.contains(&id) && seen.insert(id) {
+                group.push(id);
+            }
+        }
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    }
+    for node in &board.nodes {
+        if target_nodes.contains(&node.id) && seen.insert(node.id) {
+            groups.push(vec![node.id]);
+        }
+    }
+    groups
+}
 
 /// Stateful owner of the active [`Board`] and its undo/redo [`History`].
 ///
@@ -323,6 +511,205 @@ impl BoardStore {
                 *crop = None;
             }
         });
+    }
+
+    /// Duplicate `selected` nodes, free elements, and internal edges translated by `(dx, dy)` in
+    /// world space. Cloned nodes are inserted immediately after the latest original step (keeping
+    /// same-step grouping, chapters, and custom step names aligned). Returns the new selection.
+    pub fn duplicate_selection(
+        &mut self,
+        selected: &[Selectable],
+        dx: f32,
+        dy: f32,
+    ) -> Vec<Selectable> {
+        let empty_rects = HashMap::new();
+        let empty_assets = AssetStore::new();
+        let Some((payload, _)) =
+            extract_clipboard_payload(&self.board, selected, &empty_rects, &empty_assets)
+        else {
+            return Vec::new();
+        };
+        self.insert_cloned_payload(&payload, dx, dy, selected)
+    }
+
+    /// Paste a [`BoardClipboardPayload`] centered around `target_center_world` (when provided),
+    /// applying a gentle `cascade_nudge` if the target would land directly on top of an existing
+    /// copied source element. Cloned nodes insert right after the original step (same-board paste)
+    /// or right after the active selection (or at the end when nothing is selected).
+    pub fn paste_clipboard_payload(
+        &mut self,
+        payload: &BoardClipboardPayload,
+        target_center_world: Option<Point2>,
+        cascade_nudge: (f32, f32),
+        active_selection: &[Selectable],
+    ) -> Vec<Selectable> {
+        if payload.nodes.is_empty() && payload.frees.is_empty() {
+            return Vec::new();
+        }
+        let (mut dx, mut dy) = if let Some(target) = target_center_world {
+            let (cx, cy) = payload
+                .bounds_center
+                .unwrap_or_else(|| payload_fallback_center(payload));
+            (target.x - cx, target.y - cy)
+        } else {
+            cascade_nudge
+        };
+
+        // If pasting directly on top of an existing copied element in the same board, nudge gently
+        // so the new copy is immediately visible and draggable.
+        let overlaps_exact = payload.nodes.iter().any(|src| {
+            self.board.node(src.id).is_some_and(|existing| {
+                ((existing.x - (src.x + dx)).abs() < 6.0)
+                    && ((existing.y - (src.y + dy)).abs() < 6.0)
+            })
+        }) || payload.frees.iter().any(|src| {
+            self.board.free(src.id).is_some_and(|existing| {
+                ((existing.x - (src.x + dx)).abs() < 6.0)
+                    && ((existing.y - (src.y + dy)).abs() < 6.0)
+            })
+        });
+        if overlaps_exact {
+            dx += cascade_nudge.0;
+            dy += cascade_nudge.1;
+        }
+
+        self.insert_cloned_payload(payload, dx, dy, active_selection)
+    }
+
+    fn insert_cloned_payload(
+        &mut self,
+        payload: &BoardClipboardPayload,
+        dx: f32,
+        dy: f32,
+        fallback_selection: &[Selectable],
+    ) -> Vec<Selectable> {
+        if payload.nodes.is_empty() && payload.frees.is_empty() {
+            return Vec::new();
+        }
+        self.mutate(|board| {
+            // 1. Determine insertion step index:
+            //    - Prefer right after the latest original copied node's step (if still on this board);
+            //    - Else right after the latest currently selected node's step;
+            //    - Else append at the end.
+            let source_max_rank = payload
+                .nodes
+                .iter()
+                .filter_map(|n| board.rank(n.id))
+                .max();
+            let fallback_max_rank = fallback_selection
+                .iter()
+                .filter_map(|item| match item {
+                    Selectable::Node(id) => board.rank(*id),
+                    Selectable::Free(_) => None,
+                })
+                .max();
+            let mut insert_at = source_max_rank
+                .or(fallback_max_rank)
+                .map(|r| r + 1)
+                .unwrap_or(board.steps.len())
+                .min(board.steps.len());
+
+            // 2. Count group_ids within the payload so only >=2-member lock groups get remapped.
+            let mut group_counts: HashMap<Uuid, usize> = HashMap::new();
+            for n in &payload.nodes {
+                if let Some(g) = n.group_id {
+                    *group_counts.entry(g).or_insert(0) += 1;
+                }
+            }
+            for f in &payload.frees {
+                if let Some(g) = f.group_id {
+                    *group_counts.entry(g).or_insert(0) += 1;
+                }
+            }
+            let mut group_remap: HashMap<Uuid, Uuid> = HashMap::new();
+            let mut map_group = |orig: Option<Uuid>| -> Option<Uuid> {
+                let g = orig?;
+                if group_counts.get(&g).copied().unwrap_or(0) < 2 {
+                    return None;
+                }
+                Some(*group_remap.entry(g).or_insert_with(Uuid::new_v4))
+            };
+
+            // 3. Clone nodes with fresh IDs and translated coordinates.
+            let mut node_remap: HashMap<NodeId, NodeId> = HashMap::new();
+            let mut new_selection: Vec<Selectable> =
+                Vec::with_capacity(payload.nodes.len() + payload.frees.len());
+
+            for src in &payload.nodes {
+                let mut cloned = src.clone();
+                let new_id = NodeId::new();
+                node_remap.insert(src.id, new_id);
+                cloned.id = new_id;
+                cloned.x += dx;
+                cloned.y += dy;
+                cloned.group_id = map_group(src.group_id);
+                if matches!(cloned.content, NodeContent::Code { .. }) {
+                    cloned.style = StyleId::dark();
+                }
+                board.nodes.push(cloned);
+                new_selection.push(Selectable::Node(new_id));
+            }
+
+            // 4. Clone free elements with fresh IDs and translated coordinates.
+            for src in &payload.frees {
+                let mut cloned = src.clone();
+                let new_id = FreeId::new();
+                cloned.id = new_id;
+                cloned.x += dx;
+                cloned.y += dy;
+                cloned.group_id = map_group(src.group_id);
+                board.frees.push(cloned);
+                new_selection.push(Selectable::Free(new_id));
+            }
+
+            // 5. Clone internal edges whose endpoints were both copied.
+            for src_edge in &payload.edges {
+                if let (Some(&new_from), Some(&new_to)) =
+                    (node_remap.get(&src_edge.from), node_remap.get(&src_edge.to))
+                    && new_from != new_to
+                {
+                    board.edges.push(Edge {
+                        id: EdgeId::new(),
+                        from: new_from,
+                        to: new_to,
+                        label: src_edge.label.clone(),
+                        from_side: src_edge.from_side,
+                        to_side: src_edge.to_side,
+                    });
+                }
+            }
+
+            // 6. Insert cloned playback steps right after the source step while keeping chapters intact.
+            let mut inserted_nodes: HashSet<NodeId> = HashSet::new();
+            let mut groups_to_insert: Vec<Vec<NodeId>> = Vec::new();
+            for group in &payload.step_groups {
+                let mapped: Vec<NodeId> = group
+                    .iter()
+                    .filter_map(|old_id| node_remap.get(old_id).copied())
+                    .filter(|new_id| inserted_nodes.insert(*new_id))
+                    .collect();
+                if !mapped.is_empty() {
+                    groups_to_insert.push(mapped);
+                }
+            }
+            for src in &payload.nodes {
+                if let Some(&new_id) = node_remap.get(&src.id)
+                    && inserted_nodes.insert(new_id)
+                {
+                    groups_to_insert.push(vec![new_id]);
+                }
+            }
+
+            for group in groups_to_insert {
+                // Shift any chapter starting at `insert_at` or later so the new step stays inside
+                // the same chapter as the original step it immediately follows.
+                let before_ch = board.chapters.iter().position(|c| c.start_step >= insert_at);
+                insert_step_at(board, insert_at, group, String::new(), before_ch);
+                insert_at += 1;
+            }
+
+            new_selection
+        })
     }
 
     /// Update title, filename, and source code of a code block.
@@ -1127,6 +1514,27 @@ fn insert_step_at(
     trim_step_names(board);
 }
 
+fn payload_fallback_center(payload: &BoardClipboardPayload) -> (f32, f32) {
+    let mut union: Option<Rect> = None;
+    for n in &payload.nodes {
+        let r = Rect::new(n.x, n.y, n.w, n.min_h.max(120.0));
+        union = Some(match union {
+            Some(acc) => acc.union(r),
+            None => r,
+        });
+    }
+    for f in &payload.frees {
+        let r = Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0));
+        union = Some(match union {
+            Some(acc) => acc.union(r),
+            None => r,
+        });
+    }
+    union
+        .map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5))
+        .unwrap_or((0.0, 0.0))
+}
+
 /// Clear any lock-group ID left on fewer than 2 surviving board elements so lone items never stay
 /// spuriously marked as grouped after deletion or partial ungrouping.
 fn prune_singleton_groups(board: &mut Board) {
@@ -1550,5 +1958,127 @@ mod tests {
 
         assert!(store.redo());
         assert_eq!(store.board().nodes[0].id, ext_id);
+    }
+
+    #[test]
+    fn duplicate_and_clipboard_paste_preserve_edges_groups_chapters_and_undo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("第 1 步"));
+        let n1 = store.add_node(make_text_node("第 2 步"));
+        let n2 = store.add_node(make_text_node("第 3 步"));
+        let label_id = store.add_free(FreeElement {
+            id: FreeId::new(),
+            x: 10.0,
+            y: 20.0,
+            w: 120.0,
+            h: 32.0,
+            group_id: None,
+            content: FreeContent::Label {
+                text: "标签".into(),
+            },
+        });
+        // Wire n0 -> n1 (internal when both selected) and n1 -> n2 (external, must not clone).
+        store.add_edge(n0, n1, "内部连线".into(), Side::Auto, Side::Auto);
+        store.add_edge(n1, n2, "外部连线".into(), Side::Auto, Side::Auto);
+        // Lock n0 + label_id into a group, add two chapters (Ch1 at step 0, Ch2 at step 2).
+        store.group_items(&[Selectable::Node(n0), Selectable::Free(label_id)]);
+        let orig_group = store.board().node(n0).unwrap().group_id.unwrap();
+        store.add_chapter("第一章".into(), 0);
+        store.add_chapter("第二章".into(), 2);
+        store.set_step_name(2, "收尾".into());
+
+        // Duplicate [n0, n1, label_id] by (+28, +28):
+        // latest original step is n1 (step 1), so cloned steps insert at indices 2 and 3,
+        // staying inside Chapter 1 and pushing Chapter 2 from start_step 2 -> 4!
+        let cloned = store.duplicate_selection(
+            &[
+                Selectable::Node(n0),
+                Selectable::Node(n1),
+                Selectable::Free(label_id),
+            ],
+            28.0,
+            28.0,
+        );
+        assert_eq!(cloned.len(), 3);
+        assert!(store.board().validate().is_ok());
+        assert_eq!(store.board().nodes.len(), 5);
+        assert_eq!(store.board().frees.len(), 2);
+        // Only internal edge n0->n1 cloned (total edges: 2 original + 1 cloned = 3).
+        assert_eq!(store.board().edges.len(), 3);
+        assert_eq!(store.board().edges[2].label, "内部连线");
+
+        // Cloned steps landed right after step 1 (at 2 and 3); n2 shifted to step 4 with name + Chapter 2 intact.
+        assert_eq!(store.board().steps.len(), 5);
+        assert_eq!(store.board().steps[4], vec![n2]);
+        assert_eq!(store.board().step_custom_name(4), "收尾");
+        assert_eq!(store.board().chapters[0].start_step, 0);
+        assert_eq!(store.board().chapters[1].start_step, 4);
+
+        // Lock group remapped to a fresh group_id distinct from the original group.
+        let Selectable::Node(c0) = cloned[0] else {
+            panic!("expected cloned node");
+        };
+        let Selectable::Free(cf0) = cloned[2] else {
+            panic!("expected cloned free");
+        };
+        let cloned_group = store.board().node(c0).unwrap().group_id.unwrap();
+        assert_ne!(cloned_group, orig_group);
+        assert_eq!(store.board().free(cf0).unwrap().group_id, Some(cloned_group));
+
+        // Single undo reverts the entire duplicate cleanly.
+        assert!(store.undo());
+        assert_eq!(store.board().nodes.len(), 3);
+        assert_eq!(store.board().frees.len(), 1);
+        assert_eq!(store.board().edges.len(), 2);
+        assert_eq!(store.board().chapters[1].start_step, 2);
+
+        // Clipboard payload extract + JSON roundtrip + cross-board paste with embedded image asset.
+        let mut assets = AssetStore::new();
+        let img_key = assets.insert_bytes(vec![1, 2, 3, 4, 5], "png");
+        let img_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 100.0,
+            y: 100.0,
+            w: 360.0,
+            min_h: 200.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Image {
+                asset: Some(img_key.clone()),
+                crop: None,
+                markdown: "截图说明".into(),
+            },
+        });
+        let mut rects = HashMap::new();
+        rects.insert(img_id, Rect::new(100.0, 100.0, 360.0, 240.0));
+        let (payload, plain) = extract_clipboard_payload(
+            store.board(),
+            &[Selectable::Node(img_id)],
+            &rects,
+            &assets,
+        )
+        .expect("payload extracted");
+        assert_eq!(plain, "截图说明");
+        assert!(payload.assets_b64.contains_key(&img_key));
+
+        let raw_json = serde_json::to_string(&payload).unwrap();
+        let parsed = parse_clipboard_payload(&raw_json).expect("valid payload");
+        assert_eq!(parsed, payload);
+        assert!(parse_clipboard_payload("{\"other\": 1}").is_none());
+
+        // Cross-board paste centers at cursor (500, 400).
+        let mut other_store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let pasted = other_store.paste_clipboard_payload(
+            &parsed,
+            Some(Point2::new(500.0, 400.0)),
+            (28.0, 28.0),
+            &[],
+        );
+        assert_eq!(pasted.len(), 1);
+        assert!(other_store.board().validate().is_ok());
+        let pasted_node = &other_store.board().nodes[0];
+        assert!((pasted_node.x - (500.0 - 180.0)).abs() < 0.01);
+        assert!((pasted_node.y - (400.0 - 120.0)).abs() < 0.01);
     }
 }

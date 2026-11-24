@@ -19,11 +19,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, BoxShadow, ClipboardEntry, Context, Corners, CursorStyle, Entity, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, ImageFormat, KeyBinding, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathPromptOptions,
-    PinchEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, Subscription, Task,
-    Window, WindowControlArea, actions, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, BoxShadow, ClipboardEntry, ClipboardItem, Context, Corners, CursorStyle, Entity,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, ImageFormat, KeyBinding, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    PathPromptOptions, PinchEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent,
+    Subscription, Task, Window, WindowControlArea, actions, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 use image::{Frame, RgbaImage};
 
@@ -34,12 +35,13 @@ use crate::engine::{
     PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
     Selectable, Size2, SnapGuide, active_port_source, classify_pasted_text, compute_align_deltas,
     compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
-    compute_snap, default_documents_dir, default_free_for_tool, default_node_for_tool,
-    display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
-    highlight_code_lines, hit_test, is_draft_path, is_supported_image_extension, load_archive,
-    lock_group_anchor_node, lock_group_bounds, node_port_world_pos, point_in_rotated_rect,
-    read_disk_fingerprint, rename_board_file_for, save_archive, selection_shared_group,
-    suggested_html_filename_for, write_board_html,
+    compute_snap, decode_base64, default_documents_dir, default_free_for_tool,
+    default_node_for_tool, display_name_from_path, ensure_html_extension, ensure_telluma_extension,
+    expand_item_group, extract_clipboard_payload, highlight_code_lines, hit_test, is_draft_path,
+    is_supported_image_extension, load_archive, lock_group_anchor_node, lock_group_bounds,
+    node_port_world_pos, parse_clipboard_payload, point_in_rotated_rect, read_disk_fingerprint,
+    rename_board_file_for, save_archive, selection_shared_group, suggested_html_filename_for,
+    write_board_html,
 };
 use crate::i18n::Lang;
 use crate::model::{
@@ -119,7 +121,9 @@ actions!(
         ToggleFullscreen,
         EditUndo,
         EditRedo,
+        EditCopy,
         EditPaste,
+        EditDuplicate,
         EditDelete,
         SelectAll,
         EditEscape,
@@ -163,7 +167,9 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("alt-cmd-enter", PlayFromSelected, Some("Edit")),
         KeyBinding::new("cmd-z", EditUndo, Some("Edit")),
         KeyBinding::new("shift-cmd-z", EditRedo, Some("Edit")),
+        KeyBinding::new("cmd-c", EditCopy, Some("Edit")),
         KeyBinding::new("cmd-v", EditPaste, Some("Edit")),
+        KeyBinding::new("cmd-d", EditDuplicate, Some("Edit")),
         KeyBinding::new("cmd-a", SelectAll, Some("Edit")),
         KeyBinding::new("backspace", EditDelete, Some("Edit")),
         KeyBinding::new("delete", EditDelete, Some("Edit")),
@@ -206,6 +212,7 @@ enum DragSession {
         clicked_item: Selectable,
         was_multi_before_click: bool,
         shift_held: bool,
+        alt_clone: bool,
         last_applied_dx: f32,
         last_applied_dy: f32,
         started_tx: bool,

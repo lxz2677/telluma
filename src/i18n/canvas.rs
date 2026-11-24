@@ -128,6 +128,20 @@ impl Lang {
         }
     }
 
+    pub const fn sc_copy_duplicate(self) -> &'static str {
+        match self {
+            Self::Zh => "复制 / 复刻（或 ⌥ 拖出副本）",
+            Self::En => "Copy / Duplicate (or ⌥ Drag)",
+        }
+    }
+
+    pub const fn sc_copy_duplicate_keys(self) -> &'static str {
+        match self {
+            Self::Zh => "⌘C / ⌘D / ⌥拖",
+            Self::En => "⌘C / ⌘D / ⌥Drag",
+        }
+    }
+
     pub const fn sc_smart_paste(self) -> &'static str {
         match self {
             Self::Zh => "智能粘贴（图片 / 代码 / 文本）",
@@ -486,6 +500,20 @@ impl Lang {
         match self {
             Self::Zh => "已粘贴图片",
             Self::En => "Pasted image",
+        }
+    }
+
+    pub const fn toast_copied(self) -> &'static str {
+        match self {
+            Self::Zh => "已复制",
+            Self::En => "Copied",
+        }
+    }
+
+    pub const fn toast_duplicated(self) -> &'static str {
+        match self {
+            Self::Zh => "已复刻",
+            Self::En => "Duplicated",
         }
     }
 

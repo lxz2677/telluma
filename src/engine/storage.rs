@@ -209,6 +209,75 @@ impl AssetStore {
     }
 }
 
+/// Zero-dependency standard Base64 encoder (shared by HTML export and cross-window clipboard).
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Zero-dependency standard Base64 decoder (returns `None` on malformed input).
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return Some(Vec::new());
+    }
+    if clean.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if chunk[3] != b'=' {
+                return None;
+            }
+            out.push(((a << 2) | (b >> 4)) as u8);
+        } else {
+            let c = val(chunk[2])?;
+            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((((c & 0x03) << 6) | d) as u8);
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Pure-Rust zero-dependency header sniffer for PNG / GIF / JPEG / WebP / BMP pixel dimensions.
 pub fn sniff_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     // PNG: IHDR chunk starts at byte 16..24 (big-endian u32 w, h).
@@ -1442,5 +1511,22 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base64_encode_decode_roundtrips_all_padding_cases() {
+        for sample in [
+            b"".as_slice(),
+            b"a",
+            b"ab",
+            b"abc",
+            b"Telluma \x00\xff\x7f binary",
+        ] {
+            let encoded = encode_base64(sample);
+            let decoded = decode_base64(&encoded).expect("valid base64");
+            assert_eq!(decoded, sample);
+        }
+        assert!(decode_base64("not!valid").is_none());
+        assert!(decode_base64("abc").is_none());
     }
 }

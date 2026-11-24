@@ -432,13 +432,14 @@ impl CanvasView {
         };
 
         let lang = current_lang(cx);
-        let edit_rows: [(&str, &str); 10] = [
+        let edit_rows: [(&str, &str); 11] = [
             (lang.sc_select_tool(), "V"),
             (lang.sc_new_cards(), "T / I / C / S"),
             (lang.sc_edit_card(), "⏎ (⌘⏎)"),
             (lang.sc_connect_order(), "L"),
             (lang.sc_group_step(), "G"),
             (lang.sc_lock_group(), "⌘G / ⇧⌘G"),
+            (lang.sc_copy_duplicate(), lang.sc_copy_duplicate_keys()),
             (lang.sc_smart_paste(), "⌘V"),
             (lang.sc_undo_redo(), "⌘Z / ⇧⌘Z"),
             (lang.sc_select_all_delete(), "⌘A / ⌫"),

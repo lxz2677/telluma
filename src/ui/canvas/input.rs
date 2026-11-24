@@ -655,6 +655,7 @@ impl CanvasView {
         );
 
         let shift = event.modifiers.shift;
+        let alt = event.modifiers.alt;
         match target {
             HitTarget::Port(nid, side) => {
                 self.drag = Some(DragSession::ConnectWire {
@@ -674,7 +675,7 @@ impl CanvasView {
                     self.begin_inline_edit_node(id, window, cx);
                     return;
                 }
-                self.begin_selectable_press(Selectable::Node(id), event.position, shift);
+                self.begin_selectable_press(Selectable::Node(id), event.position, shift, alt);
             }
             HitTarget::Free(id) => {
                 if event.click_count == 2
@@ -689,7 +690,7 @@ impl CanvasView {
                     self.begin_inline_edit_free(id, window, cx);
                     return;
                 }
-                self.begin_selectable_press(Selectable::Free(id), event.position, shift);
+                self.begin_selectable_press(Selectable::Free(id), event.position, shift, alt);
             }
             HitTarget::Edge(eid) => {
                 if event.click_count == 2 {
@@ -825,6 +826,7 @@ impl CanvasView {
         item: Selectable,
         screen_pos: Point<Pixels>,
         shift_held: bool,
+        alt_clone: bool,
     ) {
         let group_members = expand_item_group(self.store.board(), item);
         let all_in_selection = group_members.iter().all(|m| self.editor.selected.contains(m));
@@ -855,6 +857,7 @@ impl CanvasView {
                 clicked_item: item,
                 was_multi_before_click: was_multi,
                 shift_held,
+                alt_clone,
                 last_applied_dx: 0.0,
                 last_applied_dy: 0.0,
                 started_tx: false,
@@ -963,6 +966,7 @@ impl CanvasView {
                 Some(DragSession::MoveSelection {
                     start_screen,
                     initial_bounds,
+                    alt_clone,
                     last_applied_dx,
                     last_applied_dy,
                     started_tx,
@@ -977,6 +981,24 @@ impl CanvasView {
                     }
                     if !*started_tx {
                         self.store.begin_edit();
+                        if *alt_clone || event.modifiers.alt {
+                            let cloned = self
+                                .store
+                                .duplicate_selection(&self.editor.selected, 0.0, 0.0);
+                            if !cloned.is_empty() {
+                                self.editor.select_many(cloned);
+                                self.highlight_cache = build_highlight_cache(self.store.board());
+                                self.node_rects_cache = self.card_cache.node_rects(
+                                    self.store.board(),
+                                    &self.template,
+                                    &self.highlight_cache,
+                                    &self.image_dims,
+                                );
+                                self.edge_cache =
+                                    compute_edges(self.store.board(), &self.node_rects_cache);
+                                self.caches_rev = self.store.revision();
+                            }
+                        }
                         *started_tx = true;
                     }
 
