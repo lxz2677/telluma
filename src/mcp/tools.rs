@@ -1,21 +1,36 @@
-//! MCP 工具分发与 8 个语义化画布工具实现。
+//! MCP 工具分发与 9 个语义化画布工具实现。
 
 use super::*;
+
+pub(super) struct ToolReply {
+    pub(super) json: Value,
+    pub(super) png_image: Option<Vec<u8>>,
+}
+
+impl ToolReply {
+    fn json_only(json: Value) -> Self {
+        Self {
+            json,
+            png_image: None,
+        }
+    }
+}
 
 // =============================================================================
 // 工具分发与实现
 // =============================================================================
 
-pub(super) fn dispatch_tool(name: &str, args: Value) -> Result<Value, String> {
+pub(super) fn dispatch_tool(name: &str, args: Value) -> Result<ToolReply, String> {
     match name {
-        "list_templates" => tool_list_templates(),
-        "list_recent_boards" => tool_list_recent_boards(args),
-        "create_board" => tool_create_board(args),
-        "inspect_board" => tool_inspect_board(args),
-        "edit_board" => tool_edit_board(args),
-        "relayout_board" => tool_relayout_board(args),
-        "export_html" => tool_export_html(args),
-        "open_in_telluma" => tool_open_in_telluma(args),
+        "list_templates" => tool_list_templates().map(ToolReply::json_only),
+        "list_recent_boards" => tool_list_recent_boards(args).map(ToolReply::json_only),
+        "create_board" => tool_create_board(args).map(ToolReply::json_only),
+        "inspect_board" => tool_inspect_board(args).map(ToolReply::json_only),
+        "edit_board" => tool_edit_board(args).map(ToolReply::json_only),
+        "relayout_board" => tool_relayout_board(args).map(ToolReply::json_only),
+        "render_preview" => tool_render_preview(args),
+        "export_html" => tool_export_html(args).map(ToolReply::json_only),
+        "open_in_telluma" => tool_open_in_telluma(args).map(ToolReply::json_only),
         other => Err(format!("未知工具: {other}")),
     }
 }
@@ -1511,5 +1526,140 @@ pub(super) fn tool_open_in_telluma(args: Value) -> Result<Value, String> {
         "ok": true,
         "opened": path.to_string_lossy()
     }))
+}
+
+#[derive(Deserialize)]
+struct RenderPreviewInput {
+    path: String,
+    #[serde(default = "default_preview_mode")]
+    mode: String,
+    #[serde(default)]
+    step_index: Option<usize>,
+    #[serde(default)]
+    show_all: bool,
+    #[serde(default)]
+    theme_mode: Option<String>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    output_path: Option<String>,
+}
+
+fn default_preview_mode() -> String {
+    "overview".to_string()
+}
+
+fn ensure_png_extension(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        path.to_path_buf()
+    } else {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(".png");
+        PathBuf::from(os)
+    }
+}
+
+pub(super) fn tool_render_preview(args: Value) -> Result<ToolReply, String> {
+    let input: RenderPreviewInput =
+        serde_json::from_value(args).map_err(|e| format!("参数解析失败: {e}"))?;
+    let src_path = ensure_telluma_extension(&expand_tilde(&input.path));
+    let archive = load_archive(&src_path).map_err(|e| format!("读取画布失败: {e}"))?;
+
+    let theme_mode = match input.theme_mode.as_deref() {
+        None | Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        Some(other) => {
+            return Err(format!("不支持的 theme_mode: {other}（可选: light / dark）"));
+        }
+    };
+
+    let (mode_str, preview_mode, resolved_step) = match input.mode.as_str() {
+        "overview" => ("overview", PreviewMode::Overview, None),
+        "step" => {
+            let step_count = archive.board.steps.len();
+            if step_count == 0 {
+                return Err("当前画布没有可播放步骤，无法按 step 模式预览".to_string());
+            }
+            let idx = input.step_index.unwrap_or(0);
+            if idx >= step_count {
+                return Err(format!(
+                    "step_index={idx} 越界（当前画布共 {step_count} 步，有效范围 0..{}）",
+                    step_count - 1
+                ));
+            }
+            (
+                "step",
+                PreviewMode::Step {
+                    step_index: idx,
+                    show_all: input.show_all,
+                },
+                Some(idx),
+            )
+        }
+        other => {
+            return Err(format!("不支持的 mode: {other}（可选: overview / step）"));
+        }
+    };
+
+    let template = Template::resolve(archive.board.template, theme_mode);
+    let target_w = input.width.unwrap_or(1280);
+    let preview = render_board_preview_png(
+        &archive.board,
+        &archive.assets,
+        &template,
+        preview_mode,
+        target_w,
+    )
+    .ok_or_else(|| "离屏渲染画布预览失败".to_string())?;
+
+    let saved_path = if let Some(raw_out) = input
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let out_path = ensure_png_extension(&expand_tilde(raw_out));
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("创建输出目录失败: {e}"))?;
+        }
+        let tmp = out_path.with_extension(format!("png.{}.tmp", Uuid::new_v4()));
+        fs::write(&tmp, &preview.png).map_err(|e| format!("写入 PNG 预览失败: {e}"))?;
+        fs::rename(&tmp, &out_path).map_err(|e| format!("保存 PNG 预览失败: {e}"))?;
+        Some(out_path)
+    } else {
+        None
+    };
+
+    let mut meta = json!({
+        "ok": true,
+        "source_path": src_path.to_string_lossy(),
+        "template": archive.board.template.as_str(),
+        "theme_mode": match theme_mode {
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        },
+        "mode": mode_str,
+        "step_count": archive.board.steps.len(),
+        "width": preview.width,
+        "height": preview.height,
+        "bytes": preview.png.len()
+    });
+    if let Some(idx) = resolved_step {
+        meta["step_index"] = json!(idx);
+    }
+    if let Some(out) = saved_path {
+        meta["output_path"] = json!(out.to_string_lossy());
+    }
+
+    Ok(ToolReply {
+        json: meta,
+        png_image: Some(preview.png),
+    })
 }
 

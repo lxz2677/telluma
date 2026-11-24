@@ -2277,9 +2277,23 @@ fn build_inline_spans(
 ) -> (String, Vec<TextSpanStyle>, Vec<(std::ops::Range<usize>, String)>) {
     let parsed = parse_inline_markup(input);
     let (code_bg_hsla, code_fg_hsla) = match tone {
-        InlineCodeTone::Dark => (gpui::white().opacity(0.12), template.code_theme.colors.keyword),
         InlineCodeTone::Accent => (gpui::black().opacity(0.18), gpui::white()),
-        InlineCodeTone::Light => (template.inline_code_bg, template.inline_code_fg),
+        InlineCodeTone::Dark => {
+            if template.mode.is_dark() {
+                (template.inline_code_bg, template.inline_code_fg)
+            } else {
+                let dark = Template::resolve(template.id, crate::model::ThemeMode::Dark);
+                (gpui::white().opacity(0.12), dark.inline_code_fg)
+            }
+        }
+        InlineCodeTone::Light => {
+            if !template.mode.is_dark() {
+                (template.inline_code_bg, template.inline_code_fg)
+            } else {
+                let light = Template::resolve(template.id, crate::model::ThemeMode::Light);
+                (light.inline_code_bg, light.inline_code_fg)
+            }
+        }
     };
     let code_bg = hsla_to_rgba(code_bg_hsla);
     let code_fg = hsla_to_rgba(code_fg_hsla);

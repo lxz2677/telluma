@@ -13,7 +13,8 @@ use std::sync::Arc;
 use gpui::{FontWeight, Hsla, RenderImage, Rgba};
 
 use crate::engine::{
-    AssetStore, EdgeGeometry, Rect, compute_edges, highlight_code_lines,
+    AssetStore, EdgeGeometry, EdgePlayVisual, NodePlayVisual, PlayerState, Point2, Rect, Size2,
+    compute_edges, highlight_code_lines,
 };
 use crate::i18n::Lang;
 use crate::model::{Board, FreeContent, NodeContent, NodeId, ShapeKind};
@@ -122,6 +123,126 @@ fn compute_snapshot_framing(
     Some((fb.x + fb.w * 0.5, fb.y + fb.h * 0.5, scale))
 }
 
+/// Framing mode for offscreen high-resolution previews (`render_board_preview_png`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewMode {
+    /// Fit the entire board cleanly (`16:10`), ideal for inspecting spatial layout, arrows & density.
+    Overview,
+    /// Exact `16:9` playback camera framing for a specific 0-based `step_index`, computed through
+    /// Telluma's real `PlayerState::target_camera`.
+    Step {
+        step_index: usize,
+        /// When `true`, renders all cards at that step's camera; when `false` (default), hides
+        /// unrevealed steps just like live playback.
+        show_all: bool,
+    },
+}
+
+/// Output of [`render_board_preview_png`].
+pub struct BoardPreviewPng {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn compute_full_overview_framing(
+    board: &Board,
+    node_rects: &HashMap<NodeId, Rect>,
+    vw: f32,
+    vh: f32,
+) -> Option<(f32, f32, f32)> {
+    let full_bounds = Rect::union_all(
+        node_rects
+            .values()
+            .copied()
+            .chain(board.frees.iter().map(|f| Rect::new(f.x, f.y, f.w.max(1.0), f.h.max(1.0)))),
+    )?;
+    let pad = (vw * 0.055).max(20.0);
+    let avail_w = (vw - pad * 2.0).max(1.0);
+    let avail_h = (vh - pad * 2.0).max(1.0);
+    let scale = (avail_w / full_bounds.w.max(1.0))
+        .min(avail_h / full_bounds.h.max(1.0))
+        .min(1.0);
+    Some((
+        full_bounds.x + full_bounds.w * 0.5,
+        full_bounds.y + full_bounds.h * 0.5,
+        scale,
+    ))
+}
+
+/// Render an offscreen real-canvas PNG preview of `board` for MCP visual self-inspection or
+/// high-resolution PNG export (`Overview` 16:10 or playback `Step` 16:9).
+pub fn render_board_preview_png(
+    board: &Board,
+    assets: &AssetStore,
+    template: &Template,
+    mode: PreviewMode,
+    pixel_width: u32,
+) -> Option<BoardPreviewPng> {
+    let px_w = pixel_width.clamp(640, 2560);
+    let px_h = match mode {
+        PreviewMode::Step { .. } => ((px_w as f32 * 9.0 / 16.0).round() as u32).max(360),
+        PreviewMode::Overview => ((px_w as f32 * 10.0 / 16.0).round() as u32).max(400),
+    };
+    let raster_scale = (px_w as f32 / 1280.0).max(1.0);
+    let vw = px_w as f32 / raster_scale;
+    let vh = px_h as f32 / raster_scale;
+
+    let image_dims = assets.image_dimensions();
+    let node_rects: HashMap<NodeId, Rect> = board
+        .nodes
+        .iter()
+        .map(|node| {
+            let plan = plan_card_ops(node, template, None, &image_dims, Lang::Zh);
+            (
+                node.id,
+                Rect::new(node.x, node.y, plan.world_w.max(1.0), plan.world_h.max(1.0)),
+            )
+        })
+        .collect();
+    let edges = compute_edges(board, &node_rects);
+
+    let (framing, player_state) = match mode {
+        PreviewMode::Overview => (compute_full_overview_framing(board, &node_rects, vw, vh), None),
+        PreviewMode::Step {
+            step_index,
+            show_all,
+        } => {
+            if let Some(player) = PlayerState::start(board, step_index) {
+                let cam = player.target_camera(board, &node_rects, Size2::new(vw, vh));
+                let center = cam.screen_to_world(Point2::new(vw * 0.5, vh * 0.5));
+                (
+                    Some((center.x, center.y, cam.s)),
+                    (!show_all).then_some(player),
+                )
+            } else {
+                (compute_full_overview_framing(board, &node_rects, vw, vh), None)
+            }
+        }
+    };
+
+    let ops = build_snapshot_ops(
+        board,
+        &node_rects,
+        &edges,
+        assets,
+        &image_dims,
+        template,
+        vw,
+        vh,
+        framing,
+        player_state.as_ref(),
+    );
+    let png = rasterize_surface_png(vw, vh, raster_scale, &ops)
+        .or_else(|| render_software_fallback_png(board, &node_rects, template))?;
+    let (actual_w, actual_h) = crate::engine::sniff_image_dimensions(&png).unwrap_or((px_w, px_h));
+    Some(BoardPreviewPng {
+        png,
+        width: actual_w,
+        height: actual_h,
+    })
+}
+
 /// Directly render a real-canvas Retina GPU [`RenderImage`] thumbnail (`600 × 375`, `16:10`)
 /// for the Home window, matching active Light/Dark mode with zero PNG encode/decode roundtrip.
 pub fn render_board_thumbnail_image(
@@ -142,6 +263,7 @@ pub fn render_board_thumbnail_image(
         })
         .collect();
     let edges = compute_edges(board, &node_rects);
+    let framing = compute_snapshot_framing(board, &node_rects, HOME_LOGICAL_W, HOME_LOGICAL_H);
     let ops = build_snapshot_ops(
         board,
         &node_rects,
@@ -151,6 +273,8 @@ pub fn render_board_thumbnail_image(
         template,
         HOME_LOGICAL_W,
         HOME_LOGICAL_H,
+        framing,
+        None,
     );
     rasterize_surface(HOME_LOGICAL_W, HOME_LOGICAL_H, 0.0, HOME_SCALE, &ops)
         .map(|surface| surface.image)
@@ -166,6 +290,7 @@ pub fn render_board_thumbnail_png(
     template: &Template,
 ) -> Option<Vec<u8>> {
     let image_dims = assets.image_dimensions();
+    let framing = compute_snapshot_framing(board, node_rects, COVER_LOGICAL_W, COVER_LOGICAL_H);
     let ops = build_snapshot_ops(
         board,
         node_rects,
@@ -175,6 +300,8 @@ pub fn render_board_thumbnail_png(
         template,
         COVER_LOGICAL_W,
         COVER_LOGICAL_H,
+        framing,
+        None,
     );
     if let Some(png) = rasterize_surface_png(COVER_LOGICAL_W, COVER_LOGICAL_H, COVER_SCALE, &ops) {
         return Some(png);
@@ -192,6 +319,8 @@ fn build_snapshot_ops(
     template: &Template,
     vw: f32,
     vh: f32,
+    framing: Option<(f32, f32, f32)>,
+    player_filter: Option<&PlayerState>,
 ) -> Vec<DrawOp> {
     let mut ops = Vec::with_capacity(128 + board.nodes.len() * 2 + edges.len() * 3);
 
@@ -206,7 +335,7 @@ fn build_snapshot_ops(
         stroke: None,
     });
 
-    let Some((cx, cy, scale)) = compute_snapshot_framing(board, node_rects, vw, vh) else {
+    let Some((cx, cy, scale)) = framing else {
         push_dot_grid(&mut ops, vw, vh, 14.0, 0.0, 0.0, template.dot_color);
         return ops;
     };
@@ -230,6 +359,11 @@ fn build_snapshot_ops(
 
     // 1. Background grouping frames (dashed rounded outline + real title pill).
     for free in &board.frees {
+        if let Some(player) = player_filter
+            && !player.is_free_revealed(board, node_rects, free.id)
+        {
+            continue;
+        }
         if let FreeContent::Frame { title, style } = &free.content {
             let (x, y) = to_pt(free.x, free.y);
             let w = (free.w * scale).max(6.0);
@@ -307,6 +441,11 @@ fn build_snapshot_ops(
     });
 
     for node in &board.nodes {
+        if let Some(player) = player_filter
+            && player.node_visual(board, node.id) == NodePlayVisual::Hidden
+        {
+            continue;
+        }
         let Some(&rect) = node_rects.get(&node.id) else {
             continue;
         };
@@ -360,9 +499,21 @@ fn build_snapshot_ops(
     }
 
     // 3. Smooth anti-aliased Bezier edges + notched arrowheads + real edge label pills.
-    let edge_rgba = hsla_rgba(template.edge);
     let edge_w = (2.2 * scale).max(1.1);
     for geo in edges {
+        let edge_vis = player_filter.and_then(|player| {
+            board
+                .edge(geo.edge_id)
+                .map(|edge| player.edge_visual(board, edge))
+        });
+        if edge_vis == Some(EdgePlayVisual::Hidden) {
+            continue;
+        }
+        let edge_rgba = hsla_rgba(if edge_vis == Some(EdgePlayVisual::Highlighted) {
+            template.highlight
+        } else {
+            template.edge
+        });
         let pts: Vec<(f32, f32)> = geo.samples.iter().map(|p| to_pt(p.x, p.y)).collect();
         let any_vis = pts
             .iter()
@@ -431,6 +582,11 @@ fn build_snapshot_ops(
 
     // 4. Foreground free annotations (labels & ellipses).
     for free in &board.frees {
+        if let Some(player) = player_filter
+            && !player.is_free_revealed(board, node_rects, free.id)
+        {
+            continue;
+        }
         match &free.content {
             FreeContent::Label { text } if !text.is_empty() => {
                 let (x, y) = to_pt(free.x, free.y);

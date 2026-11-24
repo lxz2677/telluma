@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 use crate::engine::{
     AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, apply_layout, compute_edges,
-    default_node_width, display_name_from_path, drafts_dir, ensure_html_extension,
+    default_node_width, display_name_from_path, drafts_dir, encode_base64, ensure_html_extension,
     ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps, load_archive,
     min_node_height_floor, save_archive, settings_file_path, sniff_image_dimensions,
     write_board_html,
@@ -51,10 +51,33 @@ use crate::model::{
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
-use crate::ui::thumbnail::render_board_thumbnail_png;
+use crate::ui::thumbnail::{
+    PreviewMode, render_board_preview_png, render_board_thumbnail_png,
+};
 
-/// 内嵌于 Telluma 二进制中的官方 Agent 创作 Skill（单一真源：`skills/telluma/SKILL.md`）。
+/// 内嵌于 Telluma 二进制中的官方 Agent 创作 Skill 主文件（单一真源：`skills/telluma/SKILL.md`）。
 pub const TELLUMA_SKILL_MD: &str = include_str!("../../skills/telluma/SKILL.md");
+
+/// 完整内置 Skill 目录清单（`相对路径 -> 文件内容`），安装器按整目录写入且保留用户自定义风格文件。
+pub const TELLUMA_SKILL_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", TELLUMA_SKILL_MD),
+    (
+        "references/styles/README.md",
+        include_str!("../../skills/telluma/references/styles/README.md"),
+    ),
+    (
+        "references/styles/storytelling.md",
+        include_str!("../../skills/telluma/references/styles/storytelling.md"),
+    ),
+    (
+        "references/styles/tech-arch.md",
+        include_str!("../../skills/telluma/references/styles/tech-arch.md"),
+    ),
+    (
+        "references/styles/editorial-manifesto.md",
+        include_str!("../../skills/telluma/references/styles/editorial-manifesto.md"),
+    ),
+];
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -133,12 +156,20 @@ pub fn handle_jsonrpc_line(raw: &str) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let tool_res = dispatch_tool(name, args);
             match tool_res {
-                Ok(payload) => {
-                    let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                Ok(reply) => {
+                    let text = serde_json::to_string_pretty(&reply.json).unwrap_or_default();
+                    let mut content = vec![json!({ "type": "text", "text": text })];
+                    if let Some(png_bytes) = reply.png_image {
+                        content.push(json!({
+                            "type": "image",
+                            "data": encode_base64(&png_bytes),
+                            "mimeType": "image/png"
+                        }));
+                    }
                     Some(jsonrpc_ok(
                         id,
                         json!({
-                            "content": [{ "type": "text", "text": text }],
+                            "content": content,
                             "isError": false
                         }),
                     ))
@@ -205,7 +236,7 @@ mod tests {
 
         let list = call_mcp("tools/list", json!({}));
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
 
         // 2. list_templates exposes all 9 beige styles & 4 layout modes dynamically
         let caps = call_tool_json("list_templates", json!({}));
@@ -838,6 +869,103 @@ mod tests {
         let html_path = exported["output_path"].as_str().unwrap();
         let html = fs::read_to_string(html_path).unwrap();
         assert!(html.contains(r#"data-template="editorial""#));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_render_preview_returns_image_and_writes_optional_png() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-preview-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("preview-demo.telluma");
+
+        let _ = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "template": "slate",
+                "nodes": [
+                    { "key": "a", "kind": "text", "size": "l", "style": "soft", "markdown": "# 预览测试\n第一步" },
+                    { "key": "b", "kind": "stat", "style": "sky", "label": "延迟", "value": "8 ms", "note": "离线实测" }
+                ],
+                "edges": [{ "from": "a", "to": "b", "label": "指标" }],
+                "steps": [["a"], ["b"]]
+            }),
+        );
+
+        // 1. Overview mode (default 1280×800) returns text metadata + base64 PNG image block
+        let ov_resp = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": { "path": board_path.to_string_lossy() }
+            }),
+        );
+        assert_eq!(ov_resp["result"]["isError"], false);
+        let ov_content = ov_resp["result"]["content"].as_array().unwrap();
+        assert_eq!(ov_content.len(), 2);
+        let ov_meta: Value = serde_json::from_str(ov_content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(ov_meta["mode"], "overview");
+        assert_eq!(ov_meta["template"], "slate");
+        assert_eq!(ov_meta["width"], 1280);
+        assert_eq!(ov_meta["height"], 800);
+        assert_eq!(ov_content[1]["type"], "image");
+        assert_eq!(ov_content[1]["mimeType"], "image/png");
+        assert!(ov_content[1]["data"].as_str().unwrap().len() > 200);
+
+        // 2. Step mode (16:9 dark mode) with optional output_path writes crisp PNG on disk
+        let png_out = tmp_dir.join("exports").join("step1-dark");
+        let st_resp = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "step",
+                    "step_index": 1,
+                    "theme_mode": "dark",
+                    "width": 1920,
+                    "output_path": png_out.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(st_resp["result"]["isError"], false);
+        let st_content = st_resp["result"]["content"].as_array().unwrap();
+        let st_meta: Value = serde_json::from_str(st_content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(st_meta["mode"], "step");
+        assert_eq!(st_meta["step_index"], 1);
+        assert_eq!(st_meta["theme_mode"], "dark");
+        assert_eq!(st_meta["width"], 1920);
+        assert_eq!(st_meta["height"], 1080);
+        let saved_path = PathBuf::from(st_meta["output_path"].as_str().unwrap());
+        assert!(saved_path.extension().is_some_and(|e| e == "png"));
+        let saved_bytes = fs::read(&saved_path).unwrap();
+        assert_eq!(sniff_image_dimensions(&saved_bytes), Some((1920, 1080)));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn skill_directory_installer_writes_style_refs_and_preserves_user_custom_styles() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-skill-dir-{}", Uuid::new_v4()));
+        let skill_dir = tmp_dir.join("telluma");
+        let styles_dir = skill_dir.join("references").join("styles");
+        fs::create_dir_all(&styles_dir).unwrap();
+
+        // Pre-existing user custom style file must NEVER be overwritten or deleted on upgrade.
+        let custom_file = styles_dir.join("my-brand.md");
+        fs::write(&custom_file, "# My Brand Style\nKeep me intact!").unwrap();
+
+        install_skill_to_path(&skill_dir.join("SKILL.md")).unwrap();
+
+        for &(rel, expected) in TELLUMA_SKILL_FILES {
+            let written = fs::read_to_string(skill_dir.join(rel)).unwrap();
+            assert_eq!(written, expected, "mismatch for {rel}");
+        }
+        assert_eq!(
+            fs::read_to_string(&custom_file).unwrap(),
+            "# My Brand Style\nKeep me intact!"
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

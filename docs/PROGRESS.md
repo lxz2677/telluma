@@ -27,10 +27,11 @@
 | **Phase 14（阶段 A + B）** | 桌面播放态追平离线 HTML（自由缩放/平移与一键归位、顶部章节条悬停预览与跳章、长画布 >24 步紧凑进度胶囊）+ 编辑态顺手操作（`Shift + 拖空白` 叠加交叉框选、`⌘F` 顶部轻悬浮画布搜索与飞镜聚焦） | ✅ 完成 | `b901275` |
 | **Phase 15（阶段 C 全闭环）** | 演讲讲稿（`step_notes` + 底部悬浮讲稿栏 `⌥⌘N` + MCP 同步）+ 桌面独立演讲者窗口（`PresenterWindow`：`NSWindowSharingNone` 隐身、单屏提词条 / 多屏实时双画面预览、满血 120 FPS）+ 离线 HTML `#presenter` 双屏同步、隐私讲稿勾选与首页深浅色实时缩略图 | ✅ 完成 | `31a9c04` |
 | **Phase 16（阶段 D1a 全量）** | 卡片表面形态（`Solid`/`Outline`/`Plain`/`Callout`）、居中对齐、图片外框（`Window`/`Polaroid`）、微倾角与组复访 + 3 种原子小组件（`Stat`/`Bar`/`Stamp`，左侧 `+` 轻弹层）+ `1200×750` 真实画布高清封面缩略图（智能聚焦开篇）+ 全工具栏地道中英双语悬停提示 | ✅ 完成 | `00d7000` |
-| **Phase 17（阶段 D1b 全量）** | 3 套 100% 同构多模板（`Beige` 暖米纸张 / `Slate` 工程岩灰 / `Editorial` 画报墨白，均配浅/深双色共 6 套主题、零排版漂移）+ 右上角极简调色盘 3 圆点轻胶囊热切换（500ms 悬停风格提示、支持 `⌘Z` 撤销与顶部菜单栏 `显示 › 画布模板`）+ 离线 HTML 导出 / 首页缩略图 / MCP / Skill 全链路同步 + 新版双语使用指南 + `platform/` 跨平台架构重构 | ✅ 完成 | `10221c6` / `c17bb5c` |
+| **Phase 17（阶段 D1b + 重构）** | 3 套 100% 同构多模板（`Beige`/`Slate`/`Editorial`，浅/深共 6 套主题）+ 右上角 3 圆点轻胶囊热切换 + 离线 HTML / MCP / Skill 同步 + 新版双语交互式使用指南 + `platform/` 跨平台架构重构（全仓业务层零 `target_os`） | ✅ 完成 | `10221c6` / `c17bb5c` / `c6f5b9a` |
+| **Phase 18（阶段 D2 全量）** | MCP 离屏真实画布预览 `render_preview`（全图 `overview` 16:10 + 真实播放态 `step` 16:9 浅/深双色 + 内嵌多模态 PNG 与可选 `output_path` 落盘导出）+ 多风格模块化 Skill（薄核心 `SKILL.md` 默认直出路由 + `references/styles/{storytelling,tech-arch,editorial-manifesto}.md` + 整目录安装且升级保留用户自定义风格） | ✅ 完成 | *(待提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，135/135 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，137/137 单元测试全绿**。
 
 ---
 
@@ -404,7 +405,9 @@ src/
     - 在 `TemplateId` 与 `src/theme/presets.rs` 新增 2 套与 `Beige`（暖米纸张）100% 同构的浅/深双色视觉模板：**`Slate`（工程岩灰）**（冷灰白 `#F4F6F9` / Linear 午夜暗 `#0D1117`、钴蓝强调、利落 `8/10/4px` 圆角）与 **`Editorial`（画报墨白）**（瑞士画报纯白 `#FAFAFA` / 曜石黑 `#0A0A0B`、墨黑/银灰细线框与连线、朱红强调、锐利 `3/2px` 微圆角）；三套模板严格锁定字号、内边距与 9+5 配色槽位 ID（单测校验零排版漂移），所有 D1a 卡片表面、小组件与图片相框自动继承对应气质；
     - 编辑态右上角深浅色切换按钮左侧新增极简调色盘按钮，点击向下展开仅含 **3 颗双色对角切分小圆点**的轻胶囊（当前模板高亮描边，500ms 悬停显示极简风格名 `暖米纸张`/`工程岩灰`/`画报墨白` / `Warm Paper`/`Slate`/`Editorial`），同步接入 `显示 › 画布模板` 原生菜单、`BoardStore::set_template`（单步 `⌘Z` 可撤销）与 `ensure_caches` 实时换肤（含 MCP 热重载与首页/封面缩略图同步）；
     - 全链路同步离线 HTML 导出（`<html data-template="...">`、`player.css` 完整浅/深色表与圆角、`player.js` 模板感知连线色）、MCP（`list_templates` 动态输出全部 3 套模板、`create_board` / `edit_board.template` 热切换与 `inspect_board` 真实回显）及 `skills/telluma/SKILL.md`。
-  - [ ] **Step D2 — 多风格模块化 Skill 架构、MCP 视觉自检（`render_preview`）与「去 AI 味」专项打磨**：将单一 `SKILL.md` 升级为「薄核心 + `references/styles/*.md` 多套差异化风格按需路由 + 创作前风格确认与用户自定义风格扩展」（同步更新 `installer.rs` 支持目录级 Skill 安装）；新增离屏预览渲染 MCP 工具 `render_preview` 供多模态 Agent 自检排版；结合用户深度实测样本打磨卡片节奏与呼吸感。
+  - [x] **Step D2 — MCP 离屏视觉自检（`render_preview`）与多风格模块化 Skill 架构（✅ 已完成）**：
+    - 扩展 [thumbnail.rs](../src/ui/thumbnail.rs) 新增 `render_board_preview_png`（`PreviewMode::Overview` 完整全图 16:10、`PreviewMode::Step` 真实 `PlayerState::target_camera` 16:9 播放视角与未播卡片隐藏/高亮连线），MCP 升级为 9 工具并新增 **`render_preview`**（返回标准 MCP `image/png` 多模态块供 Agent 肉眼自检，支持 `light`/`dark`、`width: 640..=2560` 及可选 `output_path` 原子落盘导出高清 PNG）；
+    - 将 `skills/telluma/` 重构为「薄核心 `SKILL.md`（按主题默认直出路由 + `render_preview` 视觉自检流程）+ `references/styles/{storytelling,tech-arch,editorial-manifesto,README}.md` 按需风格配方」；升级 `installer.rs`（`TELLUMA_SKILL_FILES`）支持整目录原子安装与通用引导指令打包，**升级时自动保留用户在 `references/styles/` 下新增的自定义风格 `.md` 文件**（反 AI 味专项规则按用户决策暂不加入）。
 - **远期保留项**
   - Apple Developer ID 正式签名与公证（`scripts/package-macos.sh` 已预留 `SIGN_IDENTITY` / `NOTARY_PROFILE`）；
   - Windows 平台适配（在 `src/platform/win/{renderer,shell}.rs` 对接 Direct2D/DirectWrite 与 Win32 壳层即可复用全部 `platform/{common,icon}`、`model/`、`engine/`、`ui/`、`mcp/`）。

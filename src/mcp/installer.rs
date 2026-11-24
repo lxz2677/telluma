@@ -77,13 +77,17 @@ pub fn build_agent_bootstrap_prompt(exe_path: &Path, project_dir: Option<&Path>)
     build_agent_bootstrap_prompt_for(exe_path, project_dir, crate::i18n::Lang::Zh)
 }
 
-/// 按当前界面语言生成通用 Agent 自动配置指令。
+/// 按当前界面语言生成通用 Agent 自动配置指令（包含完整 `SKILL.md` 与 `references/styles/*.md`）。
 pub fn build_agent_bootstrap_prompt_for(
     exe_path: &Path,
     project_dir: Option<&Path>,
     lang: crate::i18n::Lang,
 ) -> String {
     let exe_str = exe_path.to_string_lossy();
+    let mut files_bundle = String::new();
+    for &(rel_path, content) in TELLUMA_SKILL_FILES {
+        files_bundle.push_str(&format!("\n#### `{rel_path}`\n```markdown\n{content}```\n"));
+    }
     match lang {
         crate::i18n::Lang::Zh => {
             let scope_desc = match project_dir {
@@ -92,20 +96,15 @@ pub fn build_agent_bootstrap_prompt_for(
                     .to_string(),
             };
             format!(
-                "请按照你当前 Agent 客户端的官方配置规范，为我在{scope_desc}中接入 Telluma MCP 服务并安装 Telluma 创作 Skill：\n\
+                "请按照你当前 Agent 客户端的官方配置规范，为我在{scope_desc}中接入 Telluma MCP 服务并安装 Telluma 创作 Skill 目录：\n\
 \n\
 1. **配置 Telluma stdio MCP 服务**（服务名 `telluma`）：\n\
    - `command`: `{exe_str}`\n\
    - `args`: `[\"--mcp\"]`\n\
    - 合并写入现有 MCP 配置，保留其余已有服务。\n\
 \n\
-2. **安装 Telluma Skill**：\n\
-   - 将下方完整内容写入你当前客户端可识别的 Skill 目录（如 `.agents/skills/telluma/SKILL.md` 或客户端全局 skills 目录）：\n\
-\n\
-```markdown\n\
-{TELLUMA_SKILL_MD}\n\
-```\n\
-\n\
+2. **安装 Telluma Skill 目录**（例如 `.agents/skills/telluma/` 或客户端全局 skills 目录下的 `telluma/`，若 `references/styles/` 中已有用户自定义风格文件请务必保留）：\n\
+{files_bundle}\n\
 配置完成后，请告诉我写入的文件路径，并提示我是否需要刷新或重启 MCP 生效。"
             )
         }
@@ -115,20 +114,15 @@ pub fn build_agent_bootstrap_prompt_for(
                 None => "my current agent environment (preferring project-level config, or global config if project-level MCP is unsupported)".to_string(),
             };
             format!(
-                "Following your agent client's official configuration conventions, please set up the Telluma MCP server and install the Telluma authoring Skill for {scope_desc}:\n\
+                "Following your agent client's official configuration conventions, please set up the Telluma MCP server and install the Telluma authoring Skill directory for {scope_desc}:\n\
 \n\
 1. **Configure the Telluma stdio MCP server** (server name: `telluma`):\n\
    - `command`: `{exe_str}`\n\
    - `args`: `[\"--mcp\"]`\n\
    - Merge into existing MCP config while preserving all other servers.\n\
 \n\
-2. **Install the Telluma Skill**:\n\
-   - Write the full Skill below to the skill directory recognized by your client (e.g. `.agents/skills/telluma/SKILL.md` or your client's global skills directory):\n\
-\n\
-```markdown\n\
-{TELLUMA_SKILL_MD}\n\
-```\n\
-\n\
+2. **Install the Telluma Skill directory** (e.g. `.agents/skills/telluma/` or `telluma/` inside your client's global skills directory; preserve any existing user-created files under `references/styles/`):\n\
+{files_bundle}\n\
 Once done, let me know the written file paths and whether I need to reload or restart MCP."
             )
         }
@@ -457,17 +451,32 @@ pub fn install_mcp_config_to_path(config_path: &Path, exe_path: &Path) -> Result
     Ok(())
 }
 
-/// 将内嵌的 Telluma Skill 原子写入指定路径（便于单测）。
+/// 将内嵌的完整 Telluma Skill 目录（`SKILL.md` + `references/styles/*.md`）原子写入目标位置。
+///
+/// 传入路径仍为 `.../telluma/SKILL.md` 保持调用方简洁；仅更新官方内置文件，
+/// **绝不删除或覆盖用户在 `references/styles/` 下新增的自定义风格 `.md` 文件**。
 pub fn install_skill_to_path(skill_path: &Path) -> Result<(), String> {
-    if let Some(parent) = skill_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("创建 Skill 目录失败：{e}"))?;
+    let skill_dir = skill_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(skill_dir).map_err(|e| format!("创建 Skill 目录失败：{e}"))?;
+
+    for &(rel_path, content) in TELLUMA_SKILL_FILES {
+        let dest = if rel_path == "SKILL.md" {
+            skill_path.to_path_buf()
+        } else {
+            skill_dir.join(rel_path)
+        };
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("创建 Skill 子目录失败：{e}"))?;
+        }
+        let tmp = dest.with_extension(format!("md.{}.tmp", Uuid::new_v4()));
+        fs::write(&tmp, content.as_bytes()).map_err(|e| format!("写入 Skill 文件失败：{e}"))?;
+        fs::rename(&tmp, &dest).map_err(|e| format!("安装 Skill 失败：{e}"))?;
     }
-    let tmp = skill_path.with_extension(format!("md.{}.tmp", Uuid::new_v4()));
-    fs::write(&tmp, TELLUMA_SKILL_MD.as_bytes())
-        .map_err(|e| format!("写入 Skill 文件失败：{e}"))?;
-    fs::rename(&tmp, skill_path).map_err(|e| format!("安装 Skill 失败：{e}"))?;
     Ok(())
 }
 

@@ -345,6 +345,50 @@ pub(super) fn build_tools_schema() -> Value {
             }
         }),
         json!({
+            "name": "render_preview",
+            "description": "离屏真实渲染 .telluma 画布为高清 PNG（返回内嵌图片供视觉自检，并可选保存到本地 output_path 作封面或文章配图）。支持全图总览（overview，16:10）与指定步骤的真实 16:9 播放视角（step），支持浅/深主题与自定义分辨率。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string", "description": "源 .telluma 文件路径" },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["overview", "step"],
+                        "default": "overview",
+                        "description": "预览模式：overview（完整全图 16:10，检查整体结构与连线）或 step（按指定 step_index 的真实 16:9 播放镜头渲染）"
+                    },
+                    "step_index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "仅 mode=step 有效：0-based 播放步骤索引（省略默认 0）"
+                    },
+                    "show_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "仅 mode=step 有效：默认 false 按真实播放态隐藏未揭示卡片；设为 true 可在该步镜头下显示全部卡片"
+                    },
+                    "theme_mode": {
+                        "type": "string",
+                        "enum": ["light", "dark"],
+                        "default": "light",
+                        "description": "预览浅色或深色主题（默认 light）"
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 640,
+                        "maximum": 2560,
+                        "default": 1280,
+                        "description": "输出 PNG 宽度像素（640~2560，默认 1280；导出高清水印/网页配图可传 1920 或 2560）"
+                    },
+                    "output_path": {
+                        "type": "string",
+                        "description": "可选：同时将渲染出的 PNG 保存到该本地路径（支持 ~，自动补 .png 后缀并创建父目录）"
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "export_html",
             "description": "将指定 .telluma 画布导出为单个离线播放模式 .html 演示文件（支持全屏、翻页笔、自由缩放平移与触屏手势）。",
             "inputSchema": {
