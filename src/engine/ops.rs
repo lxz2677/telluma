@@ -809,6 +809,22 @@ impl BoardStore {
         })
     }
 
+    /// Delete all edges connecting any two nodes inside `node_ids` as one undoable step.
+    /// Returns the number of removed edges.
+    pub fn disconnect_between_nodes(&mut self, node_ids: &[NodeId]) -> usize {
+        if node_ids.len() < 2 {
+            return 0;
+        }
+        let target: HashSet<NodeId> = node_ids.iter().copied().collect();
+        self.mutate(|board| {
+            let before = board.edges.len();
+            board
+                .edges
+                .retain(|e| !(target.contains(&e.from) && target.contains(&e.to)));
+            before - board.edges.len()
+        })
+    }
+
     /// Update the attachment sides of an edge.
     pub fn set_edge_sides(&mut self, id: EdgeId, from_side: Side, to_side: Side) {
         self.mutate(|board| {
@@ -993,6 +1009,56 @@ impl BoardStore {
                 .position(|ch| ch.start_step >= step_idx + 1);
             insert_step_at(board, step_idx + 1, vec![id], String::new(), next_ch);
         });
+    }
+
+    /// Split a set of nodes currently sharing the same first step back into consecutive standalone
+    /// steps (single undoable step), keeping subsequent chapters & custom step names aligned.
+    ///
+    /// Returns `true` if steps were split.
+    pub fn unmerge_nodes_to_separate_steps(&mut self, node_ids: &[NodeId]) -> bool {
+        if !are_nodes_in_same_step(&self.board, node_ids) {
+            return false;
+        }
+        let target: HashSet<NodeId> = node_ids.iter().copied().collect();
+        self.mutate(|board| {
+            let Some(step_idx) = node_ids.iter().find_map(|&id| board.rank(id)) else {
+                return false;
+            };
+            let ordered: Vec<NodeId> = board.steps[step_idx]
+                .iter()
+                .copied()
+                .filter(|id| target.contains(id))
+                .collect();
+            if ordered.len() < 2 {
+                return false;
+            }
+            let has_unselected = board.steps[step_idx]
+                .iter()
+                .any(|id| !target.contains(id));
+
+            let to_insert: Vec<NodeId> = if has_unselected {
+                // Keep unselected cards in `step_idx` and split all selected cards right after it.
+                board.steps[step_idx].retain(|id| !target.contains(id));
+                ordered
+            } else {
+                // Keep the first card in `step_idx` (preserving step name & chapter start) and
+                // split each remaining card into its own step immediately after.
+                let first = ordered[0];
+                board.steps[step_idx].retain(|&id| id == first);
+                ordered[1..].to_vec()
+            };
+
+            let mut insert_at = step_idx + 1;
+            for nid in to_insert {
+                let next_ch = board
+                    .chapters
+                    .iter()
+                    .position(|ch| ch.start_step >= insert_at);
+                insert_step_at(board, insert_at, vec![nid], String::new(), next_ch);
+                insert_at += 1;
+            }
+            true
+        })
     }
 
     /// Insert a revisit/refocus step referencing existing `node_ids` at `insert_step_index`.
@@ -1512,6 +1578,42 @@ fn insert_step_at(
         }
     }
     trim_step_names(board);
+}
+
+/// Returns `true` when `node_ids` (>= 2 distinct nodes) all share the same primary playback step.
+pub fn are_nodes_in_same_step(board: &Board, node_ids: &[NodeId]) -> bool {
+    let mut seen = HashSet::new();
+    let mut first_rank: Option<usize> = None;
+    for &id in node_ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(r) = board.rank(id) else {
+            return false;
+        };
+        match first_rank {
+            None => first_rank = Some(r),
+            Some(prev) if prev != r => return false,
+            Some(_) => {}
+        }
+    }
+    seen.len() >= 2
+}
+
+/// Returns `true` when every consecutive pair in `node_ids` (>= 2 nodes) is already connected by
+/// an edge in either direction (so clicking Connect again cleanly toggles/removes the links).
+pub fn are_nodes_connected_chain(board: &Board, node_ids: &[NodeId]) -> bool {
+    if node_ids.len() < 2 {
+        return false;
+    }
+    node_ids.windows(2).all(|pair| {
+        let (a, b) = (pair[0], pair[1]);
+        a != b
+            && board
+                .edges
+                .iter()
+                .any(|e| (e.from == a && e.to == b) || (e.from == b && e.to == a))
+    })
 }
 
 fn payload_fallback_center(payload: &BoardClipboardPayload) -> (f32, f32) {
@@ -2080,5 +2182,48 @@ mod tests {
         let pasted_node = &other_store.board().nodes[0];
         assert!((pasted_node.x - (500.0 - 180.0)).abs() < 0.01);
         assert!((pasted_node.y - (400.0 - 120.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn multi_select_connect_and_merge_toggle_states_and_undo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let n0 = store.add_node(make_text_node("卡 A"));
+        let n1 = store.add_node(make_text_node("卡 B"));
+        let n2 = store.add_node(make_text_node("卡 C"));
+        store.add_chapter("第一章".into(), 0);
+        store.add_chapter("第二章".into(), 2);
+
+        // Initially neither connected nor in the same step.
+        assert!(!are_nodes_connected_chain(store.board(), &[n0, n1]));
+        assert!(!are_nodes_in_same_step(store.board(), &[n0, n1]));
+
+        // Connect A -> B: detected regardless of selection order [A, B] or [B, A].
+        assert_eq!(store.connect_chain(&[n0, n1]).len(), 1);
+        assert!(are_nodes_connected_chain(store.board(), &[n0, n1]));
+        assert!(are_nodes_connected_chain(store.board(), &[n1, n0]));
+
+        // Toggle off: disconnect removes internal edge cleanly and is undoable.
+        assert_eq!(store.disconnect_between_nodes(&[n1, n0]), 1);
+        assert!(!are_nodes_connected_chain(store.board(), &[n0, n1]));
+        assert!(store.undo());
+        assert!(are_nodes_connected_chain(store.board(), &[n0, n1]));
+
+        // Merge A + B into step 0 -> detected as same step; Chapter 2 shifts from 2 -> 1.
+        store.merge_into_one_step(&[n0, n1]);
+        assert!(are_nodes_in_same_step(store.board(), &[n0, n1]));
+        assert_eq!(store.board().steps, vec![vec![n0, n1], vec![n2]]);
+        assert_eq!(store.board().chapters[1].start_step, 1);
+
+        // Toggle off: unmerge splits [A, B] back into [A], [B] inside Chapter 1; Chapter 2 shifts 1 -> 2.
+        assert!(store.unmerge_nodes_to_separate_steps(&[n0, n1]));
+        assert!(!are_nodes_in_same_step(store.board(), &[n0, n1]));
+        assert_eq!(store.board().steps, vec![vec![n0], vec![n1], vec![n2]]);
+        assert_eq!(store.board().chapters[1].start_step, 2);
+        assert!(store.board().validate().is_ok());
+
+        // Single undo restores the merged step cleanly.
+        assert!(store.undo());
+        assert!(are_nodes_in_same_step(store.board(), &[n0, n1]));
+        assert_eq!(store.board().steps, vec![vec![n0, n1], vec![n2]]);
     }
 }

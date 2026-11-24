@@ -6,6 +6,95 @@ use super::*;
 // 内部节点构建与 CoreText 精确测高
 // =============================================================================
 
+pub(super) fn embed_image_from_path(
+    raw_img: &str,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Result<String, String> {
+    let img_path = expand_tilde(raw_img);
+    let bytes =
+        fs::read(&img_path).map_err(|e| format!("读取本地图片失败 ({raw_img}): {e}"))?;
+    let ext = img_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png");
+    let key = assets.insert_bytes(bytes.clone(), ext);
+    if let Some(dims) = sniff_image_dimensions(&bytes)
+        .or_else(|| image::image_dimensions(&img_path).ok())
+    {
+        image_dims.insert(key.clone(), dims);
+    }
+    Ok(key)
+}
+
+pub(super) fn prune_mcp_singleton_groups(board: &mut Board) {
+    let mut counts: HashMap<Uuid, usize> = HashMap::new();
+    for n in &board.nodes {
+        if let Some(g) = n.group_id {
+            *counts.entry(g).or_insert(0) += 1;
+        }
+    }
+    for f in &board.frees {
+        if let Some(g) = f.group_id {
+            *counts.entry(g).or_insert(0) += 1;
+        }
+    }
+    for n in &mut board.nodes {
+        if let Some(g) = n.group_id
+            && counts.get(&g).copied().unwrap_or(0) < 2
+        {
+            n.group_id = None;
+        }
+    }
+    for f in &mut board.frees {
+        if let Some(g) = f.group_id
+            && counts.get(&g).copied().unwrap_or(0) < 2
+        {
+            f.group_id = None;
+        }
+    }
+}
+
+pub(super) fn apply_lock_groups(
+    board: &mut Board,
+    groups: &[Vec<String>],
+    node_ref_map: &HashMap<String, NodeId>,
+    free_ref_map: &HashMap<String, FreeId>,
+) -> Result<(), String> {
+    for group in groups {
+        if group.is_empty() {
+            continue;
+        }
+        let mut node_ids: HashSet<NodeId> = HashSet::new();
+        let mut free_ids: HashSet<FreeId> = HashSet::new();
+        for item in group {
+            if let Some(&nid) = node_ref_map.get(item) {
+                node_ids.insert(nid);
+            } else if let Some(&fid) = free_ref_map.get(item) {
+                free_ids.insert(fid);
+            } else {
+                return Err(format!("lock_groups 中找不到对应的节点或自由元素: {item}"));
+            }
+        }
+        if node_ids.len() + free_ids.len() < 2 {
+            return Err("lock_groups 每个分组至少需要 2 个不同的节点或自由元素".to_string());
+        }
+        let gid = Uuid::new_v4();
+        for n in &mut board.nodes {
+            if node_ids.contains(&n.id) {
+                n.group_id = Some(gid);
+            }
+        }
+        for f in &mut board.frees {
+            if free_ids.contains(&f.id) {
+                f.group_id = Some(gid);
+            }
+        }
+    }
+    prune_mcp_singleton_groups(board);
+    Ok(())
+}
+
 pub(super) fn build_node_from_input(
     spec: &NodeInput,
     template: &Template,
@@ -43,20 +132,7 @@ pub(super) fn build_node_from_input(
             let asset_key = if let Some(raw_img) = spec.image_path.as_deref()
                 && !raw_img.trim().is_empty()
             {
-                let img_path = expand_tilde(raw_img);
-                let bytes = fs::read(&img_path)
-                    .map_err(|e| format!("读取本地图片失败 ({raw_img}): {e}"))?;
-                let ext = img_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("png");
-                let key = assets.insert_bytes(bytes.clone(), ext);
-                if let Some(dims) = sniff_image_dimensions(&bytes)
-                    .or_else(|| image::image_dimensions(&img_path).ok())
-                {
-                    image_dims.insert(key.clone(), dims);
-                }
-                Some(key)
+                Some(embed_image_from_path(raw_img, assets, image_dims)?)
             } else {
                 None
             };

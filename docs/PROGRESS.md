@@ -23,10 +23,10 @@
 | **Phase 11** | 全局统一深色模式（跟随系统 / 浅色 / 深色 + 米黄暖炭黑同度量深色面 + 编辑态太阳/月亮一键切换 + 离线 HTML 同步）与「首页 / Home」闭环交互优化 | ✅ 完成 | `12d1571` |
 | **Phase 12** | 播放顺序步骤自定义命名、父级章节分组、模板化顶部章节进度条（深浅色双适配 + 1:1 离线 HTML 导出 + 内置 MCP / Skill / 双语使用指南同步） | ✅ 完成 | `36b6fc2` |
 | **Phase 12.5** | 三级标题/二级嵌套列表/Markdown 表格、等距吸附引导线、锁定组外框连线、步骤复访（Revisit）与竖/宽屏聚焦打磨 | ✅ 完成 | `f45d685` |
-| **Phase 13** | 工程瘦身与高频体验打磨：6 个超大文件模块化拆分、多格式图片宽高嗅探、MCP 外部修改热重载与防覆盖、5 色语义同源分组框（浅/深双色 + HTML/MCP 同步）、裸链接紧凑胶囊与选中粘贴转 Markdown 链接 | ✅ 完成 | *(本提交)* |
+| **Phase 13** | 工程瘦身与高频体验打磨：6 个超大文件模块化拆分、多格式图片宽高嗅探、MCP 外部修改热重载与防覆盖、5 色语义同源分组框、画布内复制/复刻/克隆、分组框整面点选拖动、多选连线/合步双向状态切换与 MCP/Skill 能力升级 | ✅ 完成 | *(本提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，110/110 单元测试全绿**。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，112/112 单元测试全绿**。
 
 ---
 
@@ -344,6 +344,13 @@ src/
    - 接入 `⌘C` / `⌘V`（基于 GPUI 剪贴板 `metadata`，支持跨画布复制且与外部智能粘贴零冲突）、`⌘D` 复刻、`⌥+拖拽` 拖出副本、原生编辑菜单、右键菜单与 `⌘/` 快捷键总览。
 7. **分组框整面点击选中与拖动（[src/engine/editor/hit_test.rs](../src/engine/editor/hit_test.rs)）**：
    - 将 `hit_test_frame` 改为命中整块分组框区域（含标题胶囊与柔和外缘容差），同时保持卡片、连线与前景自由元素优先命中，并在嵌套分组框场景下优先选中面积更小的内层框；点分组框内部留白即可直接选中并拖动（锁定组整体联动）。
+8. **多选「连线 / 合步」双向激活态与一键取消（[src/engine/ops.rs](../src/engine/ops.rs)、[src/ui/edit_chrome.rs](../src/ui/edit_chrome.rs)、[src/ui/canvas/input.rs](../src/ui/canvas/input.rs)、[src/ui/canvas/chrome.rs](../src/ui/canvas/chrome.rs)、[src/i18n/canvas.rs](../src/i18n/canvas.rs)）**：
+   - 新增纯逻辑判定 `are_nodes_in_same_step` / `are_nodes_connected_chain` 与可撤销操作 `BoardStore::disconnect_between_nodes` / `BoardStore::unmerge_nodes_to_separate_steps`；
+   - 选中 2 张及以上卡片时，若卡片已全部处于同一步或已连成链路，浮动工具栏对应 `合步 G` / `连线 L` 胶囊以强调色高亮呈现；再次点击按钮、按快捷键 `G`/`L` 或经右键菜单（文案动态切为「取消合步」/「取消连线」）即可一键拆分步骤或断开所选卡片间连线（单步 `⌘Z` 可撤销）。
+9. **内置 MCP 服务端与 `SKILL.md` 同步升级（[src/mcp/](../src/mcp/)、[skills/telluma/SKILL.md](../skills/telluma/SKILL.md)）**：
+   - 修复 `edit_board.set_steps` 误过滤重访步骤的 Bug（与 `create_board` 一致保留跨步骤重访聚焦）；
+   - 新增 `inspect_board(include_full_content: true)` 全量正文/代码/锚点/编组读取、`edit_board` 的 `update_frees` / `update_edges` / `update_nodes.image_path` 换图、`create_board` 与 `edit_board` 的 `lock_groups` / `unlock_items`（自动清理孤立单成员组）、`export_html(theme_mode: "auto" | "light" | "dark")` 及动态 `frame` 样式枚举；
+   - 同步升级 `skills/telluma/SKILL.md`：补全重访步骤、5 色语义分组框、热重载迭代工作流与裸链接胶囊说明，并上线首批「去 AI 味」规则（取消强制 5 段式与单调 `眉标+标题+3-4要点` 克隆，鼓励卡片节奏变化、禁用 `**关键词**：长说明` 模板与空洞行话）。
 
 ---
 

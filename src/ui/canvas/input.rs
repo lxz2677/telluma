@@ -222,37 +222,47 @@ impl CanvasView {
         self.set_edit_tool(EditTool::Sticky, cx);
     }
 
+    /// Resolve canonical target node IDs for multi-selection connecting/disconnecting:
+    /// when a locked group is selected alongside other card(s)/group(s), collapse each locked
+    /// group to its canonical anchor card so `L` links/unlinks whole groups cleanly.
+    pub(super) fn resolve_connect_targets(&self) -> Vec<NodeId> {
+        let raw_nodes = self.editor.selected_nodes();
+        if raw_nodes.len() < 2 {
+            return raw_nodes;
+        }
+        let board = self.store.board();
+        let all_one_group = selection_shared_group(board, &self.editor.selected).is_some();
+        if all_one_group {
+            return raw_nodes;
+        }
+        let mut seen_groups = std::collections::HashSet::new();
+        let mut collapsed = Vec::with_capacity(raw_nodes.len());
+        for nid in raw_nodes {
+            if let Some(gid) = board.node(nid).and_then(|n| n.group_id) {
+                if seen_groups.insert(gid) {
+                    collapsed.push(lock_group_anchor_node(board, gid).unwrap_or(nid));
+                }
+            } else {
+                collapsed.push(nid);
+            }
+        }
+        collapsed
+    }
+
     pub(super) fn connect_selected_nodes(&mut self, cx: &mut Context<Self>) {
         let lang = current_lang(cx);
         self.active_menu = None;
-        let raw_nodes = self.editor.selected_nodes();
-        if raw_nodes.len() < 2 {
+        let nodes = self.resolve_connect_targets();
+        if nodes.len() < 2 {
             self.show_toast(lang.toast_connect_need_two(), cx);
             return;
         }
-        // When selecting a locked group alongside other card(s)/group(s), collapse each locked
-        // group to one canonical anchor card so `L` connects whole groups instead of wiring
-        // members inside the group to one another.
-        let board = self.store.board();
-        let all_one_group = selection_shared_group(board, &self.editor.selected).is_some();
-        let nodes = if all_one_group {
-            raw_nodes
-        } else {
-            let mut seen_groups = std::collections::HashSet::new();
-            let mut collapsed = Vec::with_capacity(raw_nodes.len());
-            for nid in raw_nodes {
-                if let Some(gid) = board.node(nid).and_then(|n| n.group_id) {
-                    if seen_groups.insert(gid) {
-                        collapsed.push(lock_group_anchor_node(board, gid).unwrap_or(nid));
-                    }
-                } else {
-                    collapsed.push(nid);
-                }
+        if are_nodes_connected_chain(self.store.board(), &nodes) {
+            let removed = self.store.disconnect_between_nodes(&nodes);
+            if removed > 0 {
+                self.show_toast(lang.toast_disconnected_edges(removed), cx);
+                cx.notify();
             }
-            collapsed
-        };
-        if nodes.len() < 2 {
-            self.show_toast(lang.toast_connect_need_two(), cx);
             return;
         }
         let created = self.store.connect_chain(&nodes);
@@ -260,6 +270,7 @@ impl CanvasView {
             self.show_toast(lang.toast_edge_already_exists(), cx);
         } else {
             self.show_toast(lang.toast_connected_edges(created.len()), cx);
+            cx.notify();
         }
     }
 
@@ -271,10 +282,18 @@ impl CanvasView {
             self.show_toast(lang.toast_group_need_two(), cx);
             return;
         }
+        if are_nodes_in_same_step(self.store.board(), &nodes) {
+            if self.store.unmerge_nodes_to_separate_steps(&nodes) {
+                self.show_toast(lang.toast_unmerged_step(), cx);
+                cx.notify();
+            }
+            return;
+        }
         let rev_before = self.store.revision();
         self.store.merge_into_one_step(&nodes);
         if self.store.revision() != rev_before {
             self.show_toast(lang.toast_grouped_step(), cx);
+            cx.notify();
         } else {
             self.show_toast(lang.toast_already_same_step(), cx);
         }

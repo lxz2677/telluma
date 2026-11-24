@@ -9,6 +9,7 @@ use super::*;
 pub(super) fn build_tools_schema() -> Value {
     let beige = Template::for_id(TemplateId::Beige);
     let style_enum: Vec<&str> = beige.card_styles.iter().map(|s| s.id.as_str()).collect();
+    let frame_style_enum: Vec<&str> = beige.frame_styles.iter().map(|s| s.id.as_str()).collect();
     let layout_enum: Vec<&str> = LayoutMode::ALL.iter().map(|m| m.as_str()).collect();
     let lang_enum = ["python", "typescript", "javascript", "rust", "shell", "json"];
 
@@ -98,6 +99,7 @@ pub(super) fn build_tools_schema() -> Value {
                             "required": ["kind"],
                             "properties": {
                                 "kind": { "type": "string", "enum": ["frame", "label", "ellipse"] },
+                                "key": { "type": "string", "description": "可选短 key（可用于 lock_groups 将自由元素与卡片编组锁定）" },
                                 "title": { "type": "string", "description": "frame 分组框标题" },
                                 "text": { "type": "string", "description": "label 自由文字内容" },
                                 "wrap_nodes": { "type": "array", "items": { "type": "string" }, "description": "frame 自动包裹的卡片 key 列表" },
@@ -106,8 +108,8 @@ pub(super) fn build_tools_schema() -> Value {
                                 "around_node": { "type": "string", "description": "ellipse 自动圈住指定卡片" },
                                 "style": {
                                     "type": "string",
-                                    "enum": ["default", "sage", "sky", "rose", "lavender"],
-                                    "description": "仅 frame 有效：5 色低饱和语义分区样式（默认 default 暖米）"
+                                    "enum": frame_style_enum,
+                                    "description": "仅 frame 有效：低饱和语义分区样式（默认 default 暖米，可通过 list_templates 查看全部）"
                                 },
                                 "x": { "type": "number" },
                                 "y": { "type": "number" },
@@ -116,9 +118,14 @@ pub(super) fn build_tools_schema() -> Value {
                             }
                         }
                     },
+                    "lock_groups": {
+                        "type": "array",
+                        "description": "可选：编组锁定列表，每个子数组包含 ≥2 个需要整体移动的卡片或自由元素 key。",
+                        "items": { "type": "array", "items": { "type": "string" } }
+                    },
                     "steps": {
                         "type": "array",
-                        "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示。省略时按节点顺序一人一步。",
+                        "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示；同一张卡可在后续步骤再次出现（重访聚焦，平滑飞回该卡而不重新隐藏）。省略时按节点顺序一人一步。",
                         "items": { "type": "array", "items": { "type": "string" } }
                     },
                     "step_names": {
@@ -147,18 +154,23 @@ pub(super) fn build_tools_schema() -> Value {
         }),
         json!({
             "name": "inspect_board",
-            "description": "读取已有 .telluma 画布文件，返回精简结构摘要（模板、节点 ID/类型/样式/位置/文案、连线、自由元素与当前播放步序）。",
+            "description": "读取已有 .telluma 画布文件，返回结构摘要（模板、节点 ID/类型/样式/位置/文案、连线、自由元素、编组锁定与当前播放步序）；传 include_full_content: true 可获取完整未截断的正文与代码内容。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
                 "properties": {
-                    "path": { "type": "string", "description": ".telluma 文件路径" }
+                    "path": { "type": "string", "description": ".telluma 文件路径" },
+                    "include_full_content": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "是否返回完整未截断的 markdown / code / title / file / line_numbers 及连线锚点方向（默认 false 仅返回精简预览；准备精准局部修改时建议传 true）"
+                    }
                 }
             }
         }),
         json!({
             "name": "edit_board",
-            "description": "对已有 .telluma 画布做批量增量修改（增删改卡片、连线、自由元素与播放步序），可选在改完后重新自动布局。",
+            "description": "对已有 .telluma 画布做批量增量修改（增删改卡片、连线、自由元素、编组锁定与播放步序），可选在改完后重新自动布局。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -181,20 +193,65 @@ pub(super) fn build_tools_schema() -> Value {
                                 "file": { "type": "string" },
                                 "lang": { "type": "string", "enum": lang_enum },
                                 "line_numbers": { "type": "boolean" },
+                                "image_path": { "type": "string", "description": "仅 image 卡片有效：替换内嵌本地图片路径（传空字符串清空图片）" },
                                 "x": { "type": "number" },
                                 "y": { "type": "number" },
-                                "w": { "type": "number" }
+                                "w": { "type": "number" },
+                                "min_h": { "type": "number" },
+                                "rotation": { "type": "number" }
                             }
                         }
                     },
-                    "delete_nodes": { "type": "array", "items": { "type": "string" }, "description": "待删除的节点 UUID 列表（自动清理关联连线与步骤）" },
+                    "delete_nodes": { "type": "array", "items": { "type": "string" }, "description": "待删除的节点 UUID 列表（自动清理关联连线、步骤与孤立编组）" },
                     "add_edges": { "type": "array", "items": { "type": "object" }, "description": "新增连线（from/to 支持已有节点 UUID 或本次 add_nodes 的 key）" },
+                    "update_edges": {
+                        "type": "array",
+                        "description": "按连线 UUID 更新已有连线的标签或锚点方向",
+                        "items": {
+                            "type": "object",
+                            "required": ["id"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "label": { "type": "string" },
+                                "from_side": { "type": "string", "enum": ["auto", "top", "right", "bottom", "left"] },
+                                "to_side": { "type": "string", "enum": ["auto", "top", "right", "bottom", "left"] }
+                            }
+                        }
+                    },
                     "delete_edges": { "type": "array", "items": { "type": "string" }, "description": "待删除连线 UUID 列表" },
-                    "add_frees": { "type": "array", "items": { "type": "object" }, "description": "新增自由元素" },
+                    "add_frees": { "type": "array", "items": { "type": "object" }, "description": "新增自由元素（结构同 create_board.frees）" },
+                    "update_frees": {
+                        "type": "array",
+                        "description": "按自由元素 UUID 更新分组框标题/颜色、自由标签文案或位置尺寸",
+                        "items": {
+                            "type": "object",
+                            "required": ["id"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string", "description": "仅 frame 有效：更新分组框标题" },
+                                "style": { "type": "string", "enum": frame_style_enum, "description": "仅 frame 有效：更新语义分区样式" },
+                                "text": { "type": "string", "description": "仅 label 有效：更新自由标签内容" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" },
+                                "w": { "type": "number" },
+                                "h": { "type": "number" }
+                            }
+                        }
+                    },
                     "delete_frees": { "type": "array", "items": { "type": "string" }, "description": "待删除自由元素 UUID 列表" },
+                    "lock_groups": {
+                        "type": "array",
+                        "description": "可选：编组锁定列表，每个子数组包含 ≥2 个节点/自由元素 UUID（或本次 add_nodes / add_frees 的 key）",
+                        "items": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "unlock_items": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选：解除指定节点或自由元素 UUID 的编组锁定（自动清理剩余不足 2 项的孤立组）"
+                    },
                     "set_steps": {
                         "type": "array",
-                        "description": "可选：重新指定完整播放顺序（元素为节点 UUID 或本次 add_nodes 的 key）",
+                        "description": "可选：重新指定完整播放顺序（元素为节点 UUID 或本次 add_nodes 的 key；允许同一节点在不同步骤重访聚焦，未提及的现有节点自动补在末尾）",
                         "items": { "type": "array", "items": { "type": "string" } }
                     },
                     "set_step_names": {
@@ -244,13 +301,14 @@ pub(super) fn build_tools_schema() -> Value {
                     "path": { "type": "string", "description": "源 .telluma 文件路径" },
                     "output_path": { "type": "string", "description": "可选输出 .html 绝对路径（支持 ~ 开头，自动创建父目录；省略时生成在同目录同名 .html）" },
                     "include_signature": { "type": "boolean", "default": true, "description": "是否包含本机全局署名快照" },
+                    "theme_mode": { "type": "string", "enum": ["auto", "light", "dark"], "default": "auto", "description": "可选初始主题：auto（默认，跟随浏览者系统深/浅色且可在页面 HUD 切换）、light（初始浅色）、dark（初始深色）" },
                     "open_in_browser": { "type": "boolean", "default": false, "description": "导出后是否在默认浏览器中打开" }
                 }
             }
         }),
         json!({
             "name": "open_in_telluma",
-            "description": "调用桌面 Telluma 应用打开指定 .telluma 画布，方便用户即时查看、微调或进入播放录屏。",
+            "description": "调用桌面 Telluma 应用打开指定 .telluma 画布；若该画布已在桌面端打开，则自动热刷新为最新磁盘内容（可 ⌘Z 撤销），方便用户即时查看、微调或进入播放录屏。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],

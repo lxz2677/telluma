@@ -47,8 +47,8 @@ pub use layout::{
     infer_existing_frame_wraps,
 };
 pub use ops::{
-    BoardClipboardPayload, BoardStore, TELLUMA_CLIPBOARD_MAGIC, extract_clipboard_payload,
-    parse_clipboard_payload,
+    BoardClipboardPayload, BoardStore, TELLUMA_CLIPBOARD_MAGIC, are_nodes_connected_chain,
+    are_nodes_in_same_step, extract_clipboard_payload, parse_clipboard_payload,
 };
 pub use player::{EdgePlayVisual, EscapeOutcome, NodePlayVisual, PlayerState};
 pub use storage::{

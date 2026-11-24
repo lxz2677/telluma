@@ -309,6 +309,8 @@ pub(super) struct CreateBoardInput {
     #[serde(default)]
     frees: Vec<FreeInput>,
     #[serde(default)]
+    lock_groups: Vec<Vec<String>>,
+    #[serde(default)]
     steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
     step_names: Vec<String>,
@@ -367,6 +369,8 @@ pub(super) struct EdgeInput {
 #[derive(Deserialize)]
 pub(super) struct FreeInput {
     pub(super) kind: String,
+    #[serde(default)]
+    pub(super) key: Option<String>,
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
@@ -441,9 +445,16 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
     }
 
     let mut frees = Vec::with_capacity(input.frees.len());
+    let mut free_key_to_id: HashMap<String, FreeId> = HashMap::new();
     let mut anchors = LayoutAnchors::default();
     for f in &input.frees {
         let free = build_free_from_input(f, &template, &key_to_id, &mut anchors)?;
+        if let Some(k) = f.key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if key_to_id.contains_key(k) || free_key_to_id.contains_key(k) {
+                return Err(format!("存在重复的自由元素 key: {k}"));
+            }
+            free_key_to_id.insert(k.to_string(), free.id);
+        }
         frees.push(free);
     }
 
@@ -464,6 +475,10 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
         signature: CanvasSignature::default(),
     };
 
+    if !input.lock_groups.is_empty() {
+        apply_lock_groups(&mut board, &input.lock_groups, &key_to_id, &free_key_to_id)?;
+    }
+
     let node_rects = apply_layout(&mut board, input.layout, &anchors, |n| {
         measure_node_height_accurate(n, &template, &image_dims)
     });
@@ -482,8 +497,12 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
         .into_iter()
         .map(|(k, v)| (k, v.to_string()))
         .collect();
+    let free_id_map: HashMap<String, String> = free_key_to_id
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string()))
+        .collect();
 
-    Ok(json!({
+    let mut res = json!({
         "ok": true,
         "path": target_path.to_string_lossy(),
         "layout": input.layout.as_str(),
@@ -493,7 +512,11 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
         "step_count": board.steps.len(),
         "key_to_id": id_map,
         "bounds": { "x": bounds.x, "y": bounds.y, "w": bounds.w, "h": bounds.h }
-    }))
+    });
+    if !free_id_map.is_empty() {
+        res["free_key_to_id"] = json!(free_id_map);
+    }
+    Ok(res)
 }
 
 pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
@@ -501,6 +524,10 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| "缺少必需参数: path".to_string())?;
+    let include_full_content = args
+        .get("include_full_content")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let path = ensure_telluma_extension(&expand_tilde(raw_path));
     let archive = load_archive(&path).map_err(|e| format!("读取画布失败: {e}"))?;
     let board = &archive.board;
@@ -539,7 +566,7 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     .to_string(),
                 ),
             };
-            json!({
+            let mut obj = json!({
                 "id": n.id.to_string(),
                 "kind": kind,
                 "style": n.style.as_str(),
@@ -548,7 +575,39 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                 "y": n.y,
                 "w": n.w,
                 "preview": preview
-            })
+            });
+            if let Some(gid) = n.group_id {
+                obj["group_id"] = json!(gid.to_string());
+            }
+            if include_full_content {
+                match &n.content {
+                    NodeContent::Text { size, markdown } => {
+                        obj["size"] = json!(size);
+                        obj["markdown"] = json!(markdown);
+                    }
+                    NodeContent::Sticky { markdown } => {
+                        obj["markdown"] = json!(markdown);
+                    }
+                    NodeContent::Image { asset, markdown, .. } => {
+                        obj["asset"] = json!(asset);
+                        obj["markdown"] = json!(markdown);
+                    }
+                    NodeContent::Code {
+                        lang,
+                        code,
+                        title,
+                        file,
+                        line_numbers,
+                    } => {
+                        obj["lang"] = json!(lang);
+                        obj["code"] = json!(code);
+                        obj["title"] = json!(title);
+                        obj["file"] = json!(file);
+                        obj["line_numbers"] = json!(line_numbers);
+                    }
+                }
+            }
+            obj
         })
         .collect();
 
@@ -556,12 +615,19 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
         .edges
         .iter()
         .map(|e| {
-            json!({
+            let mut obj = json!({
                 "id": e.id.to_string(),
                 "from": e.from.to_string(),
                 "to": e.to.to_string(),
                 "label": e.label
-            })
+            });
+            if include_full_content || e.from_side != Side::Auto {
+                obj["from_side"] = json!(e.from_side);
+            }
+            if include_full_content || e.to_side != Side::Auto {
+                obj["to_side"] = json!(e.to_side);
+            }
+            obj
         })
         .collect();
 
@@ -585,6 +651,9 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
             });
             if let Some(st) = style {
                 obj["style"] = json!(st);
+            }
+            if let Some(gid) = f.group_id {
+                obj["group_id"] = json!(gid.to_string());
             }
             obj
         })
@@ -636,11 +705,19 @@ pub(super) struct EditBoardInput {
     #[serde(default)]
     add_edges: Vec<EdgeInput>,
     #[serde(default)]
+    update_edges: Vec<UpdateEdgeInput>,
+    #[serde(default)]
     delete_edges: Vec<String>,
     #[serde(default)]
     add_frees: Vec<FreeInput>,
     #[serde(default)]
+    update_frees: Vec<UpdateFreeInput>,
+    #[serde(default)]
     delete_frees: Vec<String>,
+    #[serde(default)]
+    lock_groups: Vec<Vec<String>>,
+    #[serde(default)]
+    unlock_items: Vec<String>,
     #[serde(default)]
     set_steps: Option<Vec<Vec<String>>>,
     #[serde(default)]
@@ -673,11 +750,47 @@ pub(super) struct UpdateNodeInput {
     #[serde(default)]
     line_numbers: Option<bool>,
     #[serde(default)]
+    image_path: Option<String>,
+    #[serde(default)]
     x: Option<f32>,
     #[serde(default)]
     y: Option<f32>,
     #[serde(default)]
     w: Option<f32>,
+    #[serde(default)]
+    min_h: Option<f32>,
+    #[serde(default)]
+    rotation: Option<f32>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpdateEdgeInput {
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    from_side: Option<Side>,
+    #[serde(default)]
+    to_side: Option<Side>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpdateFreeInput {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    style: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    w: Option<f32>,
+    #[serde(default)]
+    h: Option<f32>,
 }
 
 pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
@@ -687,6 +800,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
     let mut archive = load_archive(&path).map_err(|e| format!("读取画布失败: {e}"))?;
     let template = Template::for_id(archive.board.template);
     let mut image_dims = archive.assets.image_dimensions();
+    let mut group_dirty = false;
 
     // 1. 删除指定节点、连线、自由元素
     if !input.delete_nodes.is_empty() {
@@ -718,6 +832,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         }
         archive.board.step_names =
             normalize_step_names(archive.board.step_names.clone(), archive.board.steps.len());
+        group_dirty = true;
     }
     if !input.delete_edges.is_empty() {
         let del: HashSet<EdgeId> = input
@@ -734,9 +849,10 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             .filter_map(|s| Uuid::parse_str(s).ok().map(FreeId))
             .collect();
         archive.board.frees.retain(|f| !del.contains(&f.id));
+        group_dirty = true;
     }
 
-    // 2. 更新已有节点
+    // 2. 更新已有节点、连线、自由元素
     for upd in &input.update_nodes {
         let target_id = Uuid::parse_str(&upd.id)
             .map(NodeId)
@@ -747,8 +863,10 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             .iter_mut()
             .find(|n| n.id == target_id)
             .ok_or_else(|| format!("节点不存在: {}", upd.id))?;
-        if let Some(style) = &upd.style {
-            node.style = StyleId::new(style.clone());
+        if let Some(style) = &upd.style
+            && !matches!(node.content, NodeContent::Code { .. })
+        {
+            node.style = template.card_style(&StyleId::new(style.clone())).id.clone();
         }
         if let Some(x) = upd.x {
             node.x = x;
@@ -759,6 +877,15 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         if let Some(w) = upd.w {
             node.w = w.max(120.0);
         }
+        if let Some(min_h) = upd.min_h {
+            node.min_h = min_h.max(0.0);
+        }
+        if let Some(rot) = upd.rotation {
+            node.rotation = rot;
+        }
+        if upd.image_path.is_some() && !matches!(node.content, NodeContent::Image { .. }) {
+            return Err(format!("节点 {} 不是 image 卡片，不能设置 image_path", upd.id));
+        }
         match &mut node.content {
             NodeContent::Text { size, markdown } => {
                 if let Some(sz) = upd.size {
@@ -768,9 +895,28 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                     *markdown = md.clone();
                 }
             }
-            NodeContent::Sticky { markdown } | NodeContent::Image { markdown, .. } => {
+            NodeContent::Sticky { markdown } => {
                 if let Some(md) = &upd.markdown {
                     *markdown = md.clone();
+                }
+            }
+            NodeContent::Image {
+                asset,
+                crop,
+                markdown,
+            } => {
+                if let Some(md) = &upd.markdown {
+                    *markdown = md.clone();
+                }
+                if let Some(raw_img) = upd.image_path.as_deref() {
+                    if raw_img.trim().is_empty() {
+                        *asset = None;
+                        *crop = None;
+                    } else {
+                        let key = embed_image_from_path(raw_img, &mut archive.assets, &mut image_dims)?;
+                        *asset = Some(key);
+                        *crop = None;
+                    }
                 }
             }
             NodeContent::Code {
@@ -799,6 +945,67 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         }
     }
 
+    for upd in &input.update_edges {
+        let target_id = Uuid::parse_str(&upd.id)
+            .map(EdgeId)
+            .map_err(|_| format!("非法连线 UUID: {}", upd.id))?;
+        let edge = archive
+            .board
+            .edges
+            .iter_mut()
+            .find(|e| e.id == target_id)
+            .ok_or_else(|| format!("连线不存在: {}", upd.id))?;
+        if let Some(label) = &upd.label {
+            edge.label = label.clone();
+        }
+        if let Some(from_side) = upd.from_side {
+            edge.from_side = from_side;
+        }
+        if let Some(to_side) = upd.to_side {
+            edge.to_side = to_side;
+        }
+    }
+
+    for upd in &input.update_frees {
+        let target_id = Uuid::parse_str(&upd.id)
+            .map(FreeId)
+            .map_err(|_| format!("非法自由元素 UUID: {}", upd.id))?;
+        let free = archive
+            .board
+            .frees
+            .iter_mut()
+            .find(|f| f.id == target_id)
+            .ok_or_else(|| format!("自由元素不存在: {}", upd.id))?;
+        if let Some(x) = upd.x {
+            free.x = x;
+        }
+        if let Some(y) = upd.y {
+            free.y = y;
+        }
+        if let Some(w) = upd.w {
+            free.w = w.max(20.0);
+        }
+        if let Some(h) = upd.h {
+            free.h = h.max(20.0);
+        }
+        match &mut free.content {
+            FreeContent::Frame { title, style } => {
+                if let Some(t) = &upd.title {
+                    *title = t.clone();
+                }
+                if let Some(s) = &upd.style {
+                    *style = template.frame_style(&StyleId::new(s.clone())).id.clone();
+                }
+            }
+            FreeContent::Label { text } => {
+                if let Some(t) = &upd.text {
+                    *text = t.clone();
+                }
+            }
+            FreeContent::Shape { .. } => {}
+        }
+    }
+
     // 3. 新增节点（默认放在现有画布右侧防重叠，若启用 relayout 会重新整理）
     let mut ref_map: HashMap<String, NodeId> = archive
         .board
@@ -806,7 +1013,14 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         .iter()
         .map(|n| (n.id.to_string(), n.id))
         .collect();
+    let mut free_ref_map: HashMap<String, FreeId> = archive
+        .board
+        .frees
+        .iter()
+        .map(|f| (f.id.to_string(), f.id))
+        .collect();
     let mut added_ids: HashMap<String, String> = HashMap::new();
+    let mut added_free_ids: HashMap<String, String> = HashMap::new();
     let mut next_x = archive
         .board
         .nodes
@@ -851,18 +1065,53 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
     let mut anchors = LayoutAnchors::default();
     for f in &input.add_frees {
         let free = build_free_from_input(f, &template, &ref_map, &mut anchors)?;
+        free_ref_map.insert(free.id.to_string(), free.id);
+        if let Some(k) = f.key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if ref_map.contains_key(k) || free_ref_map.contains_key(k) {
+                return Err(format!("存在重复的自由元素 key: {k}"));
+            }
+            free_ref_map.insert(k.to_string(), free.id);
+            added_free_ids.insert(k.to_string(), free.id.to_string());
+        }
         archive.board.frees.push(free);
     }
 
-    // 5. 可选重设步骤顺序
+    // 4b. 编组锁定与解组
+    if !input.unlock_items.is_empty() {
+        for item in &input.unlock_items {
+            if let Some(&nid) = ref_map.get(item) {
+                if let Some(n) = archive.board.nodes.iter_mut().find(|n| n.id == nid) {
+                    n.group_id = None;
+                }
+            } else if let Some(&fid) = free_ref_map.get(item) {
+                if let Some(f) = archive.board.frees.iter_mut().find(|f| f.id == fid) {
+                    f.group_id = None;
+                }
+            } else {
+                return Err(format!("unlock_items 中找不到对应的节点或自由元素: {item}"));
+            }
+        }
+        group_dirty = true;
+    }
+    if !input.lock_groups.is_empty() {
+        apply_lock_groups(&mut archive.board, &input.lock_groups, &ref_map, &free_ref_map)?;
+        group_dirty = false;
+    }
+    if group_dirty {
+        prune_mcp_singleton_groups(&mut archive.board);
+    }
+
+    // 5. 可选重设步骤顺序（支持跨步骤重访聚焦，单步内自动去重）
     if let Some(step_refs) = input.set_steps {
         let mut steps = Vec::with_capacity(step_refs.len());
-        let mut seen = HashSet::new();
+        let mut seen_any = HashSet::new();
         for group in step_refs {
+            let mut seen_in_group = HashSet::new();
             let mut ids = Vec::new();
             for item in group {
                 let nid = resolve_node_ref(&item, &ref_map)?;
-                if seen.insert(nid) {
+                if seen_in_group.insert(nid) {
+                    seen_any.insert(nid);
                     ids.push(nid);
                 }
             }
@@ -872,7 +1121,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         }
         // 把未提及的现有节点补在末尾，满足 Board::validate 完整性
         for node in &archive.board.nodes {
-            if seen.insert(node.id) {
+            if seen_any.insert(node.id) {
                 steps.push(vec![node.id]);
             }
         }
@@ -923,14 +1172,19 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
     save_archive(&path, &archive.board, &archive.assets, thumb.as_deref())
         .map_err(|e| format!("保存画布失败: {e}"))?;
 
-    Ok(json!({
+    let mut res = json!({
         "ok": true,
         "path": path.to_string_lossy(),
         "added_nodes": added_ids,
         "node_count": archive.board.nodes.len(),
         "edge_count": archive.board.edges.len(),
+        "free_count": archive.board.frees.len(),
         "step_count": archive.board.steps.len()
-    }))
+    });
+    if !added_free_ids.is_empty() {
+        res["added_frees"] = json!(added_free_ids);
+    }
+    Ok(res)
 }
 
 pub(super) fn tool_relayout_board(args: Value) -> Result<Value, String> {
@@ -1002,6 +1256,16 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
         .get("open_in_browser")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let theme_mode = match args.get("theme_mode").and_then(Value::as_str) {
+        None | Some("auto") => None,
+        Some("light") => Some(ThemeMode::Light),
+        Some("dark") => Some(ThemeMode::Dark),
+        Some(other) => {
+            return Err(format!(
+                "不支持的 theme_mode: {other}（可选: auto / light / dark）"
+            ));
+        }
+    };
 
     let settings = AppSettings::load_from_path(&settings_file_path());
     let lang = crate::i18n::Lang::resolve(settings.language, platform::system_language());
@@ -1018,7 +1282,7 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
         image_dims: archive.assets.image_dimensions(),
         accent_css: "#007AFF".to_string(),
         lang,
-        theme_mode: None,
+        theme_mode,
     };
     write_board_html(&out_path, &archive.board, &archive.assets, &options)
         .map_err(|e| format!("导出 HTML 失败: {e}"))?;
@@ -1030,7 +1294,12 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
     Ok(json!({
         "ok": true,
         "source_path": src_path.to_string_lossy(),
-        "output_path": out_path.to_string_lossy()
+        "output_path": out_path.to_string_lossy(),
+        "theme_mode": match theme_mode {
+            None => "auto",
+            Some(ThemeMode::Light) => "light",
+            Some(ThemeMode::Dark) => "dark",
+        }
     }))
 }
 

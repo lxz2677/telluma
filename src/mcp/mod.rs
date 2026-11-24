@@ -2,15 +2,16 @@
 //!
 //! 通过 `Telluma --mcp` 启动，无需初始化任何 GUI 窗口，直接复用 Telluma 自身的
 //! `model/`、`engine/`（自动布局、校验、ZIP 归档、HTML 导出）、CoreText 精确测高与
-//! 缩略图生成器，向 Antigravity / Claude Code / Cursor 等外部 Agent 提供 7 个语义化工具：
+//! 缩略图生成器，向 Antigravity / Claude Code / Cursor 等外部 Agent 提供 8 个语义化工具：
 //!
-//! 1. `list_templates`  — 动态查询当前模板、卡片类型、配色槽位、代码语言与布局模式
-//! 2. `create_board`    — 声明式一键创建标准 `.telluma` 画布（支持 4 种自动布局与分组包裹）
-//! 3. `inspect_board`   — 读取已有 `.telluma` 画布的精简结构摘要
-//! 4. `edit_board`      — 对已有 `.telluma` 画布做批量增量增删改
-//! 5. `relayout_board`  — 对已有 `.telluma` 画布重新运行自动布局
-//! 6. `export_html`     — 将 `.telluma` 直接导出为单文件离线播放 `.html`
-//! 7. `open_in_telluma` — 在桌面 Telluma 客户端中打开画布供人工微调
+//! 1. `list_templates`     — 动态查询当前模板、卡片/分组框配色槽位、代码语言与布局模式
+//! 2. `list_recent_boards` — 查询最近打开画布与草稿列表
+//! 3. `create_board`       — 声明式一键创建标准 `.telluma` 画布（支持自动布局、分组包裹与编组锁定）
+//! 4. `inspect_board`      — 读取已有 `.telluma` 画布摘要或完整内容
+//! 5. `edit_board`         — 对已有 `.telluma` 画布做批量增量增删改（卡片/连线/自由元素/编组/步序）
+//! 6. `relayout_board`     — 对已有 `.telluma` 画布重新运行自动布局
+//! 7. `export_html`        — 将 `.telluma` 直接导出为单文件离线播放 `.html`（支持初始深浅主题）
+//! 8. `open_in_telluma`    — 在桌面 Telluma 客户端中打开或热更新画布供人工微调
 
 
 mod installer;
@@ -43,7 +44,7 @@ use crate::engine::{
 use crate::model::{
     AppSettings, BOARD_VERSION, Board, CanvasSignature, Chapter, ChapterId, CodeLang, Edge, EdgeId,
     FreeContent, FreeElement, FreeId, MarkdownBlock, Node, NodeContent, NodeId, ShapeKind, Side,
-    StyleId, TemplateId, TextSize, parse_card_markdown,
+    StyleId, TemplateId, TextSize, ThemeMode, parse_card_markdown,
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
@@ -491,6 +492,138 @@ mod tests {
             (y_below_after - y_below_before).abs() < 1.0,
             "relayout must retain exact portrait JPEG height: before={y_below_before}, after={y_below_after}"
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_revisit_steps_full_inspect_update_frees_edges_image_lock_groups_and_theme_export() {
+        // 1. Dynamic frame style enum in tools/list schema matches Template::frame_styles
+        let list = call_mcp("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let create_schema = tools.iter().find(|t| t["name"] == "create_board").unwrap();
+        let frame_enum = create_schema["inputSchema"]["properties"]["frees"]["items"]["properties"]
+            ["style"]["enum"]
+            .as_array()
+            .unwrap();
+        let beige = Template::for_id(TemplateId::Beige);
+        assert_eq!(frame_enum.len(), beige.frame_styles.len());
+        assert!(frame_enum.iter().any(|v| v == "lavender"));
+
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-v2-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("upgrades.telluma");
+
+        // Synthetic minimal JPEG (320x240)
+        let mut jpg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08];
+        jpg.extend_from_slice(&240u16.to_be_bytes());
+        jpg.extend_from_slice(&320u16.to_be_bytes());
+        jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xff, 0xd9]);
+        let jpg_path = tmp_dir.join("sample.jpg");
+        fs::write(&jpg_path, &jpg).unwrap();
+
+        let long_md = format!("# 总览标题\n{}", "超长正文内容用于测试完整读取不会被截断。".repeat(12));
+
+        // 2. create_board with keyed frame, lock_groups, and revisit step
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "layout": "flow_horizontal",
+                "nodes": [
+                    { "key": "overview", "kind": "text", "markdown": long_md },
+                    { "key": "code", "kind": "code", "lang": "rust", "title": "核心函数", "file": "main.rs", "code": "fn hello() {\n    println!(\"hi\");\n}" },
+                    { "key": "pic", "kind": "image", "markdown": "等待插图" }
+                ],
+                "edges": [
+                    { "from": "overview", "to": "code", "label": "实现" }
+                ],
+                "frees": [
+                    { "key": "zone_a", "kind": "frame", "title": "核心区", "style": "sky", "wrap_nodes": ["overview"] }
+                ],
+                "lock_groups": [
+                    ["zone_a", "overview"]
+                ],
+                "steps": [["overview"], ["code"], ["pic"], ["overview"]]
+            }),
+        );
+        assert_eq!(created["step_count"], 4);
+        assert!(created["free_key_to_id"]["zone_a"].is_string());
+
+        let overview_id = created["key_to_id"]["overview"].as_str().unwrap().to_string();
+        let code_id = created["key_to_id"]["code"].as_str().unwrap().to_string();
+        let pic_id = created["key_to_id"]["pic"].as_str().unwrap().to_string();
+        let frame_id = created["free_key_to_id"]["zone_a"].as_str().unwrap().to_string();
+
+        // 3. inspect_board compact vs include_full_content=true
+        let compact = call_tool_json("inspect_board", json!({ "path": board_path.to_string_lossy() }));
+        assert!(compact["nodes"][0].get("markdown").is_none());
+        assert!(compact["nodes"][0]["group_id"].is_string());
+        assert_eq!(compact["nodes"][0]["group_id"], compact["frees"][0]["group_id"]);
+        let edge_id = compact["edges"][0]["id"].as_str().unwrap().to_string();
+
+        let full = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        assert_eq!(full["nodes"][0]["markdown"].as_str().unwrap(), long_md);
+        assert!(full["nodes"][1]["code"].as_str().unwrap().contains("println!"));
+        assert_eq!(full["nodes"][1]["file"], "main.rs");
+        assert_eq!(full["nodes"][1]["line_numbers"], true);
+        assert_eq!(full["edges"][0]["from_side"], "auto");
+
+        // 4. edit_board: update_frees + update_edges + update_nodes.image_path + unlock_items + revisit set_steps
+        let edited = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "update_nodes": [
+                    { "id": pic_id, "image_path": jpg_path.to_string_lossy(), "markdown": "已插图" }
+                ],
+                "update_edges": [
+                    { "id": edge_id, "label": "深入源码", "from_side": "right", "to_side": "left" }
+                ],
+                "update_frees": [
+                    { "id": frame_id, "title": "总览分区", "style": "sage" }
+                ],
+                "unlock_items": [frame_id],
+                "set_steps": [[overview_id], [code_id, pic_id], [overview_id]]
+            }),
+        );
+        assert_eq!(edited["step_count"], 3, "set_steps must preserve revisit occurrence");
+
+        let after_edit = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        assert_eq!(after_edit["steps"].as_array().unwrap().len(), 3);
+        assert_eq!(after_edit["steps"][0][0], overview_id);
+        assert_eq!(after_edit["steps"][2][0], overview_id);
+        assert_eq!(after_edit["edges"][0]["label"], "深入源码");
+        assert_eq!(after_edit["edges"][0]["from_side"], "right");
+        assert_eq!(after_edit["edges"][0]["to_side"], "left");
+        assert_eq!(after_edit["frees"][0]["text"], "总览分区");
+        assert_eq!(after_edit["frees"][0]["style"], "sage");
+        // Unlocking one of 2 members must also prune the singleton group on the remaining member
+        assert!(after_edit["frees"][0].get("group_id").is_none());
+        assert!(after_edit["nodes"][0].get("group_id").is_none());
+        // Image card now has an embedded asset
+        assert!(after_edit["nodes"][2]["asset"].as_str().unwrap().starts_with("assets/"));
+
+        // 5. export_html with theme_mode: "dark"
+        let html_path = tmp_dir.join("dark.html");
+        let exported = call_tool_json(
+            "export_html",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "output_path": html_path.to_string_lossy(),
+                "include_signature": false,
+                "theme_mode": "dark"
+            }),
+        );
+        assert_eq!(exported["theme_mode"], "dark");
+        let html = fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("data-theme=\"dark\""));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

@@ -341,6 +341,8 @@ pub enum FloatingToolbarKind {
         count: usize,
         node_count: usize,
         is_locked: bool,
+        is_connected: bool,
+        is_same_step: bool,
     },
     Edge {
         edge_id: EdgeId,
@@ -687,6 +689,8 @@ pub fn render_floating_toolbar(
             count,
             node_count,
             is_locked,
+            is_connected,
+            is_same_step,
         } => {
             let on_align = Rc::new(cb.on_align);
             let on_dist = Rc::new(cb.on_distribute);
@@ -768,8 +772,18 @@ pub fn render_floating_toolbar(
             if node_count >= 2 {
                 bar = bar
                     .child(sep())
-                    .child(pill_btn("ftb-connect", ui_lang.tb_connect_l(), false, on_connect))
-                    .child(pill_btn("ftb-merge", ui_lang.tb_group_g(), false, on_merge));
+                    .child(pill_btn(
+                        "ftb-connect",
+                        ui_lang.tb_connect_l(),
+                        is_connected,
+                        on_connect,
+                    ))
+                    .child(pill_btn(
+                        "ftb-merge",
+                        ui_lang.tb_group_g(),
+                        is_same_step,
+                        on_merge,
+                    ));
             }
             if node_count >= 1 {
                 bar = bar.child(sep()).child(play_btn());

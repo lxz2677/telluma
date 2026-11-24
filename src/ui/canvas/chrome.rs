@@ -325,17 +325,30 @@ impl CanvasView {
                             }),
                         ));
                     } else if selected_nodes.len() >= 2 {
+                        let connect_targets = self.resolve_connect_targets();
+                        let is_connected = connect_targets.len() >= 2
+                            && are_nodes_connected_chain(self.store.board(), &connect_targets);
+                        let is_same_step =
+                            are_nodes_in_same_step(self.store.board(), &selected_nodes);
                         entries.push(MenuEntry::Separator);
                         entries.push(make_action(
                             "menu-connect-chain",
-                            lang.ctx_connect_in_order(),
+                            if is_connected {
+                                lang.ctx_disconnect_edges()
+                            } else {
+                                lang.ctx_connect_in_order()
+                            },
                             Some("L"),
                             false,
                             Box::new(|v, _, cx| v.connect_selected_nodes(cx)),
                         ));
                         entries.push(make_action(
                             "menu-merge-step",
-                            lang.ctx_combine_step(),
+                            if is_same_step {
+                                lang.ctx_unmerge_step()
+                            } else {
+                                lang.ctx_combine_step()
+                            },
                             Some("G"),
                             false,
                             Box::new(|v, _, cx| v.merge_selected_into_step(cx)),
@@ -554,12 +567,20 @@ impl CanvasView {
                     }
                 }
             } else {
-                let node_count = self.editor.selected_nodes().len();
+                let selected_nodes = self.editor.selected_nodes();
+                let node_count = selected_nodes.len();
                 let is_locked = selection_shared_group(board, &self.editor.selected).is_some();
+                let connect_targets = self.resolve_connect_targets();
+                let is_connected = connect_targets.len() >= 2
+                    && are_nodes_connected_chain(board, &connect_targets);
+                let is_same_step =
+                    node_count >= 2 && are_nodes_in_same_step(board, &selected_nodes);
                 FloatingToolbarKind::Multi {
                     count: self.editor.selected.len(),
                     node_count,
                     is_locked,
+                    is_connected,
+                    is_same_step,
                 }
             };
             (bounds, kind)

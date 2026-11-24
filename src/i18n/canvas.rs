@@ -640,6 +640,19 @@ impl Lang {
         }
     }
 
+    pub fn toast_disconnected_edges(self, count: usize) -> String {
+        match self {
+            Self::Zh => format!("已取消 {count} 条连线"),
+            Self::En => {
+                if count == 1 {
+                    "Removed 1 link".to_string()
+                } else {
+                    format!("Removed {count} links")
+                }
+            }
+        }
+    }
+
     pub const fn toast_group_need_two(self) -> &'static str {
         match self {
             Self::Zh => "先按住 ⇧ 选中两个以上节点，再按 G",
@@ -651,6 +664,13 @@ impl Lang {
         match self {
             Self::Zh => "已合成一步，播放时同时出现",
             Self::En => "Combined into one step — reveals together",
+        }
+    }
+
+    pub const fn toast_unmerged_step(self) -> &'static str {
+        match self {
+            Self::Zh => "已取消合步，拆为独立步骤",
+            Self::En => "Split into separate steps",
         }
     }
 
@@ -1001,10 +1021,24 @@ impl Lang {
         }
     }
 
+    pub const fn ctx_disconnect_edges(self) -> &'static str {
+        match self {
+            Self::Zh => "取消连线",
+            Self::En => "Remove Links",
+        }
+    }
+
     pub const fn ctx_combine_step(self) -> &'static str {
         match self {
             Self::Zh => "合成一步",
             Self::En => "Combine into One Step",
+        }
+    }
+
+    pub const fn ctx_unmerge_step(self) -> &'static str {
+        match self {
+            Self::Zh => "取消合步",
+            Self::En => "Split into Separate Steps",
         }
     }
 

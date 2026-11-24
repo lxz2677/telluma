@@ -11,7 +11,7 @@ description: >-
 
 Telluma is an infinite-canvas presentation tool built for walkthroughs, teaching, and live talks: cards are arranged spatially on a canvas, connected by smooth Bézier arrows, and revealed smoothly in playback `steps` with animated camera flights.
 
-Your job is to use the **Telluma MCP tools** to produce **clear, restrained, visually refined** standard `.telluma` boards. Never hand-craft `.telluma` ZIP archives or internal `document.json` files directly.
+Your job is to use the **Telluma MCP tools** to produce **clear, natural, visually restrained** standard `.telluma` boards. Never hand-craft `.telluma` ZIP archives or internal `document.json` files directly.
 
 > **Content Language**: Write all card titles, body text, edge labels, and frame titles in the **same language the user is speaking** (e.g., Chinese if the user writes in Chinese, English if in English).
 
@@ -20,15 +20,17 @@ Your job is to use the **Telluma MCP tools** to produce **clear, restrained, vis
 ## Standard 4-Step Workflow
 
 ### 1. Discover Live Capabilities First (`list_templates`)
-Always call `list_templates` before creating your first board in a session. Read the live template definitions, card styles (`card_styles`), node kinds, supported code languages, Markdown syntax, and `layout_modes` from the response instead of guessing style IDs from memory.
+Always call `list_templates` before creating your first board in a session. Read the live template definitions, card styles (`card_styles`), frame styles (`frame_styles`), node kinds, supported code languages, Markdown syntax, and `layout_modes` from the response instead of guessing style IDs from memory.
 
-### 2. Plan the Narrative Arc, Layout, and Pacing
-- Classic 5-beat teaching arc:
-  **Opening Hook (`size: "l"`) → Core Problem / Tension → Structured Breakdown (parallel cards grouped into one step + optional `frame`) → Core Mechanism / Short Code Example → Summary & Takeaway**.
+### 2. Plan the Narrative Shape, Layout, and Pacing
+- **Match the topic's natural shape—don't force a rigid 5-step template**:
+  - A debugging story can open on the real symptom and trace backward to root cause.
+  - A trade-off or architecture decision can jump straight into a crisp 2-column contrast.
+  - A codebase or system walkthrough can anchor on a central architecture card, dive into modules, and **revisit** the overview to tie everything together.
 - Choose `layout` intentionally to match both the content shape and Telluma's **16:9 widescreen** playback viewport:
-  - `flow_vertical`: Top-to-bottom progression where cards inside a multi-card step sit **side-by-side horizontally**—strongly recommended whenever the deck has multi-card comparison/branch/parallel-module steps (2–3 rich cards revealed together), as well as layered architectures and top-down decompositions, because side-by-side cards fill the 16:9 screen much larger and keep arrows non-crossing.
-  - `flow_horizontal` *(default)*: Left-to-right progression—best for workflows, tutorials, timelines, and causal chains made mostly of single-card steps (or very compact 2-card steps). Avoid stacking tall 4+ bullet cards vertically in one step under `flow_horizontal`, or split them into sequential steps / switch to `flow_vertical`.
-  - `radial`: **360° center-outward diffusion**—Step 0 sits dead-center at `(0, 0)` and subsequent steps radiate clockwise around an ellipse with automatic collision avoidance and 16:9-optimal multi-card packing. Best for "one core concept with N pillars / perspectives / comparisons / feature overview".
+  - `flow_vertical`: Top-to-bottom progression where cards inside a multi-card step sit **side-by-side horizontally**—strongly recommended whenever the deck has multi-card comparison/branch/parallel-module steps (2–3 cards revealed together), layered architectures, or top-down decompositions, because side-by-side cards fill 16:9 much larger and keep arrows clean.
+  - `flow_horizontal` *(default)*: Left-to-right progression—best for workflows, timelines, and causal chains made mostly of single-card steps (or very compact 2-card steps). Avoid stacking tall multi-bullet cards vertically in one step under `flow_horizontal`; split them into sequential steps or switch to `flow_vertical`.
+  - `radial`: **360° center-outward diffusion**—Step 0 sits dead-center at `(0, 0)` and subsequent steps radiate clockwise with automatic collision avoidance. Best for "one core concept with N pillars / perspectives / feature overview".
   - `manual`: Only when the user explicitly requests exact coordinates or fine-grained manual positioning.
 
 ### 3. Choose the Save Path Deliberately (`create_board`)
@@ -38,54 +40,71 @@ You control the exact output file location via the `path` parameter (parent dire
 3. **Global fallback**: Only when there is no active project workspace, default to `~/Documents/<descriptive-topic-name>.telluma`.
 
 When calling `create_board`:
-- Assign short semantic `key` identifiers (e.g., `"intro"`, `"brain"`, `"code_loop"`) to wire `edges`, `frees`, and `steps`.
+- Assign short semantic `key` identifiers (e.g., `"intro"`, `"loop"`, `"tradeoff"`) to wire `edges`, `frees`, `lock_groups`, and `steps`.
 - Omit `x` and `y` unless using `manual` layout—Telluma measures real CoreText heights on macOS and guarantees zero card overlap.
-- Use `wrap_nodes: ["key1", "key2"]` on `frame` elements so Telluma automatically wraps the group tightly, and optionally set `style` (`default`, `sage`, `sky`, `rose`, `lavender`) to distinguish thematic zones cleanly.
+- Use `wrap_nodes: ["key1", "key2"]` on `frame` elements so Telluma wraps the group tightly, and optionally set `style` (`default`, `sage`, `sky`, `rose`, `lavender`) to separate major zones calmly.
 - Use `above_node` / `below_node` on `label` elements and `around_node` on `ellipse` elements for automatic anchoring.
+- Optionally give a `free` element a `key` and pass `lock_groups: [["zone_key", "card_a", "card_b"]]` when you want a frame or annotation locked to its cards so the user drags them as one unit.
 
-### 4. Deliver, Open, or Export
-- After `create_board`, call `open_in_telluma` if the user wants to review, tweak, or rehearse in the desktop Telluma app.
-- If the user wants a standalone shareable deck for any browser/tablet/phone, call `export_html` (save the `.html` next to the `.telluma` file unless the user specifies another `output_path`).
+### 4. Deliver, Live-Iterate, or Export
+- **Live hot-reload (`open_in_telluma`)**: Call `open_in_telluma` after creating or updating a board when the user wants to view, tweak, or rehearse in desktop Telluma. If that `.telluma` file is **already open** in Telluma, the app automatically hot-reloads the updated board in place (as a single `⌘Z`-undoable step)—so prefer editing the same `.telluma` path in place rather than spawning `v2`/`v3` duplicates.
+- **Standalone HTML (`export_html`)**: If the user wants a shareable single-file deck for any browser/tablet/phone, call `export_html` (saved next to the `.telluma` file unless `output_path` is given). Optionally pass `theme_mode` (`"auto"` default to follow the viewer's OS theme, `"light"`, or `"dark"`).
 
 ### Finding & Editing an Existing Board
-- If the user refers to a recent or existing Telluma board without providing a full file path, **always call `list_recent_boards` first** (with optional `query` filter) instead of scanning the filesystem.
-- Before modifying any board, call `inspect_board` to read existing node UUIDs, text previews, edges, and `steps`. Then apply incremental changes with `edit_board`. If additions/deletions disturb spacing, pass `relayout` in `edit_board` or call `relayout_board`.
+- If the user refers to a recent or existing Telluma board without giving a full file path, **always call `list_recent_boards` first** (with optional `query` filter) instead of scanning the filesystem.
+- Call `inspect_board` before making edits. For structural checks, default compact mode suffices; **pass `include_full_content: true`** whenever you need exact untruncated `markdown`, `code`, `file`, `line_numbers`, `group_id`, or edge `from_side`/`to_side` before modifying copy or code.
+- Apply incremental changes with `edit_board`—it supports `add_nodes`, `update_nodes` (including `image_path` replacement), `delete_nodes`, `add_edges`, `update_edges` (`label`/`from_side`/`to_side`), `delete_edges`, `add_frees`, `update_frees` (frame `title`/`style`, label `text`, bounds), `delete_frees`, `lock_groups`, `unlock_items`, and `set_steps` (preserving revisit steps). Pass `relayout` or call `relayout_board` if additions/deletions disturb spacing.
 
 ---
 
-## Visual & Information Density Rules
+## Anti-AI-Template Writing & Visual Density Rules
 
-### 1. One Idea Per Card—No Walls of Text
-- Keep each `text` card to **1 main heading + 3–4 crisp bullets** (aim for ≤ 20 Chinese characters or ≤ 12 English words per bullet).
-- Never dump an entire article into one card; split dense topics into paced cards that audiences can scan in 2–3 seconds.
-- Aim for **6–12 cards across 5–9 playback steps** for a typical explanation (scale proportionally for deeper topics).
+### 1. Vary Rhythm—Never Clone One Skeleton Across Every Card
+- **Do not** stamp `> Eyebrow + # H1 + 3–4 bullets` onto every single card. That uniform rhythm screams "AI slide deck".
+- Mix card shapes so the audience's eye gets real pacing and contrast:
+  - **Punchy thesis / metric card**: just `# One crisp takeaway` + 1 short supporting sentence (or a single highlighted number)—no bullets needed.
+  - **Minimal comparison table**: 2–3 columns, 2–4 short rows for direct A-vs-B contrast.
+  - **Focused code card**: 5–12 lines that prove the mechanism, paired with a plain spoken takeaway card or short sticky note.
+  - **Tight bullet card**: 1 heading + 2–4 short lines when listing genuine parallel points.
+- Use `> eyebrow` **sparingly**—only at real section turns or role changes, not as mechanical step numbering on every card.
 
-### 2. Use Card Types & Extended Markdown Purposefully
-- `text` cards support: `> eyebrow tag`, `# H1`, `## H2`, `### H3`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, 2-level lists (`- ` / `  - ` bullet list, `1. ` / `  1. ` ordered list, `- [ ]` / `  - [x]` checklist—nested items indented by 2 spaces or a Tab, freely mixable across levels), `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
-  - Use `> eyebrow` to signal role or phase (e.g., `> Problem`, `> Step 1`, `> Architecture`).
-  - Use `==highlight==` sparingly on the single most important phrase (3–5 words).
+### 2. Write Like a Human Speaker, Not a Brochure
+- **Ban robotic bullet templates**: Avoid repeating `**Bold Keyword**: full explanatory sentence` across every bullet. Write direct, varied phrases a presenter would actually say out loud.
+- **Cut hollow buzzwords**: Avoid generic filler ("赋能 / 闭环 / 全面升级 / 降本增效 / 深度解析", "seamlessly / leverage / empower / paradigm shift"). Replace abstractions with concrete nouns, real trade-offs, exact numbers, or specific system behavior.
+- **One idea per card**: Keep every card scannable in 2–3 seconds (aim for ≤ 20 Chinese characters or ≤ 12 English words per bullet; scale total card count naturally to the topic rather than padding or cramming).
+
+### 3. Use Card Types & Extended Markdown Purposefully
+- `text` cards support: `> eyebrow`, `# H1`, `## H2`, `### H3`, `---` divider, `| Col A | Col B |` + `| --- | ---: |` minimalist pipe tables, 2-level lists (`- ` / `  - `, `1. ` / `  1. `, `- [ ]` / `  - [x]` indented by 2 spaces or a Tab, freely mixable), `**bold**`, `*italic*`, `~~strikethrough~~`, `==highlight==`, `` `inline code` ``, `[label](https://...)` links, and bare `https://...` URLs.
+  - Bare `https://...` URLs and Markdown links render cleanly as clickable compact pill badges—great for citing docs, repos, papers, or demos without ugly URL walls.
+  - Use `==highlight==` sparingly on the single phrase that matters most (3–5 words).
   - Use `~~old approach~~` beside the new approach for instant contrast.
-- `sticky` cards: Great for opening questions, sharp quotes, or callout insights (use 1–2 per board).
-- `code` cards: Keep to **5–12 focused lines** that prove the point. Always set `title`, `file`, and an accurate `lang` (`python`, `typescript`, `javascript`, `rust`, `shell`, `json`).
-- `image` cards: If the user supplies a local image file, pass `image_path` so Telluma embeds it cleanly inside the `.telluma` archive.
+- `sticky` cards: Sharp questions, memorable quotes, or side-channel callouts (1–2 per board).
+- `code` cards: Keep to **5–12 focused lines** with accurate `lang` (`python`, `typescript`, `javascript`, `rust`, `shell`, `json`), `title`, and `file`.
+- `image` cards: Pass `image_path` to embed local images cleanly inside `.telluma` (and `edit_board.update_nodes.image_path` to swap images later).
 
-### 3. Restrained Color Semantics (Verify via `list_templates`)
-For the built-in `beige` template's 9-color paper palette:
-- Opening / cover card: `soft` + `size: "l"`.
-- Guiding question / takeaway note: `sticky`.
-- Standard content cards: `default` (clean white).
-- Turning point / climax / summary: `dark` or `accent` (**limit `accent` to 1–2 cards per board** so it stays a true focal point).
-- Low-saturation semantic accents (use only when grouping/contrasting meaningfully—avoid rainbow clutter):
-  - `sage` (green): pros, success, outputs, recommendations;
-  - `sky` (blue): system modules, architecture, definitions;
-  - `rose` (red): risks, bottlenecks, errors, counterexamples;
-  - `lavender` (purple): AI, prompts, mental models, external tools.
+### 4. Restrained Color Semantics (Cards & Frames)
+For the built-in `beige` template (always verify via `list_templates`):
+- **Cards (`card_styles`)**:
+  - Opening / cover card: `soft` + `size: "l"`.
+  - Guiding question / takeaway note: `sticky`.
+  - Standard content cards: `default` (clean white—should remain the majority of cards).
+  - Turning point / climax / key conclusion: `dark` or `accent` (**limit `accent` to 1–2 cards per board** so it stays a genuine focal point).
+  - Low-saturation semantic accents (use only when contrasting meaningfully—avoid rainbow clutter):
+    - `sage`: pros, success, outputs, recommended path;
+    - `sky`: system modules, architecture, definitions;
+    - `rose`: risks, bottlenecks, errors, counterexamples;
+    - `lavender`: AI, prompts, mental models, external tools.
+- **Semantic Grouping Frames (`frame_styles`)**:
+  - Keep `default` (warm beige) as the calm baseline for neutral grouping.
+  - Use `sage`, `sky`, `rose`, `lavender` selectively to separate **2–3 major thematic zones** (e.g., Input vs. Core Engine vs. Pitfalls).
+  - Do not wrap every single card in a frame, and prefer neutral `default` white cards inside tinted frames so colors stay calm and legible.
 
-### 4. Meaningful Edges & Step Pacing
-- Connect cards only to show **causality, flow, or decomposition**—never create a spiderweb of redundant arrows.
+### 5. Meaningful Edges, Parallel Steps & Revisit Steps
+- Connect cards only to show **causality, data flow, or decomposition**—never create a spiderweb of redundant arrows.
 - Keep edge `label` short (1–4 words, e.g., `"triggers"`, `"feeds into"`, `"vs"`). Leave obvious transitions unlabeled.
-- **Reveal parallel cards together**: When 2–3 sibling cards represent parallel modules or a side-by-side comparison, place them in the same sub-array of `steps` (and optionally wrap them with a `frame` via `wrap_nodes`) so Telluma reveals them together in one balanced viewport.
+- **Reveal parallel cards together**: Place 2–3 sibling cards (parallel modules or direct A-vs-B contrast) in the same sub-array of `steps`, optionally wrapped by a `frame`, so Telluma frames them together in one balanced viewport.
+- **Revisit Steps (Refocus without re-hiding)**: A card key can intentionally appear again in a later `steps` entry (both in `create_board` and `edit_board.set_steps`). Telluma smoothly glides the camera back to refocus on that already-revealed card without hiding or re-animating it—ideal for **"overview map → deep dive into modules → revisit overview to connect the whole picture"**.
 
-### 5. Step Names, Chapters & Top Progress Bar
-- **`step_names`** *(optional)*: Pass concise readable names aligned with `steps` (e.g., `["Problem", "KV Cache", "Benchmark"]`). These appear only inside Telluma's Play Order editor panel to make editing/reordering clear—they never clutter the playback screen.
-- **`chapters` + `show_progress`**: For multi-part walkthroughs or video decks (typically 5+ steps), group contiguous steps into **3–5 short high-level `chapters`** (`[{ "title": "Background", "start_step": 0 }, { "title": "Core Idea", "start_step": 2 }, ...]`) and set `show_progress: true`. Telluma renders a restrained, template-styled segmented hairline progress bar at the top showing only the current chapter title (never duplicating step names or slide counters), synced 1:1 to offline HTML exports. For short 2–4 step boards, leave `show_progress: false`.
+### 6. Step Names, Chapters & Top Progress Bar
+- **`step_names`** *(optional)*: Pass concise readable names aligned with `steps` (e.g., `["Symptom", "KV Cache", "Benchmark"]`). These appear only inside Telluma's Play Order editor panel to make reordering effortless—they never clutter the playback screen.
+- **`chapters` + `show_progress`**: For multi-part walkthroughs or video decks (typically 5+ steps), group contiguous steps into **3–5 short high-level `chapters`** (`[{ "title": "Background", "start_step": 0 }, { "title": "Core Idea", "start_step": 2 }, ...]`) and set `show_progress: true`. Telluma renders a restrained segmented hairline progress bar at the top showing only the current chapter title, synced 1:1 to offline HTML exports. For short 2–4 step boards, leave `show_progress: false`.
