@@ -1269,6 +1269,10 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
         .get("include_signature")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let include_notes = args
+        .get("include_notes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let open_in_browser = args
         .get("open_in_browser")
         .and_then(Value::as_bool)
@@ -1300,6 +1304,7 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
         accent_css: "#007AFF".to_string(),
         lang,
         theme_mode,
+        include_notes,
     };
     write_board_html(&out_path, &archive.board, &archive.assets, &options)
         .map_err(|e| format!("导出 HTML 失败: {e}"))?;
@@ -1312,6 +1317,7 @@ pub(super) fn tool_export_html(args: Value) -> Result<Value, String> {
         "ok": true,
         "source_path": src_path.to_string_lossy(),
         "output_path": out_path.to_string_lossy(),
+        "included_notes": include_notes && archive.board.has_any_notes(),
         "theme_mode": match theme_mode {
             None => "auto",
             Some(ThemeMode::Light) => "light",

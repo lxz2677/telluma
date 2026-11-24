@@ -129,6 +129,7 @@
   window.addEventListener('message', (ev) => {
     const msg = ev && ev.data;
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'telluma-presenter') return;
     if (msg.type && msg.type !== 'telluma-theme') return;
     const t = parseThemeVal(msg.theme);
     if (!t) return;
@@ -140,6 +141,410 @@
       applyTheme(t === 'dark');
     }
   });
+
+  // =========================================================================
+  // 离线双屏演讲者视图（#presenter）— 通过 postMessage 100% 兼容本地 file:// 打开
+  // =========================================================================
+  if (location.hash === '#presenter') {
+    bootPresenterWindow();
+    return;
+  }
+
+  function bootPresenterWindow() {
+    document.documentElement.classList.add('presenter-mode');
+    const stage = document.getElementById('stage');
+    if (stage) stage.style.display = 'none';
+
+    const ui = DATA.presenter_ui || {};
+    const totalSteps = DATA.steps.length;
+    document.title = (ui.title || 'Presenter View') + ' — ' + (DATA.title || document.title);
+
+    const nodeById = new Map();
+    for (const n of DATA.nodes) nodeById.set(n.id, n);
+
+    const state = {
+      step: 0,
+      overview: false,
+      endingOverview: false,
+      previewAll: false,
+      fontSize: 20,
+      timerRunning: true,
+      timerAccumSec: 0,
+      timerStartedAt: performance.now(),
+      connected: Boolean(window.opener && !window.opener.closed),
+    };
+
+    const shell = document.createElement('div');
+    shell.id = 'presenter-shell';
+    shell.innerHTML =
+      '<div class="pres-topbar">' +
+        '<div class="pres-left-meta">' +
+          '<span id="pres-step-pill" class="pres-step-pill">01 / 01</span>' +
+          '<span id="pres-chapter-pill" class="pres-chapter-pill" style="display:none"></span>' +
+          '<span id="pres-overview-pill" class="pres-overview-pill" style="display:none"></span>' +
+          '<span id="pres-step-title" class="pres-step-title"></span>' +
+        '</div>' +
+        '<div class="pres-controls-right">' +
+          '<div class="pres-group">' +
+            '<span id="pres-timer" class="pres-timer-val">00:00</span>' +
+            '<button id="pres-timer-toggle" class="pres-icon-btn" type="button" title="Pause / Resume">⏸</button>' +
+            '<button id="pres-timer-reset" class="pres-icon-btn" type="button" title="Reset">↺</button>' +
+          '</div>' +
+          '<div class="pres-group">' +
+            '<button id="pres-font-dec" class="pres-icon-btn" type="button">A-</button>' +
+            '<button id="pres-font-inc" class="pres-icon-btn" type="button">A+</button>' +
+          '</div>' +
+          '<div class="pres-group">' +
+            '<button id="pres-theme-btn" class="pres-icon-btn" type="button"></button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pres-body">' +
+        '<div class="pres-previews">' +
+          '<div class="pres-preview-block">' +
+            '<div class="pres-preview-head"><span id="pres-cur-label"></span></div>' +
+            '<div id="pres-cur-box" class="pres-stage-box current"><div id="pres-cur-world" class="pres-mini-world"></div></div>' +
+          '</div>' +
+          '<div class="pres-preview-block">' +
+            '<div class="pres-preview-head"><span id="pres-next-label"></span><span id="pres-next-sub" class="pres-preview-sub"></span></div>' +
+            '<div id="pres-next-box" class="pres-stage-box next-clickable"><div id="pres-next-world" class="pres-mini-world"></div><div id="pres-next-empty" class="pres-stage-empty" style="display:none"></div></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="pres-notes-pane">' +
+          '<div class="pres-notes-head"><span id="pres-notes-label"></span><span id="pres-font-readout" class="pres-font-readout">20px</span></div>' +
+          '<div id="pres-notes-scroll" class="pres-notes-scroll"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pres-footer">' +
+        '<div id="pres-hint" class="pres-hint"></div>' +
+        '<div class="pres-nav">' +
+          '<button id="pres-prev" class="pres-nav-btn" type="button"></button>' +
+          '<button id="pres-overview" class="pres-nav-btn" type="button"></button>' +
+          '<button id="pres-next" class="pres-nav-btn primary" type="button"></button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(shell);
+
+    const stepPillEl = document.getElementById('pres-step-pill');
+    const chapterPillEl = document.getElementById('pres-chapter-pill');
+    const overviewPillEl = document.getElementById('pres-overview-pill');
+    const stepTitleEl = document.getElementById('pres-step-title');
+    const timerEl = document.getElementById('pres-timer');
+    const timerToggleBtn = document.getElementById('pres-timer-toggle');
+    const timerResetBtn = document.getElementById('pres-timer-reset');
+    const fontDecBtn = document.getElementById('pres-font-dec');
+    const fontIncBtn = document.getElementById('pres-font-inc');
+    const themeBtn = document.getElementById('pres-theme-btn');
+    const curBoxEl = document.getElementById('pres-cur-box');
+    const curWorldEl = document.getElementById('pres-cur-world');
+    const nextBoxEl = document.getElementById('pres-next-box');
+    const nextWorldEl = document.getElementById('pres-next-world');
+    const nextEmptyEl = document.getElementById('pres-next-empty');
+    const nextSubEl = document.getElementById('pres-next-sub');
+    const notesScrollEl = document.getElementById('pres-notes-scroll');
+    const fontReadoutEl = document.getElementById('pres-font-readout');
+    const hintEl = document.getElementById('pres-hint');
+    const prevBtn = document.getElementById('pres-prev');
+    const overviewBtn = document.getElementById('pres-overview');
+    const nextBtn = document.getElementById('pres-next');
+
+    document.getElementById('pres-cur-label').textContent = ui.current || 'Current';
+    document.getElementById('pres-next-label').textContent = ui.up_next || 'Up Next';
+    document.getElementById('pres-notes-label').textContent = ui.notes || 'Speaker Notes';
+    overviewPillEl.textContent = ui.overview || 'Overview';
+    prevBtn.textContent = '‹';
+    prevBtn.title = ui.prev || 'Previous';
+    overviewBtn.textContent = ui.overview || 'Overview';
+    nextBtn.textContent = '›';
+    nextBtn.title = ui.next || 'Next';
+    themeBtn.title = ui.theme || 'Theme';
+
+    function updateThemeBtnIcon() {
+      themeBtn.textContent = isDark ? '☀' : '☾';
+    }
+    updateThemeBtnIcon();
+    themeRenderHook = () => {
+      updateThemeBtnIcon();
+    };
+
+    function formatElapsed(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      const pad = (v) => String(v).padStart(2, '0');
+      return h > 0 ? h + ':' + pad(m) + ':' + pad(r) : pad(m) + ':' + pad(r);
+    }
+
+    function currentElapsedSec() {
+      if (!state.timerRunning) return state.timerAccumSec;
+      return state.timerAccumSec + (performance.now() - state.timerStartedAt) / 1000;
+    }
+
+    function updateTimerUI() {
+      timerEl.textContent = formatElapsed(currentElapsedSec());
+      timerEl.classList.toggle('paused', !state.timerRunning);
+      timerToggleBtn.textContent = state.timerRunning ? '⏸' : '▶';
+    }
+
+    setInterval(() => {
+      if (state.timerRunning) updateTimerUI();
+    }, 500);
+
+    function findChapterTitle(stepIdx) {
+      if (!Array.isArray(DATA.chapters)) return '';
+      for (const ch of DATA.chapters) {
+        if (stepIdx >= ch.start_step && stepIdx <= ch.end_step) return ch.title || '';
+      }
+      return '';
+    }
+
+    function collectNodesForPreview(stepIdx, isOverview) {
+      const ids = [];
+      const seen = new Set();
+      if (isOverview) {
+        const upto = Math.min(stepIdx, totalSteps - 1);
+        for (let i = 0; i <= upto; i++) {
+          for (const nid of (DATA.steps[i] || [])) {
+            if (!seen.has(nid)) { seen.add(nid); ids.push(nid); }
+          }
+        }
+      } else {
+        for (const nid of (DATA.steps[stepIdx] || [])) {
+          if (!seen.has(nid)) { seen.add(nid); ids.push(nid); }
+        }
+      }
+      return ids.map((id) => nodeById.get(id)).filter(Boolean);
+    }
+
+    function renderMiniStage(boxEl, worldEl, nodes, highlightCurrent) {
+      worldEl.innerHTML = '';
+      if (!nodes.length) return;
+      const boxW = Math.max(160, boxEl.clientWidth || 320);
+      const boxH = Math.max(90, boxEl.clientHeight || 180);
+
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const n of nodes) {
+        const el = document.createElement('div');
+        el.className = 'card-node ' + (n.kind === 'code' ? 'card-code' : ('style-' + n.style)) + (highlightCurrent ? ' is-current' : '');
+        el.style.left = n.x + 'px';
+        el.style.top = n.y + 'px';
+        el.style.width = n.w + 'px';
+        el.style.minHeight = n.min_h + 'px';
+        el.style.borderRadius = n.radius + 'px';
+        el.style.opacity = '1';
+        el.style.transform = n.rotation ? ('rotate(' + n.rotation + 'deg)') : 'none';
+        el.innerHTML = n.html;
+        worldEl.appendChild(el);
+        const h = Math.max(n.min_h || 80, el.offsetHeight || n.min_h || 120);
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, n.x + n.w);
+        maxY = Math.max(maxY, n.y + h);
+      }
+
+      const bw = Math.max(1, maxX - minX);
+      const bh = Math.max(1, maxY - minY);
+      const pad = 16;
+      const scale = Math.min((boxW - pad * 2) / bw, (boxH - pad * 2) / bh, 1.0);
+      const tx = (boxW - bw * scale) * 0.5 - minX * scale;
+      const ty = (boxH - bh * scale) * 0.5 - minY * scale;
+      worldEl.style.transform = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(' + scale.toFixed(4) + ')';
+    }
+
+    function renderPresenter() {
+      const idx = Math.max(0, Math.min(state.step, Math.max(0, totalSteps - 1)));
+      const pad2 = (v) => String(v).padStart(2, '0');
+      stepPillEl.textContent = pad2(idx + 1) + ' / ' + pad2(Math.max(1, totalSteps));
+
+      const chTitle = findChapterTitle(idx);
+      if (chTitle) {
+        chapterPillEl.textContent = chTitle;
+        chapterPillEl.style.display = '';
+      } else {
+        chapterPillEl.style.display = 'none';
+      }
+
+      overviewPillEl.style.display = (state.overview && !state.endingOverview) ? '' : 'none';
+
+      const stepTitle = state.endingOverview
+        ? (ui.ending_overview || 'Ending Overview')
+        : ((DATA.step_titles && DATA.step_titles[idx]) || DATA.title || '');
+      stepTitleEl.textContent = stepTitle;
+
+      // Current live mini preview
+      const curNodes = collectNodesForPreview(idx, state.overview || state.endingOverview);
+      renderMiniStage(curBoxEl, curWorldEl, curNodes, !state.overview && !state.endingOverview);
+
+      // Next live mini preview
+      if (state.endingOverview || totalSteps === 0) {
+        nextWorldEl.innerHTML = '';
+        nextEmptyEl.textContent = ui.end_of_deck || 'End of presentation';
+        nextEmptyEl.style.display = 'flex';
+        nextSubEl.textContent = '';
+        nextBoxEl.classList.remove('next-clickable');
+      } else if (idx + 1 < totalSteps) {
+        nextEmptyEl.style.display = 'none';
+        nextBoxEl.classList.add('next-clickable');
+        nextSubEl.textContent = (DATA.step_titles && DATA.step_titles[idx + 1]) || '';
+        renderMiniStage(nextBoxEl, nextWorldEl, collectNodesForPreview(idx + 1, false), true);
+      } else {
+        nextEmptyEl.style.display = 'none';
+        nextBoxEl.classList.add('next-clickable');
+        nextSubEl.textContent = ui.ending_overview || 'Ending Overview';
+        renderMiniStage(nextBoxEl, nextWorldEl, collectNodesForPreview(totalSteps - 1, true), false);
+      }
+
+      // Speaker notes
+      notesScrollEl.innerHTML = '';
+      fontReadoutEl.textContent = state.fontSize + 'px';
+      const note = state.endingOverview
+        ? ''
+        : ((Array.isArray(DATA.step_notes) && DATA.step_notes[idx]) ? String(DATA.step_notes[idx]).trim() : '');
+      if (state.endingOverview) {
+        const empty = document.createElement('div');
+        empty.className = 'pres-note-empty';
+        empty.textContent = ui.ending_overview || 'Ending Overview';
+        notesScrollEl.appendChild(empty);
+      } else if (!note) {
+        const empty = document.createElement('div');
+        empty.className = 'pres-note-empty';
+        empty.textContent = ui.empty_note || 'No speaker notes for this step';
+        notesScrollEl.appendChild(empty);
+      } else {
+        for (const rawLine of note.split('\n')) {
+          const p = document.createElement('p');
+          p.className = 'pres-note-line';
+          p.style.fontSize = state.fontSize + 'px';
+          p.textContent = rawLine || '\u00A0';
+          notesScrollEl.appendChild(p);
+        }
+      }
+
+      prevBtn.disabled = (idx <= 0 && !state.overview && !state.endingOverview);
+      overviewBtn.classList.toggle('active', Boolean(state.overview));
+      hintEl.textContent = state.connected
+        ? '← / →  ·  Space  ·  F  ·  Home / End'
+        : (ui.standalone_hint || 'Standalone mode');
+    }
+
+    function sendCmd(cmd) {
+      if (window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage({ type: 'telluma-presenter', kind: 'cmd', cmd }, '*');
+          return;
+        } catch (_e) {}
+      }
+      // 独立打开（无主窗连接）时仍保持本地可用
+      state.connected = false;
+      if (cmd === 'next') {
+        if (state.overview) {
+          state.overview = false; state.endingOverview = false;
+        } else if (state.step + 1 < totalSteps) {
+          state.step += 1;
+        } else {
+          state.overview = true; state.endingOverview = true;
+        }
+      } else if (cmd === 'prev') {
+        if (state.overview) {
+          state.overview = false; state.endingOverview = false;
+        } else if (state.step > 0) {
+          state.step -= 1;
+        }
+      } else if (cmd === 'overview') {
+        state.overview = !state.overview;
+        state.endingOverview = false;
+      } else if (cmd === 'home') {
+        state.step = 0; state.overview = false; state.endingOverview = false;
+      } else if (cmd === 'end') {
+        state.step = Math.max(0, totalSteps - 1); state.overview = false; state.endingOverview = false;
+      } else if (cmd === 'theme') {
+        manualTheme = isDark ? 'light' : 'dark';
+        applyTheme(manualTheme === 'dark');
+      }
+      renderPresenter();
+    }
+
+    window.addEventListener('message', (ev) => {
+      const msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object' || msg.type !== 'telluma-presenter') return;
+      if (msg.kind === 'state') {
+        state.connected = true;
+        if (typeof msg.step === 'number') state.step = msg.step;
+        state.overview = Boolean(msg.overview);
+        state.endingOverview = Boolean(msg.endingOverview);
+        state.previewAll = Boolean(msg.previewAll);
+        if (msg.theme === 'dark' || msg.theme === 'light') {
+          manualTheme = msg.theme;
+          applyTheme(msg.theme === 'dark');
+        }
+        renderPresenter();
+      }
+    });
+
+    timerToggleBtn.addEventListener('click', () => {
+      if (state.timerRunning) {
+        state.timerAccumSec = currentElapsedSec();
+        state.timerRunning = false;
+      } else {
+        state.timerStartedAt = performance.now();
+        state.timerRunning = true;
+      }
+      updateTimerUI();
+    });
+    timerResetBtn.addEventListener('click', () => {
+      state.timerAccumSec = 0;
+      state.timerStartedAt = performance.now();
+      updateTimerUI();
+    });
+    fontDecBtn.addEventListener('click', () => {
+      state.fontSize = Math.max(14, state.fontSize - 2);
+      renderPresenter();
+    });
+    fontIncBtn.addEventListener('click', () => {
+      state.fontSize = Math.min(34, state.fontSize + 2);
+      renderPresenter();
+    });
+    themeBtn.addEventListener('click', () => sendCmd('theme'));
+    prevBtn.addEventListener('click', () => sendCmd('prev'));
+    overviewBtn.addEventListener('click', () => sendCmd('overview'));
+    nextBtn.addEventListener('click', () => sendCmd('next'));
+    nextBoxEl.addEventListener('click', () => {
+      if (!state.endingOverview) sendCmd('next');
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      const k = ev.key;
+      if (k === 'ArrowRight' || k === 'ArrowDown' || k === ' ' || k === 'Enter' || k === 'PageDown') {
+        ev.preventDefault(); sendCmd('next');
+      } else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'Backspace' || k === 'PageUp') {
+        ev.preventDefault(); sendCmd('prev');
+      } else if (k === 'f' || k === 'F' || k === 'o' || k === 'O') {
+        ev.preventDefault(); sendCmd('overview');
+      } else if (k === 'Home') {
+        ev.preventDefault(); sendCmd('home');
+      } else if (k === 'End') {
+        ev.preventDefault(); sendCmd('end');
+      } else if (k === 'Escape') {
+        ev.preventDefault(); sendCmd('escape');
+      } else if (k === '+' || k === '=') {
+        ev.preventDefault(); state.fontSize = Math.min(34, state.fontSize + 2); renderPresenter();
+      } else if (k === '-' || k === '_') {
+        ev.preventDefault(); state.fontSize = Math.max(14, state.fontSize - 2); renderPresenter();
+      }
+    });
+
+    window.addEventListener('resize', () => renderPresenter());
+
+    updateTimerUI();
+    renderPresenter();
+    if (window.opener && !window.opener.closed) {
+      try {
+        window.opener.postMessage({ type: 'telluma-presenter', kind: 'ready' }, '*');
+      } catch (_e) {}
+    }
+  }
 
   const MIN_ZOOM = 0.1;
   const MAX_ZOOM = 3.0;
@@ -1409,8 +1814,119 @@
     animateCamTo(targetCamera(), now);
     updateHudControls();
     updateChapterProgress();
+    pushPresenterState();
     scheduleFrame();
   }
+
+  // --- 主窗口 ⇄ 离线双屏演讲者副窗（#presenter）postMessage 双向同步 ---
+  const hudPresenterBtn = document.getElementById('hud-presenter');
+  let presenterWin = null;
+
+  function isPresenterOpen() {
+    return Boolean(presenterWin && !presenterWin.closed);
+  }
+
+  function updatePresenterBtnState() {
+    if (hudPresenterBtn) hudPresenterBtn.classList.toggle('active', isPresenterOpen());
+  }
+
+  function pushPresenterState() {
+    if (!isPresenterOpen()) {
+      presenterWin = null;
+      updatePresenterBtnState();
+      return;
+    }
+    try {
+      presenterWin.postMessage({
+        type: 'telluma-presenter',
+        kind: 'state',
+        step: player.step,
+        overview: player.overview,
+        endingOverview: player.endingOverview,
+        previewAll: player.previewAll,
+        theme: isDark ? 'dark' : 'light',
+      }, '*');
+    } catch (_e) {}
+    updatePresenterBtnState();
+  }
+
+  function openOrTogglePresenter() {
+    if (isPresenterOpen()) {
+      try { presenterWin.focus(); } catch (_e) {}
+      pushPresenterState();
+      return;
+    }
+    const baseUrl = location.href.split('#')[0];
+    try {
+      presenterWin = window.open(
+        baseUrl + '#presenter',
+        'telluma-presenter',
+        'width=1040,height=680,resizable=yes,scrollbars=no'
+      );
+    } catch (_e) {
+      presenterWin = null;
+    }
+    updatePresenterBtnState();
+    if (isPresenterOpen()) {
+      setTimeout(pushPresenterState, 120);
+      setTimeout(pushPresenterState, 420);
+    }
+  }
+
+  if (hudPresenterBtn) {
+    hudPresenterBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ev.currentTarget.blur();
+      openOrTogglePresenter();
+    });
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev && ev.data;
+    if (!msg || typeof msg !== 'object' || msg.type !== 'telluma-presenter') return;
+    if (ev.source && ev.source !== window && (!presenterWin || presenterWin.closed)) {
+      presenterWin = ev.source;
+    }
+    if (msg.kind === 'ready') {
+      pushPresenterState();
+    } else if (msg.kind === 'cmd') {
+      if (msg.cmd === 'next') doNext();
+      else if (msg.cmd === 'prev') doPrev();
+      else if (msg.cmd === 'overview') doToggleOverview();
+      else if (msg.cmd === 'home') doHome();
+      else if (msg.cmd === 'end') doEnd();
+      else if (msg.cmd === 'escape') {
+        if (freeCamera) resetFreeCamera();
+        else if (player.overview || player.previewAll) {
+          if (!player.endingOverview || player.previewAll) {
+            player.overview = false;
+            player.previewAll = false;
+            player.endingOverview = false;
+            syncPlayback(false);
+          }
+        } else if (player.peek !== null) {
+          player.peek = null;
+          syncPlayback(false);
+        }
+      } else if (msg.cmd === 'theme') {
+        manualTheme = isDark ? 'light' : 'dark';
+        applyTheme(manualTheme === 'dark');
+        pushPresenterState();
+      }
+    }
+  });
+
+  const prevThemeHook = themeRenderHook;
+  themeRenderHook = () => {
+    if (prevThemeHook) prevThemeHook();
+    pushPresenterState();
+  };
+
+  window.addEventListener('beforeunload', () => {
+    if (isPresenterOpen()) {
+      try { presenterWin.close(); } catch (_e) {}
+    }
+  });
 
   function advanceProgress() {
     if (player.step + 1 < DATA.steps.length) {
@@ -1952,6 +2468,11 @@
       ev.preventDefault();
       hideCursorOnFlip();
       doToggleOverview();
+    } else if (key === 'p' || key === 'P') {
+      if (!isEmbeddedPassive()) {
+        ev.preventDefault();
+        openOrTogglePresenter();
+      }
     } else if (key === 'f' || key === 'F') {
       ev.preventDefault();
       if (ev.repeat || fDown) return;

@@ -311,6 +311,7 @@ pub(super) fn build_tools_schema() -> Value {
                     "path": { "type": "string", "description": "源 .telluma 文件路径" },
                     "output_path": { "type": "string", "description": "可选输出 .html 绝对路径（支持 ~ 开头，自动创建父目录；省略时生成在同目录同名 .html）" },
                     "include_signature": { "type": "boolean", "default": true, "description": "是否包含本机全局署名快照" },
+                    "include_notes": { "type": "boolean", "default": false, "description": "可选：是否将画布中的演讲讲稿一并导出进 HTML 供离线浏览器按 P 打开双屏演讲者视图使用（默认 false 保护隐私；自用讲课请设为 true）" },
                     "theme_mode": { "type": "string", "enum": ["auto", "light", "dark"], "default": "auto", "description": "可选初始主题：auto（默认，跟随浏览者系统深/浅色且可在页面 HUD 切换）、light（初始浅色）、dark（初始深色）" },
                     "open_in_browser": { "type": "boolean", "default": false, "description": "导出后是否在默认浏览器中打开" }
                 }

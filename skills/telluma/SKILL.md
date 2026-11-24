@@ -48,7 +48,7 @@ When calling `create_board`:
 
 ### 4. Deliver, Live-Iterate, or Export
 - **Live hot-reload (`open_in_telluma`)**: Call `open_in_telluma` after creating or updating a board when the user wants to view, tweak, or rehearse in desktop Telluma. If that `.telluma` file is **already open** in Telluma, the app automatically hot-reloads the updated board in place (as a single `⌘Z`-undoable step)—so prefer editing the same `.telluma` path in place rather than spawning `v2`/`v3` duplicates.
-- **Standalone HTML (`export_html`)**: If the user wants a shareable single-file deck for any browser/tablet/phone, call `export_html` (saved next to the `.telluma` file unless `output_path` is given). Optionally pass `theme_mode` (`"auto"` default to follow the viewer's OS theme, `"light"`, or `"dark"`).
+- **Standalone HTML (`export_html`)**: If the user wants a shareable single-file deck for any browser/tablet/phone, call `export_html` (saved next to the `.telluma` file unless `output_path` is given). Optionally pass `theme_mode` (`"auto"` default to follow the viewer's OS theme, `"light"`, or `"dark"`) and `include_notes` (`false` by default to keep private notes out of audience shares; set `true` when the user wants offline browser `#presenter` dual-screen speaker notes).
 
 ### Finding & Editing an Existing Board
 - If the user refers to a recent or existing Telluma board without giving a full file path, **always call `list_recent_boards` first** (with optional `query` filter) instead of scanning the filesystem.

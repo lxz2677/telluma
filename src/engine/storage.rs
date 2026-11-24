@@ -986,6 +986,15 @@ pub fn peek_archive_meta(path: &Path) -> Result<ArchiveMeta, StorageError> {
     })
 }
 
+/// Quickly read only `document.json` from a `.telluma` archive without loading embedded image assets.
+pub fn peek_archive_board(path: &Path) -> Result<Board, StorageError> {
+    let file = File::open(path)?;
+    let mut zip = ZipArchive::new(file)?;
+    let _manifest = read_and_validate_manifest(&mut zip)?;
+    let json = read_zip_string(&mut zip, DOCUMENT_ENTRY)?.ok_or(StorageError::MissingDocument)?;
+    Ok(Board::from_json_str(&json)?)
+}
+
 fn read_and_validate_manifest(zip: &mut ZipArchive<File>) -> Result<ArchiveManifest, StorageError> {
     let Some(raw) = read_zip_string(zip, MANIFEST_ENTRY)? else {
         // Legacy `.telluma` files created before `manifest.json` default cleanly to v1.

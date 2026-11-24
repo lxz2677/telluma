@@ -1042,6 +1042,8 @@ impl CanvasView {
         let hover_bg = ui.hover;
         let has_configured_sig = self.has_configured_signature(cx);
         let include_sig = has_configured_sig && self.export_include_signature;
+        let has_notes = self.store.board().has_any_notes();
+        let include_notes = has_notes && self.export_include_notes;
         let open_browser = self.export_open_in_browser;
 
         let modal_shadow = vec![BoxShadow {
@@ -1098,6 +1100,8 @@ impl CanvasView {
             .when(!has_configured_sig, |el| el.opacity(0.6))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -1120,6 +1124,54 @@ impl CanvasView {
                     ),
             )
             .child(render_switch("export-sig-switch", include_sig, has_configured_sig));
+
+        let notes_row = has_notes.then(|| {
+            div()
+                .id("export-opt-notes")
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(9.0))
+                .bg(ui.window_bg)
+                .border_1()
+                .border_color(ui.border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.export_include_notes = !this.export_include_notes;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui.text)
+                                .child(lang.export_include_notes_title()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(ui.text_3)
+                                .child(lang.export_include_notes_desc()),
+                        ),
+                )
+                .child(render_switch("export-notes-switch", include_notes, true))
+        });
 
         let open_row = div()
             .id("export-opt-open")
@@ -1146,6 +1198,8 @@ impl CanvasView {
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -1276,6 +1330,7 @@ impl CanvasView {
                                     .child(lang.export_modal_desc()),
                             )
                             .child(sig_row)
+                            .when_some(notes_row, |el, row| el.child(row))
                             .child(open_row),
                     )
                     // Footer

@@ -22,6 +22,7 @@ use crate::model::{
 };
 
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
+use super::presenter::step_display_title;
 use super::storage::{AssetStore, encode_base64, sniff_image_dimensions};
 
 /// HTML 导出配置项。
@@ -41,6 +42,8 @@ pub struct HtmlExportOptions {
     pub lang: Lang,
     /// 可选初始固定主题；默认 `None` 表示按浏览者系统深/浅色（或嵌入宿主网页主题）自动适配，且随时可点 HUD 切换。
     pub theme_mode: Option<ThemeMode>,
+    /// 是否将画布中的演讲讲稿内联进 HTML 供离线浏览器 `#presenter` 双屏演讲者视图使用（默认 `false` 保护隐私）。
+    pub include_notes: bool,
 }
 
 impl Default for HtmlExportOptions {
@@ -53,6 +56,7 @@ impl Default for HtmlExportOptions {
             accent_css: "#007AFF".to_string(),
             lang: Lang::Zh,
             theme_mode: None,
+            include_notes: false,
         }
     }
 }
@@ -179,7 +183,7 @@ pub fn export_board_to_html(
         out.push_str(&signature_html);
         out.push('\n');
     }
-    out.push_str(&build_hud_html(lang, !payload.chapters.is_empty()));
+    out.push_str(&build_hud_html(lang, !payload.chapters.is_empty(), payload.has_notes));
     out.push_str("</div>\n<script>\nwindow.__TELLUMA_DATA__ = ");
     out.push_str(&json_safe);
     out.push_str(";\n");
@@ -194,13 +198,35 @@ pub fn export_board_to_html(
 
 #[derive(Serialize)]
 struct ExportPayload {
+    title: String,
     default_theme: &'static str,
     nodes: Vec<ExportNode>,
     edges: Vec<ExportEdge>,
     frees: Vec<ExportFree>,
     steps: Vec<Vec<String>>,
+    step_titles: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    step_notes: Vec<String>,
+    has_notes: bool,
     chapters: Vec<ExportChapter>,
     show_progress: bool,
+    presenter_ui: ExportPresenterUi,
+}
+
+#[derive(Serialize)]
+struct ExportPresenterUi {
+    title: &'static str,
+    current: &'static str,
+    up_next: &'static str,
+    notes: &'static str,
+    empty_note: &'static str,
+    ending_overview: &'static str,
+    end_of_deck: &'static str,
+    overview: &'static str,
+    standalone_hint: &'static str,
+    prev: &'static str,
+    next: &'static str,
+    theme: &'static str,
 }
 
 #[derive(Serialize)]
@@ -325,15 +351,50 @@ fn build_export_payload(
         })
         .collect();
     let show_progress = board.has_visible_progress();
+    let step_titles: Vec<String> = (0..board.steps.len())
+        .map(|idx| step_display_title(board, idx))
+        .collect();
+    let include_notes = options.include_notes && board.has_any_notes();
+    let step_notes: Vec<String> = if include_notes {
+        (0..board.steps.len())
+            .map(|idx| board.step_note(idx).to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let lang = options.lang;
+    let title = if options.title.trim().is_empty() {
+        lang.html_default_title().to_string()
+    } else {
+        options.title.trim().to_string()
+    };
 
     ExportPayload {
+        title,
         default_theme,
         nodes,
         edges,
         frees,
         steps,
+        step_titles,
+        step_notes,
+        has_notes: include_notes,
         chapters,
         show_progress,
+        presenter_ui: ExportPresenterUi {
+            title: lang.presenter_window_title(),
+            current: lang.presenter_current_label(),
+            up_next: lang.presenter_next_label(),
+            notes: lang.presenter_notes_heading(),
+            empty_note: lang.presenter_empty_note_hint(),
+            ending_overview: lang.presenter_ending_overview_title(),
+            end_of_deck: lang.presenter_end_of_deck(),
+            overview: lang.presenter_overview_active(),
+            standalone_hint: lang.html_presenter_standalone_hint(),
+            prev: lang.html_hud_prev_title(),
+            next: lang.html_hud_next_title(),
+            theme: lang.html_hud_theme_title(),
+        },
     }
 }
 
@@ -1064,13 +1125,23 @@ fn mime_for_asset_path(path: &str, bytes: &[u8]) -> &'static str {
 // 内联 HTML HUD 片段、CSS 样式表与纯原生 JS 播放引擎
 // =============================================================================
 
-fn build_hud_html(lang: Lang, has_chapters: bool) -> String {
+fn build_hud_html(lang: Lang, has_chapters: bool, show_presenter_btn: bool) -> String {
     let progress_btn = if has_chapters {
         format!(
             "\n      <button id=\"hud-progress\" class=\"hud-btn\" type=\"button\" title=\"{}\">\n        \
                <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 8H8.2M10.2 8H14.4M16.4 8H20M4.3 14.5H4.5M7.6 14.5H14.6\"/></svg>\n      \
              </button>",
             escape_html(lang.html_hud_toggle_progress_title()),
+        )
+    } else {
+        String::new()
+    };
+    let presenter_btn = if show_presenter_btn {
+        format!(
+            "\n      <button id=\"hud-presenter\" class=\"hud-btn\" type=\"button\" title=\"{}\">\n        \
+               <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.65\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4.5\" width=\"18\" height=\"12.5\" rx=\"2.2\"/><path d=\"M12.5 7.2V14.3M15 9H18.5M15 12.2H17.8M9.2 20H14.8\"/></svg>\n      \
+             </button>",
+            escape_html(lang.html_hud_presenter_title()),
         )
     } else {
         String::new()
@@ -1089,7 +1160,7 @@ fn build_hud_html(lang: Lang, has_chapters: bool) -> String {
       <div class="hud-sep"></div>
       <button id="hud-overview" class="hud-btn" type="button" title="{overview}">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V4.5H9M15 4.5H19.5V9M19.5 15V19.5H15M9 19.5H4.5V15"/></svg>
-      </button>{progress_btn}
+      </button>{progress_btn}{presenter_btn}
       <button id="hud-theme" class="hud-btn" type="button" title="{theme}">
         <svg id="theme-moon-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.3A8.5 8.5 0 0 1 9.7 3.8a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
         <svg id="theme-sun-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.8 12H5M19 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
@@ -1107,6 +1178,7 @@ fn build_hud_html(lang: Lang, has_chapters: bool) -> String {
         next = escape_html(lang.html_hud_next_title()),
         overview = escape_html(lang.html_hud_overview_title()),
         progress_btn = progress_btn,
+        presenter_btn = presenter_btn,
         theme = escape_html(lang.html_hud_theme_title()),
         fullscreen = escape_html(lang.html_hud_fullscreen_title()),
         empty = escape_html(lang.html_empty_hint()),
@@ -1137,6 +1209,7 @@ mod tests {
             accent_css: "#007AFF".into(),
             lang: Lang::Zh,
             theme_mode: None,
+            include_notes: false,
         };
 
         let html = export_board_to_html(&board, &assets, &opts);
@@ -1500,5 +1573,53 @@ mod tests {
         assert!(html.contains("\"style\":\"lavender\""));
         assert!(html.contains(".free-frame.frame-lavender"));
         assert!(html.contains("html[data-theme=\"dark\"] .free-frame.frame-lavender"));
+    }
+
+    #[test]
+    fn exports_speaker_notes_conditionally_and_embeds_offline_presenter_sync() {
+        let mut board = sample_board();
+        board.step_notes = vec![
+            "绝密口播稿：先用一句话抓住观众注意力".into(),
+            "第二段讲稿：展开三块拼图".into(),
+        ];
+
+        // 1. Default (`include_notes: false`) -> 0 bytes of speaker notes leaked & no HUD presenter button.
+        let audience_html =
+            export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(!audience_html.contains("绝密口播稿"));
+        assert!(!audience_html.contains("\"step_notes\""));
+        assert!(!audience_html.contains("id=\"hud-presenter\""));
+        assert!(audience_html.contains("\"has_notes\":false"));
+        // Offline `#presenter` shell & file://-safe postMessage sync are still embedded for `P`.
+        assert!(audience_html.contains("location.hash === '#presenter'"));
+        assert!(audience_html.contains("telluma-presenter"));
+
+        // 2. Opt-in (`include_notes: true`) -> speaker notes & HUD presenter trigger included.
+        let speaker_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                include_notes: true,
+                ..Default::default()
+            },
+        );
+        assert!(speaker_html.contains("绝密口播稿：先用一句话抓住观众注意力"));
+        assert!(speaker_html.contains("\"step_notes\""));
+        assert!(speaker_html.contains("id=\"hud-presenter\""));
+        assert!(speaker_html.contains("\"has_notes\":true"));
+
+        // 3. Board without any notes + `include_notes: true` -> stays clean without empty notes or HUD button.
+        board.step_notes.clear();
+        let no_notes_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                include_notes: true,
+                ..Default::default()
+            },
+        );
+        assert!(!no_notes_html.contains("\"step_notes\""));
+        assert!(!no_notes_html.contains("id=\"hud-presenter\""));
+        assert!(no_notes_html.contains("\"has_notes\":false"));
     }
 }

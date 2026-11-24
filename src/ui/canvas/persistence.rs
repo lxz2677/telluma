@@ -139,11 +139,13 @@ impl CanvasView {
         rev: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), crate::engine::StorageError> {
+        // Always persist a canonical Light-mode archive thumbnail regardless of transient Dark editing mode.
+        let thumb_template = Template::resolve(self.store.board().template, ThemeMode::Light);
         let thumb = render_board_thumbnail_png(
             self.store.board(),
             &self.node_rects_cache,
             &self.edge_cache,
-            &self.template,
+            &thumb_template,
         );
         save_archive(
             &self.doc_session.path,
@@ -375,6 +377,7 @@ impl CanvasView {
         self.shortcuts_modal_open = false;
         let has_sig = self.has_configured_signature(cx);
         self.export_include_signature = has_sig && self.store.board().signature.visible;
+        self.export_include_notes = self.store.board().has_any_notes();
         self.export_modal_open = true;
         self.sync_play_cursor_visibility(window, cx);
         cx.notify();
@@ -387,6 +390,7 @@ impl CanvasView {
 
         let lang = current_lang(cx);
         let include_signature = self.has_configured_signature(cx) && self.export_include_signature;
+        let include_notes = self.store.board().has_any_notes() && self.export_include_notes;
         let open_in_browser = self.export_open_in_browser;
         let start_dir = if !self.doc_session.is_draft {
             self.doc_session
@@ -427,6 +431,7 @@ impl CanvasView {
                         accent_css,
                         lang,
                         theme_mode: None,
+                        include_notes,
                     };
                     match write_board_html(&target_path, view.store.board(), &view.assets, &options)
                     {
@@ -480,11 +485,13 @@ impl CanvasView {
                 let _ = this.update(cx, |view, cx| {
                     let lang = current_lang(cx);
                     let rev = view.store.revision();
+                    let thumb_template =
+                        Template::resolve(view.store.board().template, ThemeMode::Light);
                     let thumb = render_board_thumbnail_png(
                         view.store.board(),
                         &view.node_rects_cache,
                         &view.edge_cache,
-                        &view.template,
+                        &thumb_template,
                     );
                     match save_archive(
                         &target_path,

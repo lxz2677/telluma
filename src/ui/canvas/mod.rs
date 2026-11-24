@@ -422,6 +422,8 @@ pub struct CanvasView {
     export_modal_open: bool,
     /// Export modal toggle: include creator signature snapshot in exported HTML.
     export_include_signature: bool,
+    /// Export modal toggle: include speaker notes for offline `#presenter` view (only shown when board has notes).
+    export_include_notes: bool,
     /// Export modal toggle: automatically open exported HTML in the system default browser.
     export_open_in_browser: bool,
     /// Decoded custom logo textures referenced by global `AppSettings::signature`.
@@ -515,6 +517,7 @@ impl CanvasView {
             shortcuts_modal_open: false,
             export_modal_open: false,
             export_include_signature: true,
+            export_include_notes: true,
             export_open_in_browser: true,
             signature_custom_icons: HashMap::new(),
             last_lang: lang,

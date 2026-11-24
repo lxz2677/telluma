@@ -10,12 +10,27 @@ use std::io::Cursor;
 use gpui::{Hsla, Rgba};
 use image::{ImageFormat, Rgba as Px, RgbaImage};
 
-use crate::engine::{EdgeGeometry, Rect};
+use crate::engine::{EdgeGeometry, Rect, compute_edges, estimate_node_height};
 use crate::model::{Board, FreeContent, NodeContent, NodeId};
 use crate::theme::Template;
 
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 300;
+
+/// Render a `480 × 300` PNG minimap directly from a [`Board`] using pure-logic height estimation
+/// (used by the Home window so every recent-file thumbnail always matches the active Light/Dark theme).
+pub fn render_board_thumbnail_estimated_png(board: &Board, template: &Template) -> Option<Vec<u8>> {
+    let node_rects: HashMap<NodeId, Rect> = board
+        .nodes
+        .iter()
+        .map(|node| {
+            let h = estimate_node_height(node, None);
+            (node.id, Rect::new(node.x, node.y, node.w.max(1.0), h.max(1.0)))
+        })
+        .collect();
+    let edges = compute_edges(board, &node_rects);
+    render_board_thumbnail_png(board, &node_rects, &edges, template)
+}
 
 /// Render a `480 × 300` PNG overview thumbnail of `board` for storage inside `.telluma`.
 pub fn render_board_thumbnail_png(

@@ -14,8 +14,8 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::engine::peek_archive_meta;
-use crate::model::{RecentFileEntry, format_relative_time_for, unix_now_secs};
+use crate::engine::{peek_archive_board, peek_archive_meta};
+use crate::model::{RecentFileEntry, ThemeMode, format_relative_time_for, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
@@ -25,6 +25,7 @@ use super::app_state::{
 };
 use super::icons::{icon_check, icon_close, icon_settings, icon_telluma_logo, icon_trash};
 use super::settings_window::SettingsTab;
+use super::thumbnail::render_board_thumbnail_estimated_png;
 
 actions!(welcome, [WelcomeNew, WelcomeOpen]);
 
@@ -41,7 +42,7 @@ pub struct WelcomeView {
     focus_handle: FocusHandle,
     ui_theme: UiTheme,
     recents: Vec<RecentFileEntry>,
-    thumbs: HashMap<PathBuf, (u64, Arc<RenderImage>)>,
+    thumbs: HashMap<PathBuf, (u64, ThemeMode, Arc<RenderImage>)>,
     hovered_path: Option<PathBuf>,
     confirm_delete_path: Option<PathBuf>,
     error_message: Option<String>,
@@ -72,8 +73,14 @@ impl WelcomeView {
         }
         if let Some(theme_store) = global_ui_theme(cx) {
             let sub = cx.observe(&theme_store, |this, store, cx| {
-                this.ui_theme = store.read(cx).theme();
-                cx.notify();
+                let next_theme = store.read(cx).theme();
+                let mode_changed = this.ui_theme.mode != next_theme.mode;
+                this.ui_theme = next_theme;
+                if mode_changed {
+                    this.sync_recents_from_store(cx);
+                } else {
+                    cx.notify();
+                }
             });
             view._theme_sub = Some(sub);
         }
@@ -104,21 +111,34 @@ impl WelcomeView {
         self.thumbs.retain(|p, _| active_paths.contains(p));
 
         let svg_renderer = cx.svg_renderer();
+        let mode = self.ui_theme.mode;
         for entry in &entries {
             if self
                 .thumbs
                 .get(&entry.path)
-                .is_some_and(|(ts, _)| *ts == entry.last_opened_epoch_secs)
+                .is_some_and(|(ts, m, _)| *ts == entry.last_opened_epoch_secs && *m == mode)
             {
                 continue;
             }
-            if let Ok(meta) = peek_archive_meta(&entry.path)
-                && let Some(png_bytes) = meta.thumbnail_png
+            let png_bytes = peek_archive_board(&entry.path)
+                .ok()
+                .and_then(|board| {
+                    let tpl = Template::resolve(board.template, mode);
+                    render_board_thumbnail_estimated_png(&board, &tpl)
+                })
+                .or_else(|| {
+                    peek_archive_meta(&entry.path)
+                        .ok()
+                        .and_then(|meta| meta.thumbnail_png)
+                });
+            if let Some(png_bytes) = png_bytes
                 && let Ok(img) = gpui::Image::from_bytes(ImageFormat::Png, png_bytes)
                     .to_image_data(svg_renderer.clone())
             {
-                self.thumbs
-                    .insert(entry.path.clone(), (entry.last_opened_epoch_secs, img));
+                self.thumbs.insert(
+                    entry.path.clone(),
+                    (entry.last_opened_epoch_secs, mode, img),
+                );
             }
         }
         if let Some(p) = &self.confirm_delete_path
@@ -457,7 +477,7 @@ impl Render for WelcomeView {
                 let is_hovered = self.hovered_path.as_ref() == Some(&entry.path);
                 let show_actions = is_confirming || is_hovered;
                 let title_text = entry.display_name(lang);
-                let thumb = self.thumbs.get(&entry.path).map(|(_, img)| img.clone());
+                let thumb = self.thumbs.get(&entry.path).map(|(_, _, img)| img.clone());
                 let rel_time = format_relative_time_for(entry.last_opened_epoch_secs, now, lang);
                 let subtitle = lang.welcome_recent_meta(&rel_time, entry.step_count);
 

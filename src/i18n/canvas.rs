@@ -1480,6 +1480,34 @@ impl Lang {
         }
     }
 
+    pub const fn html_hud_presenter_title(self) -> &'static str {
+        match self {
+            Self::Zh => "打开双屏演讲者视图 (P)",
+            Self::En => "Open Presenter View (P)",
+        }
+    }
+
+    pub const fn export_include_notes_title(self) -> &'static str {
+        match self {
+            Self::Zh => "包含演讲讲稿",
+            Self::En => "Include speaker notes",
+        }
+    }
+
+    pub const fn export_include_notes_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "可在浏览器按 P 打开双屏演讲者视图；对外分享可关闭",
+            Self::En => "Press P in browser for Presenter View; turn off when sharing",
+        }
+    }
+
+    pub const fn html_presenter_standalone_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "独立预览模式（从主窗口按 P 打开可双向同步）",
+            Self::En => "Standalone mode (press P from main deck to sync)",
+        }
+    }
+
     // --- Storage / Rename / Icon Import Errors (`storage.rs`) ---
 
     pub const fn err_name_empty(self) -> &'static str {
