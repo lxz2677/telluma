@@ -1,6 +1,6 @@
 # Telluma Agent Guidelines
 
-本项目详细规格见 [docs/README.md](docs/README.md)，完整项目上下文见 [CLAUDE.md](CLAUDE.md)，**开发进度、已确认产品决策与后续计划见 [docs/PROGRESS.md](docs/PROGRESS.md)**（新对话请优先阅读）。
+本项目详细规格见 [docs/README.md](docs/README.md)，完整项目上下文见 [CLAUDE.md](CLAUDE.md)，**开发进度、已确认产品决策与后续计划见 [docs/PROGRESS.md](docs/PROGRESS.md)**（新对话请优先阅读），**桌面端发版与回滚 SOP 见 [docs/releasing.md](docs/releasing.md)**。
 
 ## 核心原则（大道至简）
 

@@ -6,6 +6,7 @@ macOS 上的无限画布工具：把要点摆在画布上、用箭头连起来�
 
 - **规格**：[docs/](docs/README.md)，从 [docs/README.md](docs/README.md) 开始读。**以这组文档为实现依据**，文档和原型不一致时以文档为准。
 - **进度与决策沉淀**：[docs/PROGRESS.md](docs/PROGRESS.md) 记录已完成阶段、相对初版规格拍板的交互调整与后续计划，新开对话先读它再继续。
+- **发版与回滚 SOP**：[docs/releasing.md](docs/releasing.md) 记录桌面端发版红线、标准步骤、双仓库架构与紧急回滚方法，执行发版前必须先读。
 - **原型**：Telluma 设计画布 https://claude.ai/artifact/7T5Dp3M5Ri68UEfjcqmL1y，本地副本在 [prototype/](prototype/)。主画板是「编辑 + 播放」（`prototype/edit-and-play.dc.html`）。
 - 原型的 `.dc.html` 只能在设计画布里运行，只用来对照效果和细节，**不要逐行翻译**。
 - 原型改动后的同步流程：读取画布最新版 → 和 `prototype/` 里的副本对比 → 先更新 `docs/` → 再改代码。

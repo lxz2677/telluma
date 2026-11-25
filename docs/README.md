@@ -16,6 +16,7 @@ Telluma 是一个 macOS 上的无限画布工具，给做科技、AI 类视频�
 | [app-shell.md](app-shell.md) | 启动、欢迎窗口、新建、空画布、保存、设置窗口、菜单栏 |
 | [macos-and-gpui.md](macos-and-gpui.md) | 窗口行为、系统强调色、全屏、录制尺寸，以及 GPUI 实现要点 |
 | [sample-canvas.md](sample-canvas.md) | 内置示例画布「AI Agent 是怎么工作的」的完整数据 |
+| [releasing.md](releasing.md) | 桌面端发版 SOP（Agent / 人工）、自动更新架构、回滚与运维手册 |
 
 ## 原型
 
