@@ -51,10 +51,8 @@ jobs:
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run quality gate (0 warnings check + unit tests)
-        run: |
-          cargo check --all-targets
-          cargo test --lib
+      - name: Run quality gate (unit tests in release profile, reused by packaging)
+        run: cargo test --release --lib
 
       - name: Build, package, and sign macOS arm64 release artifacts
         env:

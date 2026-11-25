@@ -83,7 +83,7 @@ git push origin vX.Y.Z
 1. 前往 `https://github.com/lxz2677/telluma/actions` 观察 workflow **Release Telluma (macOS Apple Silicon)**（[.github/workflows/release.yml](../.github/workflows/release.yml)，约 5–10 分钟）。
 2. CI 会自动完成：
    - 核对 Git Tag 与 `Cargo.toml` 版本一致；
-   - 运行 `cargo check --all-targets && cargo test --lib`；
+   - 运行 `cargo test --release --lib`（与后续打包共用 `release` 编译产物，避免重复编译全部依赖）；
    - 执行 [scripts/package-macos.sh](../scripts/package-macos.sh) 构建 Release 二进制、生成 `AppIcon.icns`、打包完整 `skills/telluma/` 资源、生成 `Telluma-X.Y.Z-arm64.dmg` 与 `Telluma-X.Y.Z-arm64.zip`、输出 `SHA256SUMS.txt` 并用 Ed25519 私钥签名生成 `latest.json`；
    - **先传安装包与校验文件，最后原子覆盖 `latest.json`** 到私有 Cloudflare R2 桶 `telluma-releases`；
    - 同步归档到私有 GitHub Release `vX.Y.Z`。
