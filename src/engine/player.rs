@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::model::{Board, Edge, FreeContent, FreeElement, FreeId, NodeId};
 
-use super::camera::{Camera, PLAY_PROGRESS_TOP_INSET, Rect, Size2};
+use super::camera::{Camera, ChapterProgressMetrics, Rect, Size2};
 use super::geometry::nearest_node_for_free;
 
 /// Result of pressing `Esc` in playback mode.
@@ -410,7 +410,7 @@ impl PlayerState {
         viewport: Size2,
     ) -> Camera {
         let top_inset = if board.has_visible_progress() {
-            PLAY_PROGRESS_TOP_INSET
+            ChapterProgressMetrics::for_viewport(viewport).top_inset
         } else {
             0.0
         };

@@ -1096,11 +1096,17 @@
     return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
   }
   let showProgress = Boolean(DATA.show_progress && DATA.chapters && DATA.chapters.length > 0);
-  function topProgressInset() {
-    return (showProgress && DATA.chapters && DATA.chapters.length > 0) ? 42 : 0;
+  function overlayViewportScale(vp) {
+    const v = vp || viewportSize();
+    const refH = Math.min(v.h, v.w * (9 / 16));
+    return clamp(refH / 810, 0.78, 2.2);
+  }
+  function topProgressInset(vp) {
+    if (!(showProgress && DATA.chapters && DATA.chapters.length > 0)) return 0;
+    return Math.round(46 * overlayViewportScale(vp));
   }
   function focusBoundsCamera(vp, b, multiNode) {
-    const top = topProgressInset();
+    const top = topProgressInset(vp);
     const safeTop = top > 0 ? top + 20 : 32;
     const safeBottom = 32;
     const availH = Math.max(1, vp.h - safeTop - safeBottom);
@@ -1111,7 +1117,7 @@
     return { s, tx: vp.w * 0.5 - cx * s, ty: targetCy - cy * s };
   }
   function overviewBoundsCamera(vp, b) {
-    const top = topProgressInset();
+    const top = topProgressInset(vp);
     const s = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(vp.w * 0.86 / b.w, Math.max(1, vp.h - 140 - top) * 0.9 / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
     return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
@@ -1754,6 +1760,8 @@
   const hudProgressBtn = document.getElementById('hud-progress');
 
   function updateChapterProgress() {
+    const hasProgress = Boolean(showProgress && DATA.chapters && DATA.chapters.length > 0 && cpSegEls.length > 0);
+    stageEl.classList.toggle('has-progress', hasProgress);
     if (!DATA.chapters || DATA.chapters.length === 0 || cpSegEls.length === 0) return;
     if (cpRootEl) {
       cpRootEl.style.display = showProgress ? 'flex' : 'none';

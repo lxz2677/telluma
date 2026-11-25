@@ -29,11 +29,11 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use crate::engine::{
-    AlignAxis, AssetStore, BoardStore, Camera, CameraTransition, CodeSpan,
+    AlignAxis, AssetStore, BoardStore, Camera, CameraTransition, ChapterProgressMetrics, CodeSpan,
     DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, DocumentSession, EditTool, EdgeGeometry,
     EdgePlayVisual, EditorState, EscapeOutcome, ExternalChangeStatus, HitTarget, HtmlExportOptions,
     PORT_DRAG_THRESHOLD_SCREEN_PX, PastedTextKind, PlayerState, Point2, Rect, ResizeHandle,
-    SearchMatch, SearchTarget, Selectable, Size2, SnapGuide, active_port_source,
+    SearchMatch, SearchTarget, Selectable, SignatureMetrics, Size2, SnapGuide, active_port_source,
     are_nodes_connected_chain, are_nodes_in_same_step, classify_pasted_text, compute_align_deltas,
     compute_distribute_deltas, compute_edges, compute_resize_snap, compute_resized_rect,
     compute_snap,

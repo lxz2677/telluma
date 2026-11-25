@@ -13,6 +13,8 @@ html, body {
 }
 :root {
   --font-mono: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", ui-monospace, monospace;
+  --ov-u: clamp(0.78px, min(0.123457vh, 0.069444vw), 2.2px);
+  --ov-u: clamp(0.78px, min(0.123457dvh, 0.069444vw), 2.2px);
   --canvas-bg: #faf9f5;
   --canvas-text: #141413;
   --canvas-tag: #6c6a64;
@@ -823,8 +825,8 @@ html, body {
 .md-mark {
   background: var(--c-mark-bg);
   color: inherit;
-  padding: 1px 4px;
-  border-radius: 4px;
+  padding: 0.04em 0.20em;
+  border-radius: 0.22em;
 }
 .md-link {
   color: var(--c-link);
@@ -922,8 +924,8 @@ html, body {
 .md-code {
   font-family: var(--font-mono);
   font-size: 0.90em;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 0.04em 0.24em;
+  border-radius: 0.22em;
   background: var(--c-code-bg);
   color: var(--c-code-fg);
 }
@@ -1014,66 +1016,86 @@ html, body {
 .tok-sh-p { color: #5db8a6; }
 .tok-sh-s { color: #e8a55a; }
 
-/* 画布角落署名 */
+/* 画布角落署名（按 16:9 画幅高度等比缩放，与桌面端 SignatureMetrics 1:1 对齐） */
 #signature-overlay {
   position: fixed;
   z-index: 20;
-  padding: 6px 10px;
+  padding: calc(6 * var(--ov-u)) calc(10 * var(--ov-u));
+  gap: calc(var(--sig-gap, 8.5) * var(--ov-u));
   display: flex;
   pointer-events: none;
 }
 #signature-overlay.sig-col { flex-direction: column; align-items: flex-start; }
 #signature-overlay.sig-row { flex-direction: row; align-items: center; }
-#signature-overlay.sig-bl { left: calc(24px + env(safe-area-inset-left, 0px)); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
-#signature-overlay.sig-br { right: calc(24px + env(safe-area-inset-right, 0px)); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
-#signature-overlay.sig-tl { left: calc(24px + env(safe-area-inset-left, 0px)); top: calc(22px + env(safe-area-inset-top, 0px)); }
-#signature-overlay.sig-tr { right: calc(24px + env(safe-area-inset-right, 0px)); top: calc(22px + env(safe-area-inset-top, 0px)); }
+#signature-overlay.sig-bl { left: calc(24 * var(--ov-u) + env(safe-area-inset-left, 0px)); bottom: calc(20 * var(--ov-u) + env(safe-area-inset-bottom, 0px)); }
+#signature-overlay.sig-br { right: calc(24 * var(--ov-u) + env(safe-area-inset-right, 0px)); bottom: calc(20 * var(--ov-u) + env(safe-area-inset-bottom, 0px)); }
+#signature-overlay.sig-tl { left: calc(24 * var(--ov-u) + env(safe-area-inset-left, 0px)); top: calc(20 * var(--ov-u) + env(safe-area-inset-top, 0px)); }
+#signature-overlay.sig-tr { right: calc(24 * var(--ov-u) + env(safe-area-inset-right, 0px)); top: calc(20 * var(--ov-u) + env(safe-area-inset-top, 0px)); }
+#stage.has-progress #signature-overlay.sig-tl { top: calc(52 * var(--ov-u) + env(safe-area-inset-top, 0px)); }
+#stage.has-progress #signature-overlay.sig-tr { top: calc(26 * var(--ov-u) + env(safe-area-inset-top, 0px)); }
 .sig-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(var(--sig-icon-gap, 9) * var(--ov-u));
 }
 .sig-icon-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: calc(var(--sig-slot-w, 30.8) * var(--ov-u));
+  height: calc(var(--sig-icon, 22) * var(--ov-u));
   flex-shrink: 0;
 }
 .sig-svg, .sig-custom-icon {
   display: block;
   flex-shrink: 0;
+  width: calc(var(--sig-icon, 22) * var(--ov-u));
+  height: calc(var(--sig-icon, 22) * var(--ov-u));
+}
+.sig-svg.sig-svg-wide {
+  width: calc(var(--sig-icon, 22) * 1.4 * var(--ov-u));
 }
 .sig-custom-icon {
   object-fit: contain;
   border-radius: 3px;
 }
+.sig-text {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--sig-text-gap, 7) * var(--ov-u));
+}
 .sig-name {
-  font-weight: 500;
-  color: #141413;
+  font-size: calc(var(--sig-font, 18) * var(--ov-u));
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--canvas-text);
   white-space: nowrap;
 }
 .sig-handle {
-  color: #6c6a64;
+  font-size: calc(var(--sig-handle, 16) * var(--ov-u));
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--canvas-tag);
   white-space: nowrap;
 }
 
-/* 顶部极简章节进度条（严格跟随模板色值，支持悬停提示与点击跳章） */
+/* 顶部极简章节进度条（严格跟随模板色值并按 16:9 画幅等比缩放，支持悬停提示与点击跳章） */
 #chapter-progress {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   z-index: 25;
-  padding: calc(12px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) 0 calc(24px + env(safe-area-inset-left, 0px));
+  padding: calc(13 * var(--ov-u) + env(safe-area-inset-top, 0px)) calc(24 * var(--ov-u) + env(safe-area-inset-right, 0px)) 0 calc(24 * var(--ov-u) + env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: calc(8 * var(--ov-u));
   pointer-events: none;
 }
 .cp-tracks {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6.5 * var(--ov-u));
   width: 100%;
 }
 .cp-seg {
@@ -1081,8 +1103,8 @@ html, body {
   appearance: none;
   border: none;
   background: transparent;
-  padding: 8px 0;
-  margin: -8px 0;
+  padding: calc(8 * var(--ov-u)) 0;
+  margin: calc(-8 * var(--ov-u)) 0;
   cursor: pointer;
   pointer-events: auto;
   display: flex;
@@ -1092,7 +1114,7 @@ html, body {
 .cp-track {
   display: block;
   width: 100%;
-  height: 2px;
+  height: max(2px, calc(2.5 * var(--ov-u)));
   border-radius: 999px;
   background: rgba(20, 20, 19, 0.09);
   overflow: hidden;
@@ -1100,7 +1122,7 @@ html, body {
 }
 .cp-seg.active .cp-track,
 .cp-seg:hover .cp-track {
-  height: 2.5px;
+  height: max(2.5px, calc(3.2 * var(--ov-u)));
 }
 .cp-fill {
   display: block;
@@ -1118,13 +1140,13 @@ html, body {
   top: calc(100% + 2px);
   left: 50%;
   transform: translateX(-50%) translateY(-2px);
-  padding: 3px 8px;
+  padding: calc(3 * var(--ov-u)) calc(8 * var(--ov-u));
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(0, 0, 0, 0.08);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   color: #141413;
-  font-size: 11px;
+  font-size: clamp(11px, calc(11.5 * var(--ov-u)), 17px);
   font-weight: 500;
   white-space: nowrap;
   opacity: 0;
@@ -1141,18 +1163,19 @@ html, body {
 .cp-label {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(8 * var(--ov-u));
   min-width: 0;
 }
 .cp-dot {
-  width: 5px;
-  height: 5px;
+  width: max(5px, calc(6 * var(--ov-u)));
+  height: max(5px, calc(6 * var(--ov-u)));
   border-radius: 999px;
   background: rgba(204, 120, 92, 0.92);
   flex-shrink: 0;
 }
 #cp-title {
-  font-size: 12px;
+  font-size: calc(14 * var(--ov-u));
+  line-height: 1.35;
   font-weight: 500;
   color: #6c6a64;
   white-space: nowrap;
@@ -1509,8 +1532,6 @@ html[data-theme="dark"] .card-code {
 }
 html[data-theme="dark"] .code-header { border-bottom-color: #33312c; }
 html[data-theme="dark"] .code-surface { background: #131210; }
-html[data-theme="dark"] .sig-name { color: #f5f3ee; }
-html[data-theme="dark"] .sig-handle { color: #9e9a90; }
 html[data-theme="dark"] .cp-track { background: rgba(250, 249, 245, 0.12); }
 html[data-theme="dark"] .cp-fill { background: rgba(217, 132, 104, 0.44); }
 html[data-theme="dark"] .cp-seg.active .cp-fill { background: rgba(217, 132, 104, 0.94); }

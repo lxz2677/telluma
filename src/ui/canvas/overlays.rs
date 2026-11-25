@@ -470,7 +470,12 @@ impl CanvasView {
 
     /// Render the screen-corner creator signature watermark (and in Edit mode, its clickable
     /// per-canvas visibility & corner override popover).
-    pub(super) fn render_signature_overlay(&self, is_playing: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn render_signature_overlay(
+        &self,
+        is_playing: bool,
+        viewport: Size2,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let sig_settings = global_settings(cx)?.read(cx).settings().signature.clone();
         let active_items: Vec<_> = sig_settings
             .items
@@ -481,27 +486,23 @@ impl CanvasView {
             return None;
         }
 
-        let board_sig = self.store.board().signature;
+        let board = self.store.board();
+        let board_sig = board.signature;
         if is_playing && !board_sig.visible {
             return None;
         }
 
         let corner = board_sig.position.unwrap_or(sig_settings.default_position);
-        let (font_px, icon_px, item_gap) = match sig_settings.size {
-            TextSize::S => (12.0_f32, 15.0_f32, 10.0_f32),
-            TextSize::M => (13.5_f32, 17.0_f32, 12.0_f32),
-            TextSize::L => (15.5_f32, 20.0_f32, 14.0_f32),
-        };
+        let m = SignatureMetrics::for_viewport(sig_settings.size, viewport);
         let ui = self.ui_theme;
         let accent = ui.accent;
         let hover_bg = ui.hover;
         let tmpl = &self.template;
-        let ink = tmpl.card_style(&StyleId::default()).text;
-        let sub_ink = tmpl.card_style(&StyleId::default()).tag;
+        let ink = tmpl.signature_text;
+        let sub_ink = tmpl.signature_text_2;
 
         // Build the signature items stack (column by default, or horizontal row per Settings).
         let is_column = sig_settings.layout == SignatureLayout::Column;
-        let icon_slot_w = (icon_px * 1.40).round();
         let has_any_icon = active_items.iter().any(|it| match it.platform {
             SignaturePlatform::TextOnly => false,
             SignaturePlatform::Custom => it
@@ -512,17 +513,14 @@ impl CanvasView {
         });
         let mut badge_row = div()
             .id("canvas-signature-overlay")
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(8.0))
+            .px(px(m.pad_x))
+            .py(px(m.pad_y))
+            .rounded(px((8.0 * m.scale).round()))
             .flex();
         badge_row = if is_column {
-            badge_row
-                .flex_col()
-                .items_start()
-                .gap(px((item_gap * 0.55).max(5.0)))
+            badge_row.flex_col().items_start().gap(px(m.col_gap))
         } else {
-            badge_row.flex_row().items_center().gap(px(item_gap))
+            badge_row.flex_row().items_center().gap(px(m.row_gap))
         };
 
         if !is_playing {
@@ -548,23 +546,25 @@ impl CanvasView {
         }
 
         if board_sig.visible {
+            let name_lh = (m.font_px * 1.25).round();
+            let handle_lh = (m.handle_px * 1.25).round();
             for it in &active_items {
-                let mut item_el = div().flex().flex_row().items_center().gap(px(6.0));
+                let mut item_el = div().flex().flex_row().items_center().gap(px(m.icon_gap));
                 let icon_opt = if it.platform == SignaturePlatform::Custom {
                     it.custom_icon
                         .as_ref()
                         .and_then(|p| self.signature_custom_icons.get(p))
                         .cloned()
-                        .map(|img| render_icon_image(img, icon_px))
+                        .map(|img| render_icon_image(img, m.icon_px))
                 } else if it.platform != SignaturePlatform::TextOnly {
-                    Some(icon_platform(it.platform, icon_px))
+                    Some(icon_platform(it.platform, m.icon_px))
                 } else {
                     None
                 };
                 if is_column && has_any_icon {
                     let mut slot = div()
-                        .w(px(icon_slot_w))
-                        .h(px(icon_px))
+                        .w(px(m.icon_slot_w))
+                        .h(px(m.icon_px))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -576,23 +576,33 @@ impl CanvasView {
                 } else if let Some(icon) = icon_opt {
                     item_el = item_el.child(icon);
                 }
-                if !it.name.trim().is_empty() {
-                    item_el = item_el.child(
+
+                let name = it.name.trim();
+                let handle = it.handle.trim();
+                let mut text_group = div().flex().flex_row().items_center().gap(px(m.text_gap));
+                if !name.is_empty() {
+                    text_group = text_group.child(
                         div()
-                            .text_size(px(font_px))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(m.font_px))
+                            .line_height(px(name_lh))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink)
-                            .child(it.name.trim().to_string()),
+                            .whitespace_nowrap()
+                            .child(name.to_string()),
                     );
                 }
-                if !it.handle.trim().is_empty() {
-                    item_el = item_el.child(
+                if !handle.is_empty() {
+                    text_group = text_group.child(
                         div()
-                            .text_size(px(font_px - 0.5))
+                            .text_size(px(m.handle_px))
+                            .line_height(px(handle_lh))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(sub_ink)
-                            .child(it.handle.trim().to_string()),
+                            .whitespace_nowrap()
+                            .child(handle.to_string()),
                     );
                 }
+                item_el = item_el.child(text_group);
                 badge_row = badge_row.child(item_el);
             }
         } else {
@@ -606,27 +616,53 @@ impl CanvasView {
                 .child(lang.sig_hidden_badge());
         }
 
-        // Compute screen-corner anchor (offset away from Edit-mode toolbars; crisp 22px in Play).
+        // Compute screen-corner anchor (offset away from Edit-mode toolbars and the play-mode
+        // top chapter progress bar; scales smoothly with 16:9 viewport size).
         let left_inset = if !is_playing && self.order_panel_open {
-            ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0
+            (ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0).max(m.inset_x)
         } else {
-            24.0
+            m.inset_x
         };
+        let right_inset = m.inset_x;
+        let bottom_inset = m.inset_y;
         let top_inset = if is_playing {
-            22.0
+            if board.has_visible_progress() {
+                let cp = ChapterProgressMetrics::for_viewport(viewport);
+                match corner {
+                    Corner::TopLeft => (cp.top_inset + (6.0 * m.scale).round()).max(m.inset_y),
+                    Corner::TopRight => {
+                        (cp.track_bottom_y + (8.0 * m.scale).round()).max(m.inset_y)
+                    }
+                    _ => m.inset_y,
+                }
+            } else {
+                m.inset_y
+            }
         } else {
             match corner {
-                Corner::TopLeft => 92.0,
-                Corner::TopRight => 76.0,
-                _ => 22.0,
+                Corner::TopLeft => 92.0_f32.max(m.inset_y),
+                Corner::TopRight => 76.0_f32.max(m.inset_y),
+                _ => m.inset_y,
             }
         };
         let mut container = div().absolute().flex().flex_col().gap(px(8.0));
         container = match corner {
-            Corner::BottomLeft => container.left(px(left_inset)).bottom(px(20.0)).items_start(),
-            Corner::BottomRight => container.right(px(24.0)).bottom(px(20.0)).items_end(),
-            Corner::TopLeft => container.left(px(left_inset)).top(px(top_inset)).items_start(),
-            Corner::TopRight => container.right(px(24.0)).top(px(top_inset)).items_end(),
+            Corner::BottomLeft => container
+                .left(px(left_inset))
+                .bottom(px(bottom_inset))
+                .items_start(),
+            Corner::BottomRight => container
+                .right(px(right_inset))
+                .bottom(px(bottom_inset))
+                .items_end(),
+            Corner::TopLeft => container
+                .left(px(left_inset))
+                .top(px(top_inset))
+                .items_start(),
+            Corner::TopRight => container
+                .right(px(right_inset))
+                .top(px(top_inset))
+                .items_end(),
         };
 
         // Optional Edit-mode per-canvas signature popover.

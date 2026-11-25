@@ -268,15 +268,18 @@ fn estimate_markdown_height(
         let h = match block {
             MarkdownBlock::Tag(t) => estimate_wrapped_lines(&t, inner_w, 13.0) * (13.0 * 1.35),
             MarkdownBlock::Heading1(t) => {
-                estimate_wrapped_lines(&t, inner_w, title_sz) * (title_sz * title_lh)
+                let plain = super::highlight::parse_inline_markup(&t).text;
+                estimate_wrapped_lines(&plain, inner_w, title_sz) * (title_sz * title_lh)
             }
             MarkdownBlock::Heading2(t) => {
                 let sz = (title_sz * 0.78).max(body_sz + 1.5);
-                estimate_wrapped_lines(&t, inner_w, sz) * (sz * title_lh)
+                let plain = super::highlight::parse_inline_markup(&t).text;
+                estimate_wrapped_lines(&plain, inner_w, sz) * (sz * title_lh)
             }
             MarkdownBlock::Heading3(t) => {
                 let sz = (title_sz * 0.64).max(body_sz + 1.0);
-                estimate_wrapped_lines(&t, inner_w, sz) * (sz * title_lh)
+                let plain = super::highlight::parse_inline_markup(&t).text;
+                estimate_wrapped_lines(&plain, inner_w, sz) * (sz * title_lh)
             }
             MarkdownBlock::Divider => 8.0,
             MarkdownBlock::Table { headers, rows, .. } => {

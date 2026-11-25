@@ -14,8 +14,9 @@ pub mod storage;
 pub mod updater;
 
 pub use camera::{
-    Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM,
-    PLAY_PROGRESS_TOP_INSET, Point2, Rect, Size2,
+    Camera, CameraTransition, ChapterProgressMetrics, CubicBezier, DotGridParams, MAX_ZOOM,
+    MIN_ZOOM, OVERLAY_MAX_SCALE, OVERLAY_MIN_SCALE, OVERLAY_REF_HEIGHT, PLAY_PROGRESS_TOP_INSET,
+    Point2, Rect, SignatureMetrics, Size2, overlay_viewport_scale,
 };
 pub use editor::{
     AlignAxis, DRAG_MOVE_THRESHOLD_SCREEN_PX, DistributeAxis, EDGE_HIT_DISTANCE_SCREEN_PX,

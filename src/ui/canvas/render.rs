@@ -697,6 +697,7 @@ impl Render for CanvasView {
                     &progress_snap,
                     &anim_fills,
                     play.hovered_chapter,
+                    viewport,
                     &self.ui_theme,
                     &self.template,
                     ChapterProgressCallbacks {
@@ -1540,7 +1541,7 @@ impl Render for CanvasView {
         }
 
         // 6b. Corner creator signature overlay (live-synced with global Settings + per-board override).
-        if let Some(sig_layer) = self.render_signature_overlay(is_playing, cx) {
+        if let Some(sig_layer) = self.render_signature_overlay(is_playing, viewport, cx) {
             root = root.child(sig_layer);
         }
 

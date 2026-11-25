@@ -13,8 +13,154 @@ pub const DOT_FADE_MIN_SCALE: f32 = 0.20;
 /// Camera scale at which the dot grid begins fading out when zooming out (`40%`).
 pub const DOT_FADE_MAX_SCALE: f32 = 0.40;
 
-/// Extra top safe margin (px) reserved when the play-mode chapter progress bar is visible.
-pub const PLAY_PROGRESS_TOP_INSET: f32 = 42.0;
+/// Base top safe margin (px at `1440×810`) reserved when the play-mode chapter progress bar is visible.
+pub const PLAY_PROGRESS_TOP_INSET: f32 = 46.0;
+/// Reference 16:9 stage height (`1440×810` logical px = `1.0×`) for screen-space presentation
+/// overlays (creator signature watermark and top chapter progress bar).
+pub const OVERLAY_REF_HEIGHT: f32 = 810.0;
+/// Lower clamp for overlay scaling so compact/mobile viewports remain legible.
+pub const OVERLAY_MIN_SCALE: f32 = 0.78;
+/// Upper clamp for overlay scaling so 5K/ultrawide displays stay balanced.
+pub const OVERLAY_MAX_SCALE: f32 = 2.20;
+
+/// Compute the uniform 16:9 viewport scale factor for screen-space presentation overlays.
+///
+/// Uses the inscribed 16:9 height `min(vh, vw * 9 / 16)` divided by [`OVERLAY_REF_HEIGHT`] so
+/// corner signatures and the top chapter progress bar preserve the same relative size in 16:9
+/// recordings regardless of monitor resolution.
+pub fn overlay_viewport_scale(viewport: Size2) -> f32 {
+    if !viewport.w.is_finite() || !viewport.h.is_finite() || viewport.w <= 0.0 || viewport.h <= 0.0
+    {
+        return 1.0;
+    }
+    let ref_h = viewport.h.min(viewport.w * (9.0 / 16.0));
+    (ref_h / OVERLAY_REF_HEIGHT).clamp(OVERLAY_MIN_SCALE, OVERLAY_MAX_SCALE)
+}
+
+/// Layout metrics for the screen-corner creator signature overlay (pure logic, shared across
+/// desktop GPUI rendering and offline HTML export).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignatureMetrics {
+    pub scale: f32,
+    pub font_px: f32,
+    pub handle_px: f32,
+    pub icon_px: f32,
+    pub icon_slot_w: f32,
+    /// Horizontal gap between platform icon/slot and text block.
+    pub icon_gap: f32,
+    /// Horizontal gap between display name and `@handle`.
+    pub text_gap: f32,
+    /// Vertical gap between stacked rows in vertical (`Column`) layout.
+    pub col_gap: f32,
+    /// Horizontal gap between side-by-side entries in horizontal (`Row`) layout.
+    pub row_gap: f32,
+    /// Inner horizontal padding of the signature container.
+    pub pad_x: f32,
+    /// Inner vertical padding of the signature container.
+    pub pad_y: f32,
+    /// Outer horizontal margin from viewport left/right edge.
+    pub inset_x: f32,
+    /// Outer vertical margin from viewport top/bottom edge.
+    pub inset_y: f32,
+}
+
+impl SignatureMetrics {
+    /// Reference `1.0×` metrics at `1440×810` for `size` (also exported as unitless CSS tokens).
+    pub const fn base(size: crate::model::TextSize) -> Self {
+        let (font_px, handle_px, icon_px, icon_gap, text_gap, col_gap, row_gap) = match size {
+            crate::model::TextSize::S => (14.5, 13.0, 18.0, 7.5, 5.5, 7.0, 18.0),
+            crate::model::TextSize::M => (18.0, 16.0, 22.0, 9.0, 7.0, 8.5, 22.0),
+            crate::model::TextSize::L => (22.0, 19.5, 27.0, 11.0, 8.5, 10.5, 26.0),
+        };
+        Self {
+            scale: 1.0,
+            font_px,
+            handle_px,
+            icon_px,
+            icon_slot_w: icon_px * 1.40,
+            icon_gap,
+            text_gap,
+            col_gap,
+            row_gap,
+            pad_x: 10.0,
+            pad_y: 6.0,
+            inset_x: 24.0,
+            inset_y: 20.0,
+        }
+    }
+
+    /// Viewport-scaled signature metrics for `size` inside `viewport`.
+    pub fn for_viewport(size: crate::model::TextSize, viewport: Size2) -> Self {
+        let base = Self::base(size);
+        let s = overlay_viewport_scale(viewport);
+        let icon_px = (base.icon_px * s).round();
+        Self {
+            scale: s,
+            font_px: (base.font_px * s * 2.0).round() * 0.5,
+            handle_px: (base.handle_px * s * 2.0).round() * 0.5,
+            icon_px,
+            icon_slot_w: (icon_px * 1.40).round(),
+            icon_gap: (base.icon_gap * s).round(),
+            text_gap: (base.text_gap * s).round(),
+            col_gap: (base.col_gap * s).round(),
+            row_gap: (base.row_gap * s).round(),
+            pad_x: (base.pad_x * s).round(),
+            pad_y: (base.pad_y * s).round(),
+            inset_x: (base.inset_x * s).round(),
+            inset_y: (base.inset_y * s).round(),
+        }
+    }
+}
+
+/// Viewport-scaled layout metrics for the play-mode top chapter progress bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChapterProgressMetrics {
+    pub scale: f32,
+    pub pad_x: f32,
+    pub pad_top: f32,
+    pub seg_hit_py: f32,
+    pub track_h: f32,
+    pub track_h_active: f32,
+    pub track_gap: f32,
+    pub dot_px: f32,
+    pub label_gap: f32,
+    pub title_font_px: f32,
+    pub tip_font_px: f32,
+    /// Hover tooltip top offset relative to its segment hit box.
+    pub tip_top: f32,
+    /// Total top vertical band reserved for the progress bar (camera framing & top-left signature).
+    pub top_inset: f32,
+    /// Bottom screen Y of the segmented track strip (top-right signature clearance).
+    pub track_bottom_y: f32,
+}
+
+impl ChapterProgressMetrics {
+    /// Viewport-scaled chapter progress bar metrics inside `viewport`.
+    pub fn for_viewport(viewport: Size2) -> Self {
+        let s = overlay_viewport_scale(viewport);
+        let pad_top = (5.0 * s).round();
+        let seg_hit_py = (8.0 * s).round().max(6.0);
+        let track_h = (2.5 * s).max(2.0);
+        let track_h_active = (3.2 * s).max(2.5);
+        let track_bottom_y = (pad_top + seg_hit_py + track_h_active).round();
+        Self {
+            scale: s,
+            pad_x: (24.0 * s).round(),
+            pad_top,
+            seg_hit_py,
+            track_h,
+            track_h_active,
+            track_gap: (6.5 * s).round(),
+            dot_px: (6.0 * s).round().max(5.0),
+            label_gap: (8.0 * s).round(),
+            title_font_px: (14.0 * s * 2.0).round() * 0.5,
+            tip_font_px: (11.5 * s * 2.0).round().clamp(22.0, 34.0) * 0.5,
+            tip_top: (seg_hit_py * 2.0 + track_h_active + 2.0 * s).round(),
+            top_inset: (PLAY_PROGRESS_TOP_INSET * s).round(),
+            track_bottom_y,
+        }
+    }
+}
 
 /// Uniform world-locked dot-grid parameters (never jumps across zoom levels).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -752,5 +898,44 @@ mod tests {
         trans.animate_to(Camera::new(0.4, 200.0, -50.0), 1.0, 1.0, CubicBezier::CAMERA);
         assert!(trans.is_scale_animating(1.5));
         assert!(!trans.is_scale_animating(2.1));
+    }
+
+    #[test]
+    fn overlay_metrics_scale_proportionally_across_16_9_and_clamped_viewports() {
+        use crate::model::TextSize;
+
+        // Reference 1440×810 (16:9) and 1440×900 (16:10) both share inscribed 16:9 height 810 -> 1.0x.
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(1440.0, 810.0)), 1.0));
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(1440.0, 900.0)), 1.0));
+        // 1920×1080 -> 4/3x, 2560×1440 -> 16/9x.
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(1920.0, 1080.0)), 1080.0 / 810.0));
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(2560.0, 1440.0)), 1440.0 / 810.0));
+        // Portrait mobile clamps safely at OVERLAY_MIN_SCALE; degenerate viewports fall back to 1.0.
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(390.0, 844.0)), OVERLAY_MIN_SCALE));
+        assert!(approx_eq(overlay_viewport_scale(Size2::new(0.0, 0.0)), 1.0));
+
+        // Signature presets grow monotonically (S < M < L) and scale cleanly to 1080p.
+        let vp_ref = Size2::new(1440.0, 810.0);
+        let vp_1080 = Size2::new(1920.0, 1080.0);
+        let s = SignatureMetrics::for_viewport(TextSize::S, vp_ref);
+        let m = SignatureMetrics::for_viewport(TextSize::M, vp_ref);
+        let l = SignatureMetrics::for_viewport(TextSize::L, vp_ref);
+        assert!(s.font_px < m.font_px && m.font_px < l.font_px);
+        assert!(s.icon_px < m.icon_px && m.icon_px < l.icon_px);
+        assert!(m.handle_px < m.font_px);
+        assert!(m.icon_slot_w > m.icon_px);
+
+        let m_1080 = SignatureMetrics::for_viewport(TextSize::M, vp_1080);
+        assert!(approx_eq(m_1080.font_px, 24.0));
+        assert!(m_1080.icon_px > m.icon_px);
+        assert!(m_1080.inset_x > m.inset_x && m_1080.inset_y > m.inset_y);
+
+        // Chapter progress metrics scale smoothly and keep top_inset cleanly above the track strip.
+        let cp_ref = ChapterProgressMetrics::for_viewport(vp_ref);
+        let cp_1080 = ChapterProgressMetrics::for_viewport(vp_1080);
+        assert!(approx_eq(cp_ref.title_font_px, 14.0));
+        assert!(cp_1080.title_font_px > cp_ref.title_font_px);
+        assert!(cp_1080.top_inset > cp_ref.top_inset);
+        assert!(cp_ref.top_inset > cp_ref.track_bottom_y);
     }
 }

@@ -522,92 +522,52 @@ fn layout_markdown_blocks(
                 });
                 y += h;
             }
-            MarkdownBlock::Heading1(title) => {
-                let lh = m.title_size * m.title_line_height;
-                let (_, h) = measure_text_block(&TextRasterSpec {
-                    text: &title,
-                    mono: false,
-                    font_size: m.title_size,
-                    font_weight: m.title_weight.0,
-                    line_height: lh,
-                    color: m.title_color,
-                    max_width: Some(m.inner_w),
-                    spans: &[],
-                    scale: STANDARD_RASTER_SCALE,
-                });
+            MarkdownBlock::Heading1(ref text)
+            | MarkdownBlock::Heading2(ref text)
+            | MarkdownBlock::Heading3(ref text) => {
+                let font_size = match block {
+                    MarkdownBlock::Heading1(_) => m.title_size,
+                    MarkdownBlock::Heading2(_) => (m.title_size * 0.78).max(m.body_size + 1.5),
+                    MarkdownBlock::Heading3(_) => (m.title_size * 0.64).max(m.body_size + 1.0),
+                    _ => unreachable!(),
+                };
+                let lh = font_size * m.title_line_height;
+                let (plain, spans, raw_links) =
+                    build_inline_spans(text, m.title_color, m.link_color, m.code_tone, template);
+                let query_ranges: Vec<_> = raw_links.iter().map(|(r, _)| r.clone()).collect();
+                let (_, h, hit_rects) = measure_text_block_with_span_rects(
+                    &TextRasterSpec {
+                        text: &plain,
+                        mono: false,
+                        font_size,
+                        font_weight: m.title_weight.0,
+                        line_height: lh,
+                        color: m.title_color,
+                        max_width: Some(m.inner_w),
+                        spans: &spans,
+                        scale: STANDARD_RASTER_SCALE,
+                    },
+                    &query_ranges,
+                    block_align,
+                );
+                for (q_idx, r) in hit_rects {
+                    if let Some((_, url)) = raw_links.get(q_idx) {
+                        links.push((Rect::new(m.x + r.x, y + r.y, r.w, r.h), url.clone()));
+                    }
+                }
                 base_ops.push(DrawOp::Text {
                     x: m.x,
                     y,
                     max_width: Some(m.inner_w),
                     clip_width: None,
                     align: block_align,
-                    text: title,
+                    text: plain,
                     mono: false,
-                    font_size: m.title_size,
+                    font_size,
                     font_weight: m.title_weight.0,
                     line_height: lh,
                     color: m.title_color,
-                    spans: Vec::new(),
-                });
-                y += h;
-            }
-            MarkdownBlock::Heading2(sub) => {
-                let h2_size = (m.title_size * 0.78).max(m.body_size + 1.5);
-                let lh = h2_size * m.title_line_height;
-                let (_, h) = measure_text_block(&TextRasterSpec {
-                    text: &sub,
-                    mono: false,
-                    font_size: h2_size,
-                    font_weight: m.title_weight.0,
-                    line_height: lh,
-                    color: m.title_color,
-                    max_width: Some(m.inner_w),
-                    spans: &[],
-                    scale: STANDARD_RASTER_SCALE,
-                });
-                base_ops.push(DrawOp::Text {
-                    x: m.x,
-                    y,
-                    max_width: Some(m.inner_w),
-                    clip_width: None,
-                    align: block_align,
-                    text: sub,
-                    mono: false,
-                    font_size: h2_size,
-                    font_weight: m.title_weight.0,
-                    line_height: lh,
-                    color: m.title_color,
-                    spans: Vec::new(),
-                });
-                y += h;
-            }
-            MarkdownBlock::Heading3(h3) => {
-                let h3_size = (m.title_size * 0.64).max(m.body_size + 1.0);
-                let lh = h3_size * m.title_line_height;
-                let (_, h) = measure_text_block(&TextRasterSpec {
-                    text: &h3,
-                    mono: false,
-                    font_size: h3_size,
-                    font_weight: m.title_weight.0,
-                    line_height: lh,
-                    color: m.title_color,
-                    max_width: Some(m.inner_w),
-                    spans: &[],
-                    scale: STANDARD_RASTER_SCALE,
-                });
-                base_ops.push(DrawOp::Text {
-                    x: m.x,
-                    y,
-                    max_width: Some(m.inner_w),
-                    clip_width: None,
-                    align: block_align,
-                    text: h3,
-                    mono: false,
-                    font_size: h3_size,
-                    font_weight: m.title_weight.0,
-                    line_height: lh,
-                    color: m.title_color,
-                    spans: Vec::new(),
+                    spans,
                 });
                 y += h;
             }
@@ -2774,5 +2734,49 @@ mod tests {
             .find(|s| s.underline)
             .expect("labeled link should produce an underlined span");
         assert_eq!(&plain[text_link_span.byte_range.clone()], "官网");
+    }
+
+    #[test]
+    fn headings_render_inline_code_highlight_and_clickable_links() {
+        let tpl = Template::slate();
+        let node = Node {
+            id: NodeId::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 440.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: crate::model::TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
+                markdown: "# 私信 `@Equifax` 解封三步走\n## ==重点== 查看 [指南](https://telluma.app)"
+                    .into(),
+            },
+        };
+        let mut cache = CardTextureCache::new();
+        let plan = cache.ensure_plan(&node, &tpl, &HashMap::new(), &HashMap::new());
+        assert!(plan.world_h > 80.0);
+        assert_eq!(plan.links.len(), 1);
+        assert_eq!(plan.links[0].1, "https://telluma.app");
+
+        let text_ops: Vec<(&str, &[TextSpanStyle])> = plan
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Text { text, spans, .. } => Some((text.as_str(), spans.as_slice())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text_ops.len(), 2);
+        assert_eq!(text_ops[0].0, "私信 @Equifax 解封三步走");
+        assert_eq!(text_ops[0].1.len(), 1);
+        assert!(text_ops[0].1[0].background.is_some());
+        assert_eq!(&text_ops[0].0[text_ops[0].1[0].byte_range.clone()], "@Equifax");
+        assert!(text_ops[1].0.starts_with("重点 查看 指南"));
+        assert!(text_ops[1].1.iter().any(|s| s.background.is_some()));
+        assert!(text_ops[1].1.iter().any(|s| s.underline));
     }
 }

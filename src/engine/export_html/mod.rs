@@ -21,6 +21,7 @@ use crate::model::{
     TemplateId, TextSize, ThemeMode, parse_card_markdown, stat_value_font_size,
 };
 
+use super::camera::SignatureMetrics;
 use super::highlight::{CodeTokenKind, InlineStyle, highlight_code_lines, parse_inline_markup};
 use super::presenter::step_display_title;
 use super::storage::{AssetStore, encode_base64, sniff_image_dimensions};
@@ -915,13 +916,19 @@ fn append_parsed_blocks(out: &mut String, blocks: &[MarkdownBlock]) {
                 let _ = write!(out, "<div class=\"md-tag{gap_cls}\">{}</div>", escape_html(tag));
             }
             MarkdownBlock::Heading1(h1) => {
-                let _ = write!(out, "<div class=\"md-h1{gap_cls}\">{}</div>", escape_html(h1));
+                let _ = write!(out, "<div class=\"md-h1{gap_cls}\">");
+                append_inline_markup_html(out, h1);
+                out.push_str("</div>");
             }
             MarkdownBlock::Heading2(h2) => {
-                let _ = write!(out, "<div class=\"md-h2{gap_cls}\">{}</div>", escape_html(h2));
+                let _ = write!(out, "<div class=\"md-h2{gap_cls}\">");
+                append_inline_markup_html(out, h2);
+                out.push_str("</div>");
             }
             MarkdownBlock::Heading3(h3) => {
-                let _ = write!(out, "<div class=\"md-h3{gap_cls}\">{}</div>", escape_html(h3));
+                let _ = write!(out, "<div class=\"md-h3{gap_cls}\">");
+                append_inline_markup_html(out, h3);
+                out.push_str("</div>");
             }
             MarkdownBlock::Divider => {
                 let _ = write!(out, "<div class=\"md-hr{gap_cls}\"></div>");
@@ -1103,15 +1110,10 @@ fn build_signature_html(board: &Board, options: &HtmlExportOptions) -> String {
         Corner::TopLeft => "sig-tl",
         Corner::TopRight => "sig-tr",
     };
-    let (font_px, icon_px, item_gap) = match sig.size {
-        TextSize::S => (12.0_f32, 15.0_f32, 10.0_f32),
-        TextSize::M => (13.5_f32, 17.0_f32, 12.0_f32),
-        TextSize::L => (15.5_f32, 20.0_f32, 14.0_f32),
-    };
+    let m = SignatureMetrics::base(sig.size);
     let is_col = sig.layout == SignatureLayout::Column;
     let layout_cls = if is_col { "sig-col" } else { "sig-row" };
-    let icon_slot_w = (icon_px * 1.40).round();
-    let col_gap = (item_gap * 0.55).max(5.0);
+    let container_gap = if is_col { m.col_gap } else { m.row_gap };
 
     let custom_data: Vec<Option<String>> = active
         .iter()
@@ -1131,8 +1133,8 @@ fn build_signature_html(board: &Board, options: &HtmlExportOptions) -> String {
     });
 
     let mut out = format!(
-        "  <div id=\"signature-overlay\" class=\"{corner_cls} {layout_cls}\" style=\"gap:{:.1}px\">",
-        if is_col { col_gap } else { item_gap }
+        "  <div id=\"signature-overlay\" class=\"{corner_cls} {layout_cls}\" style=\"--sig-font:{:.1};--sig-handle:{:.1};--sig-icon:{:.1};--sig-slot-w:{:.1};--sig-icon-gap:{:.1};--sig-text-gap:{:.1};--sig-gap:{:.1}\">",
+        m.font_px, m.handle_px, m.icon_px, m.icon_slot_w, m.icon_gap, m.text_gap, container_gap
     );
 
     for (idx, it) in active.iter().enumerate() {
@@ -1141,17 +1143,14 @@ fn build_signature_html(board: &Board, options: &HtmlExportOptions) -> String {
             SignaturePlatform::TextOnly => None,
             SignaturePlatform::Custom => custom_data[idx].as_ref().map(|uri| {
                 format!(
-                    "<img class=\"sig-custom-icon\" src=\"{uri}\" alt=\"\" style=\"width:{icon_px:.0}px;height:{icon_px:.0}px\" draggable=\"false\">"
+                    "<img class=\"sig-custom-icon\" src=\"{uri}\" alt=\"\" draggable=\"false\">"
                 )
             }),
-            other => Some(platform_icon_svg(other, icon_px)),
+            other => Some(platform_icon_svg(other)),
         };
 
         if is_col && has_any_icon {
-            let _ = write!(
-                out,
-                "<span class=\"sig-icon-slot\" style=\"width:{icon_slot_w:.0}px;height:{icon_px:.0}px\">"
-            );
+            out.push_str("<span class=\"sig-icon-slot\">");
             if let Some(svg) = icon_html {
                 out.push_str(&svg);
             }
@@ -1160,22 +1159,22 @@ fn build_signature_html(board: &Board, options: &HtmlExportOptions) -> String {
             out.push_str(&svg);
         }
 
+        out.push_str("<span class=\"sig-text\">");
         if !it.name.trim().is_empty() {
             let _ = write!(
                 out,
-                "<span class=\"sig-name\" style=\"font-size:{font_px:.1}px\">{}</span>",
+                "<span class=\"sig-name\">{}</span>",
                 escape_html(it.name.trim())
             );
         }
         if !it.handle.trim().is_empty() {
             let _ = write!(
                 out,
-                "<span class=\"sig-handle\" style=\"font-size:{:.1}px\">{}</span>",
-                font_px - 0.5,
+                "<span class=\"sig-handle\">{}</span>",
                 escape_html(it.handle.trim())
             );
         }
-        out.push_str("</div>");
+        out.push_str("</span></div>");
     }
     out.push_str("</div>");
     out
@@ -1187,60 +1186,60 @@ fn read_custom_icon_data_uri(path: &Path) -> Option<String> {
     Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
 }
 
-fn platform_icon_svg(platform: SignaturePlatform, height_px: f32) -> String {
-    let h = height_px.round();
+fn platform_icon_svg(platform: SignaturePlatform) -> String {
     match platform {
-        SignaturePlatform::YouTube => {
-            let w = (height_px * 1.40).round();
-            format!(
-                "<svg class=\"sig-svg\" width=\"{w:.0}\" height=\"{h:.0}\" viewBox=\"0 0 28 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
-                 <path d=\"M14 0.4C20.5 0.4 23.5 0.7 24.6 1.4C26.6 2.5 27.6 5.4 27.6 10C27.6 14.6 26.6 17.5 24.6 18.6C23.5 19.3 20.5 19.6 14 19.6C7.5 19.6 4.5 19.3 3.4 18.6C1.4 17.5 0.4 14.6 0.4 10C0.4 5.4 1.4 2.5 3.4 1.4C4.5 0.7 7.5 0.4 14 0.4Z\" fill=\"#FF0000\"/>\
-                 <polygon points=\"11.1,5.8 18.6,10 11.1,14.2\" fill=\"#FFFFFF\"/>\
-                 </svg>"
-            )
-        }
-        SignaturePlatform::X => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::YouTube => String::from(
+            "<svg class=\"sig-svg sig-svg-wide\" viewBox=\"0 0 28 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+             <path d=\"M14 0.4C20.5 0.4 23.5 0.7 24.6 1.4C26.6 2.5 27.6 5.4 27.6 10C27.6 14.6 26.6 17.5 24.6 18.6C23.5 19.3 20.5 19.6 14 19.6C7.5 19.6 4.5 19.3 3.4 18.6C1.4 17.5 0.4 14.6 0.4 10C0.4 5.4 1.4 2.5 3.4 1.4C4.5 0.7 7.5 0.4 14 0.4Z\" fill=\"#FF0000\"/>\
+             <polygon points=\"11.1,5.8 18.6,10 11.1,14.2\" fill=\"#FFFFFF\"/>\
+             </svg>",
+        ),
+        SignaturePlatform::X => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#0F1419\"/>\
+             <rect x=\"0.4\" y=\"0.4\" width=\"19.2\" height=\"19.2\" rx=\"4.5\" stroke=\"rgba(255,255,255,0.18)\" stroke-width=\"0.8\"/>\
              <polygon points=\"14.1,4.4 15.7,4.4 5.9,15.6 4.3,15.6\" fill=\"#FFFFFF\"/>\
              <polygon points=\"4.3,4.4 8.2,4.4 15.8,15.6 11.9,15.6\" fill=\"#FFFFFF\"/>\
              <polygon points=\"5.75,5.5 7.25,5.5 14.35,14.5 12.85,14.5\" fill=\"#0F1419\"/>\
-             </svg>"
+             </svg>",
         ),
-        SignaturePlatform::Bilibili => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::Bilibili => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#00AEEC\"/>\
              <rect x=\"4.2\" y=\"7.2\" width=\"11.6\" height=\"8.2\" rx=\"2\" stroke=\"#FFFFFF\" stroke-width=\"1.45\"/>\
              <path d=\"M6.8 4.7L8.7 7.2M13.2 4.7L11.3 7.2M7.8 10.4V12.1M12.2 10.4V12.1\" stroke=\"#FFFFFF\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>\
-             </svg>"
+             </svg>",
         ),
-        SignaturePlatform::Douyin => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::Douyin => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#161823\"/>\
+             <rect x=\"0.4\" y=\"0.4\" width=\"19.2\" height=\"19.2\" rx=\"4.5\" stroke=\"rgba(255,255,255,0.18)\" stroke-width=\"0.8\"/>\
              <circle cx=\"8.6\" cy=\"13\" r=\"2.5\" stroke=\"#FFFFFF\" stroke-width=\"1.7\"/>\
              <path d=\"M11.1 13V4.8C11.4 7 13 8.2 14.8 8.2\" stroke=\"#FFFFFF\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
-             </svg>"
+             </svg>",
         ),
-        SignaturePlatform::Xiaohongshu => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::Xiaohongshu => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#FF2442\"/>\
              <rect x=\"5.2\" y=\"4.4\" width=\"9.6\" height=\"11.2\" rx=\"1.8\" stroke=\"#FFFFFF\" stroke-width=\"1.45\"/>\
              <path d=\"M7.6 8.2H12.4M7.6 11.4H11.2\" stroke=\"#FFFFFF\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>\
-             </svg>"
+             </svg>",
         ),
-        SignaturePlatform::Website => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::Website => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#1D1D1F\"/>\
+             <rect x=\"0.4\" y=\"0.4\" width=\"19.2\" height=\"19.2\" rx=\"4.5\" stroke=\"rgba(255,255,255,0.18)\" stroke-width=\"0.8\"/>\
              <circle cx=\"10\" cy=\"10\" r=\"5.4\" stroke=\"#FFFFFF\" stroke-width=\"1.35\"/>\
              <path d=\"M4.7 10H15.3M10 4.6C12.8 6.8 12.8 13.2 10 15.4M10 4.6C7.2 6.8 7.2 13.2 10 15.4\" stroke=\"#FFFFFF\" stroke-width=\"1.35\" stroke-linecap=\"round\"/>\
-             </svg>"
+             </svg>",
         ),
-        SignaturePlatform::Email => format!(
-            "<svg class=\"sig-svg\" width=\"{h:.0}\" height=\"{h:.0}\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
+        SignaturePlatform::Email => String::from(
+            "<svg class=\"sig-svg\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\
              <rect width=\"20\" height=\"20\" rx=\"4.8\" fill=\"#1D1D1F\"/>\
+             <rect x=\"0.4\" y=\"0.4\" width=\"19.2\" height=\"19.2\" rx=\"4.5\" stroke=\"rgba(255,255,255,0.18)\" stroke-width=\"0.8\"/>\
              <rect x=\"4.3\" y=\"6\" width=\"11.4\" height=\"8\" rx=\"1.4\" stroke=\"#FFFFFF\" stroke-width=\"1.4\"/>\
              <path d=\"M4.8 6.7L10 10.8L15.2 6.7\" stroke=\"#FFFFFF\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
-             </svg>"
+             </svg>",
         ),
         SignaturePlatform::TextOnly | SignaturePlatform::Custom => String::new(),
     }
@@ -1457,6 +1456,9 @@ mod tests {
         );
         assert!(with_sig.contains("id=\"signature-overlay\""));
         assert!(with_sig.contains("sig-tr"));
+        assert!(with_sig.contains("--sig-font:18.0"));
+        assert!(with_sig.contains("--ov-u:"));
+        assert!(with_sig.contains("sig-svg-wide"));
         assert!(with_sig.contains("Howie 频道"));
         assert!(with_sig.contains("@howie"));
         assert!(with_sig.contains("#FF0000")); // 内联 YouTube SVG
@@ -1741,7 +1743,7 @@ mod tests {
             rotation: 0.0,
             group_id: None,
             content: NodeContent::Text {
-                markdown: "# H1\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
+                markdown: "# 私信 `@Equifax` ==解封==\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
                     .into(),
                 size: TextSize::M,
                 surface: crate::model::CardSurface::Solid,
@@ -1752,6 +1754,7 @@ mod tests {
         board.nodes.push(node);
         board.steps.push(vec![id]);
         let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(html.contains(r#"<div class=\"md-h1 md-first\">私信 <code class=\"md-code\">@Equifax<\/code> <mark class=\"md-mark\">解封<\/mark><\/div>"#));
         assert!(html.contains(r#"<div class=\"md-h3\">三级标题<\/div>"#));
         assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-bullet\">◦<\/span><span class=\"md-li-body\">二级项<\/span><\/div>"#));
         assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-num\">1<\/span><span class=\"md-li-body\">有序二<\/span><\/div>"#));

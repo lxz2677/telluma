@@ -7,7 +7,7 @@ use gpui::{
     point, prelude::*, px, relative,
 };
 
-use crate::engine::PlayerState;
+use crate::engine::{ChapterProgressMetrics, PlayerState, Size2};
 use crate::i18n::Lang;
 use crate::model::PlaybackProgressSnapshot;
 use crate::theme::{Template, UiTheme};
@@ -374,11 +374,13 @@ pub fn render_play_chapter_progress(
     snapshot: &PlaybackProgressSnapshot,
     animated_fills: &[f32],
     hovered_segment: Option<usize>,
+    viewport: Size2,
     ui: &UiTheme,
     template: &Template,
     callbacks: ChapterProgressCallbacks,
 ) -> AnyElement {
     let pb = template.progress_bar;
+    let m = ChapterProgressMetrics::for_viewport(viewport);
     let total_segs = snapshot.segments.len();
 
     let tip_shadow = vec![BoxShadow {
@@ -394,7 +396,7 @@ pub fn render_play_chapter_progress(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0));
+        .gap(px(m.track_gap));
 
     for (idx, seg) in snapshot.segments.iter().enumerate() {
         let is_hovered = hovered_segment == Some(idx);
@@ -408,7 +410,11 @@ pub fn render_play_chapter_progress(
         } else {
             pb.fill_done
         };
-        let track_h = if seg.is_active || is_hovered { 2.5 } else { 2.0 };
+        let track_h = if seg.is_active || is_hovered {
+            m.track_h_active
+        } else {
+            m.track_h
+        };
         let start_step = seg.start_step;
         let on_jump = callbacks.on_jump.clone();
         let on_hover = callbacks.on_hover.clone();
@@ -430,7 +436,7 @@ pub fn render_play_chapter_progress(
         let mut seg_hit = div()
             .id(("play-cp-seg", idx))
             .relative()
-            .py(px(8.0))
+            .py(px(m.seg_hit_py))
             .flex()
             .flex_row()
             .items_center()
@@ -445,28 +451,28 @@ pub fn render_play_chapter_progress(
         if is_hovered && !seg.title.trim().is_empty() {
             let pill = div()
                 .flex_shrink_0()
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(px((8.0 * m.scale).round()))
+                .py(px((3.0 * m.scale).round()))
                 .rounded(px(6.0))
                 .bg(ui.panel.opacity(0.96))
                 .border_1()
                 .border_color(ui.border)
                 .shadow(tip_shadow.clone())
                 .font_family(template.fonts.sans)
-                .text_size(px(11.0))
+                .text_size(px(m.tip_font_px))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui.text)
                 .whitespace_nowrap()
                 .child(seg.title.clone());
 
             let tip_anchor = if idx == 0 {
-                div().absolute().top(px(20.0)).left_0().child(pill)
+                div().absolute().top(px(m.tip_top)).left_0().child(pill)
             } else if idx + 1 == total_segs && total_segs > 1 {
-                div().absolute().top(px(20.0)).right_0().child(pill)
+                div().absolute().top(px(m.tip_top)).right_0().child(pill)
             } else {
                 div()
                     .absolute()
-                    .top(px(20.0))
+                    .top(px(m.tip_top))
                     .left_0()
                     .right_0()
                     .flex()
@@ -487,8 +493,8 @@ pub fn render_play_chapter_progress(
         .top_0()
         .left_0()
         .right_0()
-        .px(px(24.0))
-        .pt(px(4.0))
+        .px(px(m.pad_x))
+        .pt(px(m.pad_top))
         .flex()
         .flex_col()
         .child(tracks_row);
@@ -499,11 +505,11 @@ pub fn render_play_chapter_progress(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(m.label_gap))
                 .child(
                     div()
-                        .w(px(5.0))
-                        .h(px(5.0))
+                        .w(px(m.dot_px))
+                        .h(px(m.dot_px))
                         .rounded_full()
                         .bg(pb.fill_active)
                         .flex_shrink_0(),
@@ -511,7 +517,8 @@ pub fn render_play_chapter_progress(
                 .child(
                     div()
                         .font_family(template.fonts.sans)
-                        .text_size(px(12.0))
+                        .text_size(px(m.title_font_px))
+                        .line_height(px((m.title_font_px * 1.35).round()))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pb.text)
                         .overflow_hidden()

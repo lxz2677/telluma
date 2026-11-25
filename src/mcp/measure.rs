@@ -681,15 +681,18 @@ pub(super) fn measure_markdown_coretext(
         match block {
             MarkdownBlock::Tag(t) => y += measure(&t, tag_size, 500.0, tag_size * 1.35, inner_w),
             MarkdownBlock::Heading1(t) => {
-                y += measure(&t, title_size, title_weight, title_size * title_lh, inner_w)
+                let plain = crate::engine::parse_inline_markup(&t).text;
+                y += measure(&plain, title_size, title_weight, title_size * title_lh, inner_w);
             }
             MarkdownBlock::Heading2(t) => {
                 let sz = (title_size * 0.78).max(body_size + 1.5);
-                y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
+                let plain = crate::engine::parse_inline_markup(&t).text;
+                y += measure(&plain, sz, title_weight, sz * title_lh, inner_w);
             }
             MarkdownBlock::Heading3(t) => {
                 let sz = (title_size * 0.64).max(body_size + 1.0);
-                y += measure(&t, sz, title_weight, sz * title_lh, inner_w);
+                let plain = crate::engine::parse_inline_markup(&t).text;
+                y += measure(&plain, sz, title_weight, sz * title_lh, inner_w);
             }
             MarkdownBlock::Divider => y += 8.0,
             MarkdownBlock::Table { headers, rows, .. } => {
