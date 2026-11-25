@@ -247,6 +247,101 @@ pub fn open_file_in_telluma(path: &Path) {
     }
 }
 
+/// Detached macOS `.app` atomic swap & relaunch helper script (all paths passed via `$1..$5`).
+const MACOS_UPDATE_SWAP_SCRIPT: &str = r#"
+OLD_PID="$1"
+STAGED="$2"
+TARGET="$3"
+STAGING_ROOT="$4"
+RELAUNCH="$5"
+PARENT="$(dirname "$TARGET")"
+BASE="$(basename "$TARGET")"
+NEXT="$PARENT/.${BASE}.updating.$$"
+BACKUP="$PARENT/.${BASE}.backup.$$"
+
+# Wait up to 15s for the current Telluma process to flush and exit cleanly.
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 75 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+
+rm -rf "$NEXT" "$BACKUP"
+
+# Copy onto TARGET's filesystem first so the final swap `mv` is always atomic even across volumes.
+if ! ditto "$STAGED" "$NEXT"; then
+    rm -rf "$NEXT"
+    exit 1
+fi
+
+if [ -e "$TARGET" ]; then
+    if ! mv "$TARGET" "$BACKUP"; then
+        rm -rf "$NEXT"
+        exit 1
+    fi
+fi
+
+if ! mv "$NEXT" "$TARGET"; then
+    if [ -e "$BACKUP" ]; then
+        mv "$BACKUP" "$TARGET" || true
+    fi
+    rm -rf "$NEXT"
+    exit 1
+fi
+
+rm -rf "$BACKUP" "$STAGING_ROOT"
+if [ "$RELAUNCH" = "1" ]; then
+    open -n "$TARGET" || open "$TARGET"
+fi
+"#;
+
+/// Spawn a detached macOS helper process that waits for `old_pid` to exit, atomically swaps
+/// `target_app` with `staged_app` (rolling back on failure), cleans up `staging_root`, and
+/// optionally relaunches `target_app`.
+pub fn launch_staged_update_installer_for_pid(
+    old_pid: u32,
+    staged_app: &Path,
+    staging_root: &Path,
+    target_app: &Path,
+    relaunch: bool,
+) -> Result<(), String> {
+    if !staged_app.is_dir() {
+        return Err(format!("staged app bundle missing: {}", staged_app.display()));
+    }
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(MACOS_UPDATE_SWAP_SCRIPT)
+        .arg("telluma-updater")
+        .arg(old_pid.to_string())
+        .arg(staged_app)
+        .arg(target_app)
+        .arg(staging_root)
+        .arg(if relaunch { "1" } else { "0" })
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to spawn updater helper: {e}"))
+}
+
+/// Spawn the detached macOS `.app` atomic swap helper for the current process PID.
+/// Pass `relaunch = true` for "Restart & Update" or `false` for silent swap on normal quit.
+pub fn launch_staged_update_installer(
+    staged_app: &Path,
+    staging_root: &Path,
+    target_app: &Path,
+    relaunch: bool,
+) -> Result<(), String> {
+    launch_staged_update_installer_for_pid(
+        std::process::id(),
+        staged_app,
+        staging_root,
+        target_app,
+        relaunch,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +352,52 @@ mod tests {
             system_accent_color().expect("macOS NSColor.controlAccentColor should resolve");
         assert!(accent.h.is_finite() && accent.s.is_finite() && accent.l.is_finite());
         assert!(accent.a > 0.9);
+    }
+
+    #[test]
+    fn atomic_macos_app_swap_replaces_bundle_and_cleans_staging() {
+        let root = std::env::temp_dir().join(format!("telluma-swap-test-{}", uuid::Uuid::new_v4()));
+        let apps_dir = root.join("Applications");
+        let target_app = apps_dir.join("Telluma.app");
+        let staging_root = root.join("staging-123");
+        let staged_app = staging_root.join("extracted/Telluma.app");
+
+        std::fs::create_dir_all(target_app.join("Contents/MacOS")).unwrap();
+        std::fs::write(target_app.join("Contents/MacOS/Telluma"), b"old-v0.1.0").unwrap();
+
+        std::fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+        std::fs::write(staged_app.join("Contents/MacOS/Telluma"), b"new-v0.2.0").unwrap();
+
+        // Spawn a short-lived dummy process so the swap script waits for it to exit first.
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.2")
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+
+        launch_staged_update_installer_for_pid(
+            child_pid,
+            &staged_app,
+            &staging_root,
+            &target_app,
+            false,
+        )
+        .unwrap();
+        let _ = child.wait();
+
+        // Poll briefly for the detached swap helper to finish replacing and cleaning up.
+        let mut replaced = false;
+        for _ in 0..40 {
+            if let Ok(bytes) = std::fs::read(target_app.join("Contents/MacOS/Telluma"))
+                && bytes == b"new-v0.2.0"
+                && !staging_root.exists()
+            {
+                replaced = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(replaced, "expected Telluma.app to be atomically replaced and staging cleaned");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -251,6 +251,30 @@ fn paths_match(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Local software-update preferences persisted in `settings.json` (never stored in `.telluma` boards).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSettings {
+    /// Optional access/license key sent via `Authorization: Bearer <key>` when checking or downloading updates.
+    #[serde(default)]
+    pub access_key: String,
+    /// Silently check for updates in the background on launch (at most once every 12 hours).
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+    /// Unix epoch timestamp (seconds) of the last completed update check.
+    #[serde(default)]
+    pub last_checked_epoch_secs: u64,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            access_key: String::new(),
+            auto_check: true,
+            last_checked_epoch_secs: 0,
+        }
+    }
+}
+
 /// Persisted global application settings (`settings.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -270,6 +294,8 @@ pub struct AppSettings {
     pub playback: PlaybackSettings,
     #[serde(default)]
     pub signature: SignatureSettings,
+    #[serde(default)]
+    pub updates: UpdateSettings,
 }
 
 impl Default for AppSettings {
@@ -283,6 +309,7 @@ impl Default for AppSettings {
             recent_files: Vec::new(),
             playback: PlaybackSettings::default(),
             signature: SignatureSettings::default(),
+            updates: UpdateSettings::default(),
         }
     }
 }

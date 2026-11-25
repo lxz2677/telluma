@@ -9,11 +9,16 @@ use gpui::{
 };
 
 use crate::engine::{
-    AssetStore, DocumentSession, is_draft_path, load_archive, peek_archive_meta, scan_draft_files,
-    settings_file_path,
+    AssetStore, AvailableUpdate, DocumentSession, InstallTarget, StagedUpdate, UpdateCheckOutcome,
+    UpdateClientConfig, UpdateError, check_for_update, cleanup_stale_update_staging,
+    download_and_stage_update, inspect_current_install_target, is_draft_path, load_archive,
+    peek_archive_meta, scan_draft_files, settings_file_path, should_auto_check_now,
+    updates_staging_base_dir,
 };
 use crate::i18n::Lang;
-use crate::model::{AppSettings, AppearancePreference, Board, TemplateId, ThemeMode};
+use crate::model::{
+    AppSettings, AppearancePreference, Board, TemplateId, ThemeMode, unix_now_secs,
+};
 use crate::platform;
 use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 
@@ -31,6 +36,7 @@ actions!(
     app_shell,
     [
         QuitApp,
+        CheckForUpdates,
         OpenSettings,
         OpenWelcome,
         OpenGuide,
@@ -68,10 +74,16 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
                 });
             }
         }
+        // If a verified update was staged in the background, silently apply it on quit (no relaunch).
+        apply_staged_update_on_quit(cx);
         cx.quit();
     });
     cx.on_action(|_: &OpenSettings, cx| {
         open_settings_window(SettingsTab::General, cx);
+    });
+    cx.on_action(|_: &CheckForUpdates, cx| {
+        open_settings_window(SettingsTab::General, cx);
+        trigger_update_check(false, cx);
     });
     cx.on_action(|_: &OpenWelcome, cx| {
         open_welcome_window(cx);
@@ -217,6 +229,8 @@ pub fn sync_app_menus(cx: &mut App) {
 
     cx.set_menus(vec![
         Menu::new("Telluma").items([
+            MenuItem::action(lang.menu_check_updates(), CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action(lang.menu_settings(), OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu(lang.menu_services(), SystemMenuType::Services),
@@ -514,6 +528,376 @@ pub fn current_lang(cx: &App) -> Lang {
     global_settings(cx)
         .map(|s| s.read(cx).lang())
         .unwrap_or_else(platform::system_language)
+}
+
+/// Live UI state machine for Telluma's private-beta auto-updater.
+#[derive(Debug, Clone)]
+pub enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate { latest_version: String },
+    Available(AvailableUpdate),
+    Downloading {
+        update: AvailableUpdate,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+    },
+    ReadyToInstall(StagedUpdate),
+    Installing { version: String },
+    Error(String),
+}
+
+/// Reactive GPUI entity owning the live software-update state across Home and Settings windows.
+pub struct UpdateStore {
+    state: UpdateUiState,
+}
+
+impl UpdateStore {
+    fn new() -> Self {
+        Self {
+            state: UpdateUiState::Idle,
+        }
+    }
+
+    pub fn state(&self) -> &UpdateUiState {
+        &self.state
+    }
+
+    fn set_state(&mut self, next: UpdateUiState, cx: &mut Context<Self>) {
+        self.state = next;
+        cx.notify();
+    }
+}
+
+/// Global handle to Telluma's live [`UpdateStore`] entity.
+#[derive(Clone)]
+pub struct UpdateStoreGlobal(pub Entity<UpdateStore>);
+
+impl Global for UpdateStoreGlobal {}
+
+/// Access the global [`UpdateStore`] entity if initialized.
+pub fn global_updater(cx: &App) -> Option<Entity<UpdateStore>> {
+    cx.try_global::<UpdateStoreGlobal>().map(|g| g.0.clone())
+}
+
+/// Initialize the global [`UpdateStore`], prune leftover staging directories, and schedule a
+/// silent background update check on launch when enabled and due.
+pub fn init_updater(cx: &mut App) -> Entity<UpdateStore> {
+    std::thread::spawn(cleanup_stale_update_staging);
+
+    let entity = cx.new(|_| UpdateStore::new());
+    cx.set_global(UpdateStoreGlobal(entity.clone()));
+
+    let should_check = global_settings(cx).is_some_and(|store| {
+        let upd = &store.read(cx).settings().updates;
+        should_auto_check_now(
+            upd.auto_check,
+            upd.last_checked_epoch_secs,
+            unix_now_secs(),
+        )
+    });
+    if should_check {
+        cx.defer(|cx| trigger_update_check(true, cx));
+    }
+
+    entity
+}
+
+/// Check `telluma.app/api/updates` for a newer signed release on a background thread.
+///
+/// When `silent` is `true`, network/auth errors quietly fall back to `Idle` so startup never
+/// interrupts offline work.
+pub fn trigger_update_check(silent: bool, cx: &mut App) {
+    let Some(store) = global_updater(cx) else {
+        return;
+    };
+    match store.read(cx).state() {
+        UpdateUiState::Checking
+        | UpdateUiState::Downloading { .. }
+        | UpdateUiState::Installing { .. } => return,
+        UpdateUiState::ReadyToInstall(_) if silent => return,
+        _ => {}
+    }
+
+    let access_key = global_settings(cx)
+        .map(|s| s.read(cx).settings().updates.access_key.trim().to_string())
+        .unwrap_or_default();
+
+    if !silent {
+        store.update(cx, |s, cx| s.set_state(UpdateUiState::Checking, cx));
+    }
+
+    let cfg = UpdateClientConfig::from_runtime(access_key);
+    let (tx, rx) = async_channel::bounded::<Result<UpdateCheckOutcome, UpdateError>>(1);
+    std::thread::spawn(move || {
+        let res = check_for_update(&cfg);
+        let _ = tx.send_blocking(res);
+    });
+
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        let Ok(result) = rx.recv().await else {
+            return;
+        };
+        let _ = cx.update(|cx| {
+            let lang = current_lang(cx);
+            if (result.is_ok() || !silent)
+                && let Some(settings) = global_settings(cx)
+            {
+                let now = unix_now_secs();
+                settings.update(cx, |s, cx| {
+                    s.update_and_save(cx, |cfg| {
+                        cfg.updates.last_checked_epoch_secs = now;
+                    });
+                });
+            }
+            let mut auto_stage_after = false;
+            let _ = weak.update(cx, |s, cx| match result {
+                Ok(UpdateCheckOutcome::Available(update)) => {
+                    s.set_state(UpdateUiState::Available(update), cx);
+                    auto_stage_after = silent
+                        && matches!(
+                            inspect_current_install_target(),
+                            InstallTarget::MacAppBundle(_)
+                        );
+                }
+                Ok(UpdateCheckOutcome::UpToDate { latest_version }) => {
+                    if silent {
+                        if matches!(s.state(), UpdateUiState::Checking) {
+                            s.set_state(UpdateUiState::Idle, cx);
+                        }
+                    } else {
+                        s.set_state(
+                            UpdateUiState::UpToDate {
+                                latest_version: latest_version.to_string(),
+                            },
+                            cx,
+                        );
+                    }
+                }
+                Err(err) => {
+                    if !silent {
+                        s.set_state(UpdateUiState::Error(err.localized_message(lang)), cx);
+                    }
+                }
+            });
+            if auto_stage_after {
+                trigger_update_download_internal(true, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+enum DownloadEvent {
+    Progress(u64, u64),
+    Finished(Result<StagedUpdate, UpdateError>),
+}
+
+/// Download, SHA-256 + Ed25519 verify, and extract the currently available update in the background.
+pub fn trigger_update_download(cx: &mut App) {
+    trigger_update_download_internal(false, cx);
+}
+
+fn trigger_update_download_internal(silent: bool, cx: &mut App) {
+    let Some(store) = global_updater(cx) else {
+        return;
+    };
+    let available = match store.read(cx).state() {
+        UpdateUiState::Available(u) => u.clone(),
+        _ => return,
+    };
+
+    let lang = current_lang(cx);
+    match inspect_current_install_target() {
+        InstallTarget::ReadOnlyVolume(_) => {
+            if !silent {
+                store.update(cx, |s, cx| {
+                    s.set_state(
+                        UpdateUiState::Error(lang.update_err_read_only_volume().into()),
+                        cx,
+                    );
+                });
+            }
+            return;
+        }
+        InstallTarget::NotWritable(_) => {
+            if !silent {
+                store.update(cx, |s, cx| {
+                    s.set_state(
+                        UpdateUiState::Error(lang.update_err_not_writable().into()),
+                        cx,
+                    );
+                });
+            }
+            return;
+        }
+        InstallTarget::MacAppBundle(_) | InstallTarget::DevelopmentBuild => {}
+    }
+
+    let access_key = global_settings(cx)
+        .map(|s| s.read(cx).settings().updates.access_key.trim().to_string())
+        .unwrap_or_default();
+
+    let total_bytes = available.artifact.size.max(1);
+    store.update(cx, |s, cx| {
+        s.set_state(
+            UpdateUiState::Downloading {
+                update: available.clone(),
+                downloaded_bytes: 0,
+                total_bytes,
+            },
+            cx,
+        );
+    });
+
+    let cfg = UpdateClientConfig::from_runtime(access_key);
+    let staging_parent = updates_staging_base_dir();
+    let (tx, rx) = async_channel::unbounded::<DownloadEvent>();
+    let available_bg = available.clone();
+    std::thread::spawn(move || {
+        let tx_prog = tx.clone();
+        let res = download_and_stage_update(&cfg, &available_bg, &staging_parent, |done, total| {
+            let _ = tx_prog.try_send(DownloadEvent::Progress(done, total));
+        });
+        let _ = tx.send_blocking(DownloadEvent::Finished(res));
+    });
+
+    let weak = store.downgrade();
+    let available_fallback = available;
+    cx.spawn(async move |cx| {
+        while let Ok(ev) = rx.recv().await {
+            let done = matches!(ev, DownloadEvent::Finished(_));
+            let _ = cx.update(|cx| {
+                let lang = current_lang(cx);
+                let _ = weak.update(cx, |s, cx| match ev {
+                    DownloadEvent::Progress(downloaded_bytes, total_bytes) => {
+                        if let UpdateUiState::Downloading { update, .. } = s.state().clone() {
+                            s.set_state(
+                                UpdateUiState::Downloading {
+                                    update,
+                                    downloaded_bytes,
+                                    total_bytes: total_bytes.max(1),
+                                },
+                                cx,
+                            );
+                        }
+                    }
+                    DownloadEvent::Finished(Ok(staged)) => {
+                        s.set_state(UpdateUiState::ReadyToInstall(staged), cx);
+                    }
+                    DownloadEvent::Finished(Err(err)) => {
+                        if silent {
+                            // Keep the available update visible without alarming the user on a silent background failure.
+                            s.set_state(UpdateUiState::Available(available_fallback.clone()), cx);
+                        } else {
+                            s.set_state(UpdateUiState::Error(err.localized_message(lang)), cx);
+                        }
+                    }
+                });
+            });
+            if done {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Silently spawn the atomic `.app` swap (without relaunching) when the user exits normally via `⌘Q`
+/// and a verified update is already staged and ready.
+fn apply_staged_update_on_quit(cx: &mut App) {
+    let Some(store) = global_updater(cx) else {
+        return;
+    };
+    let staged = match store.read(cx).state() {
+        UpdateUiState::ReadyToInstall(s) => s.clone(),
+        _ => return,
+    };
+    let InstallTarget::MacAppBundle(target_app) = inspect_current_install_target() else {
+        return;
+    };
+    let _ = platform::launch_staged_update_installer(
+        &staged.staged_app_path,
+        &staged.staging_root,
+        &target_app,
+        false,
+    );
+}
+
+/// Flush all open boards, launch the detached atomic `.app` swap helper, and quit so the new
+/// version relaunches automatically.
+pub fn apply_staged_update_and_restart(cx: &mut App) {
+    let Some(store) = global_updater(cx) else {
+        return;
+    };
+    let staged = match store.read(cx).state() {
+        UpdateUiState::ReadyToInstall(s) => s.clone(),
+        _ => return,
+    };
+
+    let lang = current_lang(cx);
+    let target_app = match inspect_current_install_target() {
+        InstallTarget::MacAppBundle(path) => path,
+        InstallTarget::ReadOnlyVolume(_) => {
+            store.update(cx, |s, cx| {
+                s.set_state(
+                    UpdateUiState::Error(lang.update_err_read_only_volume().into()),
+                    cx,
+                );
+            });
+            return;
+        }
+        InstallTarget::NotWritable(_) => {
+            store.update(cx, |s, cx| {
+                s.set_state(
+                    UpdateUiState::Error(lang.update_err_not_writable().into()),
+                    cx,
+                );
+            });
+            return;
+        }
+        InstallTarget::DevelopmentBuild => {
+            store.update(cx, |s, cx| {
+                s.set_state(
+                    UpdateUiState::Error(lang.update_err_dev_build().into()),
+                    cx,
+                );
+            });
+            return;
+        }
+    };
+
+    store.update(cx, |s, cx| {
+        s.set_state(
+            UpdateUiState::Installing {
+                version: staged.version.to_string(),
+            },
+            cx,
+        );
+    });
+
+    // Ensure every open canvas flushes unsaved edits before swapping binaries.
+    platform::set_cursor_always_hidden(false);
+    for handle in cx.windows() {
+        if let Some(canvas_win) = handle.downcast::<CanvasView>() {
+            let _ = canvas_win.update(cx, |view, window, cx| {
+                view.flush_before_close(window, cx);
+            });
+        }
+    }
+
+    match platform::launch_staged_update_installer(
+        &staged.staged_app_path,
+        &staged.staging_root,
+        &target_app,
+        true,
+    ) {
+        Ok(()) => cx.quit(),
+        Err(err) => {
+            store.update(cx, |s, cx| s.set_state(UpdateUiState::Error(err), cx));
+        }
+    }
 }
 
 /// Open a new Telluma canvas window for `(board, assets, session)`.

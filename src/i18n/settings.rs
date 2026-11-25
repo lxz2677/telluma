@@ -128,6 +128,148 @@ impl Lang {
         }
     }
 
+    // --- Software Updates (inside General tab) ---
+
+    pub const fn update_section_title(self) -> &'static str {
+        match self {
+            Self::Zh => "软件更新",
+            Self::En => "Software Updates",
+        }
+    }
+
+    pub const fn update_access_key_label(self) -> &'static str {
+        match self {
+            Self::Zh => "访问码",
+            Self::En => "Access Key",
+        }
+    }
+
+    pub const fn update_access_key_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "输入访问码或授权码（受限阶段必填）",
+            Self::En => "Enter your access or license key",
+        }
+    }
+
+    pub const fn update_access_key_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "仅保存在本机，用于从 telluma.app 获取签名更新包，不会写入画布文件。",
+            Self::En => "Stored locally only to authenticate signed updates from telluma.app. Never saved into boards.",
+        }
+    }
+
+    pub const fn update_auto_check_title(self) -> &'static str {
+        match self {
+            Self::Zh => "自动更新",
+            Self::En => "Automatic updates",
+        }
+    }
+
+    pub const fn update_auto_check_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "在后台静默检查并准备好新版本，重启或下次退出时生效，绝不打断编辑与录屏。",
+            Self::En => "Silently checks and stages updates in the background, applying on restart or next quit without interrupting your work.",
+        }
+    }
+
+    pub const fn update_btn_check(self) -> &'static str {
+        match self {
+            Self::Zh => "检查更新",
+            Self::En => "Check for Updates",
+        }
+    }
+
+    pub const fn update_btn_checking(self) -> &'static str {
+        match self {
+            Self::Zh => "正在检查…",
+            Self::En => "Checking…",
+        }
+    }
+
+    pub const fn update_btn_retry(self) -> &'static str {
+        match self {
+            Self::Zh => "重试",
+            Self::En => "Retry",
+        }
+    }
+
+    pub const fn update_btn_portal(self) -> &'static str {
+        match self {
+            Self::Zh => "官网下载页 ↗",
+            Self::En => "Download Page ↗",
+        }
+    }
+
+    pub fn update_btn_download(self, size_mb: f64) -> String {
+        match self {
+            Self::Zh => format!("下载更新（{size_mb:.1} MB）"),
+            Self::En => format!("Download Update ({size_mb:.1} MB)"),
+        }
+    }
+
+    pub const fn update_btn_restart(self) -> &'static str {
+        match self {
+            Self::Zh => "重启并更新",
+            Self::En => "Restart & Update",
+        }
+    }
+
+    pub const fn update_btn_installing(self) -> &'static str {
+        match self {
+            Self::Zh => "正在准备重启…",
+            Self::En => "Preparing Restart…",
+        }
+    }
+
+    pub fn update_status_up_to_date(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("已是最新版本（v{version}）"),
+            Self::En => format!("Telluma is up to date (v{version})"),
+        }
+    }
+
+    pub fn update_status_available(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("发现新版本 v{version}"),
+            Self::En => format!("Telluma v{version} is available"),
+        }
+    }
+
+    pub fn update_status_downloading(self, version: &str, pct: u32, done_mb: f64, total_mb: f64) -> String {
+        match self {
+            Self::Zh => format!("正在下载 v{version} · {pct}%（{done_mb:.1} / {total_mb:.1} MB）"),
+            Self::En => format!("Downloading v{version} · {pct}% ({done_mb:.1} / {total_mb:.1} MB)"),
+        }
+    }
+
+    pub fn update_status_ready(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("v{version} 已校验并准备就绪，重启后生效"),
+            Self::En => format!("v{version} verified and ready to install on restart"),
+        }
+    }
+
+    pub const fn update_err_read_only_volume(self) -> &'static str {
+        match self {
+            Self::Zh => "当前正从只读磁盘映像（DMG）运行。请先将 Telluma 拖入「应用程序」文件夹后再应用自动更新。",
+            Self::En => "Telluma is running from a read-only disk image. Move Telluma.app into Applications to enable automatic updates.",
+        }
+    }
+
+    pub const fn update_err_not_writable(self) -> &'static str {
+        match self {
+            Self::Zh => "当前应用目录无写入权限，无法原地替换。请前往官网下载页手动下载安装新版。",
+            Self::En => "The current application folder is not writable. Please install the update manually from telluma.app/download.",
+        }
+    }
+
+    pub const fn update_err_dev_build(self) -> &'static str {
+        match self {
+            Self::Zh => "开发态构建已验证并解压更新包，但不执行原地覆盖（仅打包后的 Telluma.app 支持重启替换）。",
+            Self::En => "Update verified and staged! In-place swap is skipped for cargo dev builds (only packaged Telluma.app bundles self-replace).",
+        }
+    }
+
     // --- Signature tab ---
 
     pub const fn prompt_pick_signature_icon(self) -> &'static str {

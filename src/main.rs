@@ -6,7 +6,7 @@ use gpui::App;
 
 use telluma::engine::parse_open_url_to_path;
 use telluma::ui::{
-    close_welcome_window, init_app_settings, init_ui_theme, open_canvas_from_path,
+    close_welcome_window, init_app_settings, init_ui_theme, init_updater, open_canvas_from_path,
     open_welcome_window, register_app_shell_keybindings, register_canvas_keybindings,
     register_welcome_keybindings, sync_app_menus,
 };
@@ -69,6 +69,7 @@ fn main() {
         }
         let settings_store = init_app_settings(cx);
         let _theme_store = init_ui_theme(cx);
+        let _updater_store = init_updater(cx);
 
         register_app_shell_keybindings(cx);
         register_welcome_keybindings(cx);

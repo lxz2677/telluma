@@ -14,14 +14,15 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::engine::{load_archive, peek_archive_meta};
+use crate::engine::{current_app_version_str, load_archive, peek_archive_meta};
 use crate::model::{RecentFileEntry, ThemeMode, format_relative_time_for, unix_now_secs};
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
-    current_lang, current_ui_theme, delete_draft_by_path, global_settings, global_ui_theme,
-    open_canvas_from_path, open_new_empty_canvas, open_sample_canvas, open_settings_window,
-    reconcile_settings_with_disk_drafts, remove_recent_entry,
+    UpdateUiState, current_lang, current_ui_theme, delete_draft_by_path, global_settings,
+    global_ui_theme, global_updater, open_canvas_from_path, open_new_empty_canvas,
+    open_sample_canvas, open_settings_window, reconcile_settings_with_disk_drafts,
+    remove_recent_entry,
 };
 use super::icons::{icon_check, icon_close, icon_settings, icon_telluma_logo, icon_trash};
 use super::settings_window::SettingsTab;
@@ -49,6 +50,7 @@ pub struct WelcomeView {
     _open_dialog_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
     _theme_sub: Option<Subscription>,
+    _updater_sub: Option<Subscription>,
 }
 
 impl WelcomeView {
@@ -64,6 +66,7 @@ impl WelcomeView {
             _open_dialog_task: None,
             _settings_sub: None,
             _theme_sub: None,
+            _updater_sub: None,
         };
         if let Some(store) = global_settings(cx) {
             let sub = cx.observe(&store, |this, _, cx| {
@@ -83,6 +86,12 @@ impl WelcomeView {
                 }
             });
             view._theme_sub = Some(sub);
+        }
+        if let Some(updater_store) = global_updater(cx) {
+            let sub = cx.observe(&updater_store, |_, _, cx| {
+                cx.notify();
+            });
+            view._updater_sub = Some(sub);
         }
         view.refresh_recents(cx);
         view
@@ -428,7 +437,46 @@ impl Render for WelcomeView {
                             .text_color(ui.text_3)
                             .child(lang.welcome_settings()),
                     ),
-            );
+            )
+            // Bottom-right quiet version label (elevates to subtle accent pill when update is ready/available)
+            .child({
+                let update_state = global_updater(cx)
+                    .map(|u| u.read(cx).state().clone())
+                    .unwrap_or(UpdateUiState::Idle);
+                let (label, highlight) = match update_state {
+                    UpdateUiState::Available(u) => (
+                        lang.welcome_update_available_badge(&u.version.to_string()),
+                        true,
+                    ),
+                    UpdateUiState::ReadyToInstall(s) => (
+                        lang.welcome_update_ready_badge(&s.version.to_string()),
+                        true,
+                    ),
+                    _ => (format!("v{}", current_app_version_str()), false),
+                };
+                div()
+                    .id("welcome-version-pill")
+                    .absolute()
+                    .right(px(20.0))
+                    .bottom(px(18.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(7.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .when(highlight, |el| {
+                        el.bg(ui.accent_soft_bg())
+                            .text_color(accent)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!highlight, |el| {
+                        el.text_color(ui.text_3).hover(move |s| s.bg(hover_bg))
+                    })
+                    .text_size(px(11.5))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        open_settings_window(SettingsTab::General, cx);
+                    })
+                    .child(label)
+            });
 
         // Right column: recent boards (`#f5f5f7`, 1px left border).
         let mut list = div()

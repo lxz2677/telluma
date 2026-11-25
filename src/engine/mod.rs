@@ -11,6 +11,7 @@ pub mod ops;
 pub mod player;
 pub mod presenter;
 pub mod storage;
+pub mod updater;
 
 pub use camera::{
     Camera, CameraTransition, CubicBezier, DotGridParams, MAX_ZOOM, MIN_ZOOM,
@@ -69,4 +70,17 @@ pub use storage::{
     peek_archive_meta, read_disk_fingerprint, rename_board_file, rename_board_file_for, save_archive,
     scan_draft_files, scan_draft_files_in, settings_file_path, signature_icons_dir,
     sniff_image_dimensions,
+};
+pub use updater::{
+    AvailableUpdate, DEFAULT_DOWNLOAD_PAGE_URL, DEFAULT_UPDATE_BASE_URL,
+    DEFAULT_UPDATE_PUBLIC_KEY_B64, InstallTarget, PlatformReleaseArtifact, SemVer, StagedUpdate,
+    UPDATE_AUTO_CHECK_INTERVAL_SECS, UPDATE_MANIFEST_SCHEMA, UpdateCheckOutcome,
+    UpdateClientConfig, UpdateError, UpdateManifest, canonical_signing_message, check_for_update,
+    cleanup_stale_update_staging, configured_download_page_url, configured_update_base_url,
+    configured_update_public_key_b64, current_app_version, current_app_version_str,
+    current_platform_key, download_and_stage_update, evaluate_manifest, extract_changelog_notes,
+    extract_macos_app_bundle_path, extract_macos_app_zip, generate_signing_keypair,
+    hash_file_sha256, inspect_current_install_target, inspect_install_target,
+    is_safe_release_filename, is_valid_public_key_b64, public_key_from_private_b64,
+    should_auto_check_now, sign_artifact, updates_staging_base_dir, verify_artifact_signature,
 };

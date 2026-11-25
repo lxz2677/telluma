@@ -1,0 +1,129 @@
+name: Release Telluma (macOS Apple Silicon)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      skip_r2_upload:
+        description: 'Skip uploading artifacts to Cloudflare R2 (dry-run / GitHub archive only)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Cargo.toml version matches Git tag
+        id: meta
+        shell: bash
+        run: |
+          CARGO_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          if [[ -z "$CARGO_VERSION" ]]; then
+            echo "::error::Failed to read version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            EXPECTED="v${CARGO_VERSION}"
+            if [[ "${GITHUB_REF_NAME}" != "${EXPECTED}" ]]; then
+              echo "::error::Git tag (${GITHUB_REF_NAME}) does not match Cargo.toml version (${EXPECTED})"
+              exit 1
+            fi
+          fi
+          echo "Building Telluma v${CARGO_VERSION}"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run quality gate (0 warnings check + unit tests)
+        run: |
+          cargo check --all-targets
+          cargo test --lib
+
+      - name: Build, package, and sign macOS arm64 release artifacts
+        env:
+          SIGNING_PRIVATE_KEY: ${{ secrets.TELLUMA_SIGNING_PRIVATE_KEY }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY || '-' }}
+          NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE || '' }}
+        run: |
+          if [[ -z "${SIGNING_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing secret TELLUMA_SIGNING_PRIVATE_KEY (run 'cargo run --example release_sign -- keygen' locally and store private key in GitHub Secrets)"
+            exit 1
+          fi
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh
+
+      - name: Upload artifacts atomically to private Cloudflare R2
+        if: ${{ inputs.skip_r2_upload != true }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          for var in R2_ACCOUNT_ID R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Missing required R2 secret: ${var}"
+              exit 1
+            fi
+          done
+
+          VERSION="${{ steps.meta.outputs.version }}"
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          DMG_FILE="Telluma-${VERSION}-arm64.dmg"
+          ZIP_FILE="Telluma-${VERSION}-arm64.zip"
+
+          # Upload binaries and checksums FIRST so clients never observe a latest.json pointing to 404.
+          aws s3 cp "dist/${DMG_FILE}" "s3://${R2_BUCKET}/${DMG_FILE}" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "application/octet-stream" \
+            --cache-control "private, max-age=31536000, immutable"
+
+          aws s3 cp "dist/${ZIP_FILE}" "s3://${R2_BUCKET}/${ZIP_FILE}" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "application/octet-stream" \
+            --cache-control "private, max-age=31536000, immutable"
+
+          aws s3 cp "dist/SHA256SUMS.txt" "s3://${R2_BUCKET}/SHA256SUMS-${VERSION}.txt" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "private, no-store"
+
+          # Atomically publish latest.json LAST.
+          aws s3 cp "dist/latest.json" "s3://${R2_BUCKET}/latest.json" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "private, no-store"
+
+          echo "Published Telluma v${VERSION} to R2 bucket ${R2_BUCKET}."
+
+      - name: Archive release artifacts to private GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Telluma v${{ steps.meta.outputs.version }}
+          draft: false
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/Telluma-${{ steps.meta.outputs.version }}-arm64.dmg
+            dist/Telluma-${{ steps.meta.outputs.version }}-arm64.zip
+            dist/latest.json
+            dist/SHA256SUMS.txt

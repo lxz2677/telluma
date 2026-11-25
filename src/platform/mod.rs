@@ -430,6 +430,25 @@ pub fn open_file_in_telluma(path: &Path) {
     }
 }
 
+/// Spawn a detached OS-native helper to wait for the current process to exit, atomically swap the
+/// installed application with `staged_app`, clean up `staging_root`, and optionally relaunch.
+pub fn launch_staged_update_installer(
+    staged_app: &Path,
+    staging_root: &Path,
+    target_app: &Path,
+    relaunch: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::launch_staged_update_installer(staged_app, staging_root, target_app, relaunch)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (staged_app, staging_root, target_app, relaunch);
+        Err("In-place update installation is not yet implemented for this platform.".into())
+    }
+}
+
 /// Open a local file (such as an exported HTML deck) in the OS default handler / browser.
 pub fn open_file_in_browser(path: &Path) {
     #[cfg(target_os = "macos")]

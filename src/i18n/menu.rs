@@ -21,6 +21,13 @@ impl Lang {
         }
     }
 
+    pub const fn menu_check_updates(self) -> &'static str {
+        match self {
+            Self::Zh => "检查更新…",
+            Self::En => "Check for Updates…",
+        }
+    }
+
     pub const fn menu_services(self) -> &'static str {
         match self {
             Self::Zh => "服务",
@@ -372,6 +379,20 @@ impl Lang {
         match self {
             Self::Zh => "设置…",
             Self::En => "Settings…",
+        }
+    }
+
+    pub fn welcome_update_available_badge(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("新版本 v{version}"),
+            Self::En => format!("Update v{version}"),
+        }
+    }
+
+    pub fn welcome_update_ready_badge(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("重启更新 v{version}"),
+            Self::En => format!("Restart for v{version}"),
         }
     }
 

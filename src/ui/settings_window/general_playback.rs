@@ -319,6 +319,7 @@ impl SettingsView {
                             ),
                     ),
             )
+            .child(self.render_updates_card(settings, lang, cx))
             .child(
                 div()
                     .px(px(4.0))
@@ -326,6 +327,385 @@ impl SettingsView {
                     .text_color(ui.text_3)
                     .child(lang.settings_accent_note()),
             )
+    }
+
+    fn render_updates_card(
+        &self,
+        settings: &AppSettings,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let ui = self.ui_theme;
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let version_badge = format!("v{}", current_app_version_str());
+        let update_state = global_updater(cx)
+            .map(|u| u.read(cx).state().clone())
+            .unwrap_or(UpdateUiState::Idle);
+
+        let action_btn = |id: &'static str, label: String, primary: bool, disabled: bool| {
+            div()
+                .id(id)
+                .h(px(30.0))
+                .px(px(12.0))
+                .rounded(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .when(disabled, |el| {
+                    el.bg(ui.window_bg)
+                        .border_1()
+                        .border_color(ui.border)
+                        .text_color(ui.disabled_text)
+                })
+                .when(!disabled && primary, |el| {
+                    el.bg(accent)
+                        .hover(move |s| s.bg(accent.opacity(0.88)))
+                        .text_color(gpui::white())
+                        .cursor(CursorStyle::PointingHand)
+                })
+                .when(!disabled && !primary, |el| {
+                    el.bg(ui.control_bg)
+                        .border_1()
+                        .border_color(ui.border)
+                        .hover(move |s| s.bg(hover_bg))
+                        .text_color(ui.text)
+                        .cursor(CursorStyle::PointingHand)
+                })
+                .child(label)
+        };
+
+        let status_block = match update_state {
+            UpdateUiState::Idle => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(ui.text_3)
+                        .child(format!("Telluma {version_badge}")),
+                )
+                .child(
+                    action_btn("update-check-btn", lang.update_btn_check().into(), false, false)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            trigger_update_check(false, cx);
+                        }),
+                ),
+            UpdateUiState::Checking => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(ui.text_2)
+                        .child(lang.update_btn_checking()),
+                )
+                .child(action_btn(
+                    "update-checking-btn",
+                    lang.update_btn_checking().into(),
+                    false,
+                    true,
+                )),
+            UpdateUiState::UpToDate { latest_version } => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(ui.success)
+                        .child(lang.update_status_up_to_date(&latest_version)),
+                )
+                .child(
+                    action_btn("update-recheck-btn", lang.update_btn_check().into(), false, false)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            trigger_update_check(false, cx);
+                        }),
+                ),
+            UpdateUiState::Available(ref avail) => {
+                let ver = avail.version.to_string();
+                let notes = avail.notes_for(lang).to_string();
+                let size_mb = (avail.artifact.size as f64) / 1_048_576.0;
+                div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(ui.accent_soft_bg())
+                    .border_1()
+                    .border_color(accent.opacity(0.25))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ui.text)
+                                    .child(lang.update_status_available(&ver)),
+                            )
+                            .child(
+                                action_btn(
+                                    "update-download-btn",
+                                    lang.update_btn_download(size_mb),
+                                    true,
+                                    false,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    trigger_update_download(cx);
+                                }),
+                            ),
+                    )
+                    .when(!notes.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(ui.text_2)
+                                .child(notes),
+                        )
+                    })
+            }
+            UpdateUiState::Downloading {
+                ref update,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let ver = update.version.to_string();
+                let ratio = (downloaded_bytes as f32 / total_bytes.max(1) as f32).clamp(0.0, 1.0);
+                let pct = (ratio * 100.0).round() as u32;
+                let done_mb = (downloaded_bytes as f64) / 1_048_576.0;
+                let total_mb = (total_bytes as f64) / 1_048_576.0;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(ui.text_2)
+                            .child(lang.update_status_downloading(&ver, pct, done_mb, total_mb)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(ui.border)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio))
+                                    .rounded_full()
+                                    .bg(accent),
+                            ),
+                    )
+            }
+            UpdateUiState::ReadyToInstall(ref staged) => {
+                let ver = staged.version.to_string();
+                let notes = match lang {
+                    Lang::Zh if !staged.notes_zh.trim().is_empty() => staged.notes_zh.trim().to_string(),
+                    Lang::En if !staged.notes_en.trim().is_empty() => staged.notes_en.trim().to_string(),
+                    _ => {
+                        if !staged.notes_zh.trim().is_empty() {
+                            staged.notes_zh.trim().to_string()
+                        } else {
+                            staged.notes_en.trim().to_string()
+                        }
+                    }
+                };
+                div()
+                    .p(px(12.0))
+                    .rounded(px(9.0))
+                    .bg(ui.accent_soft_bg())
+                    .border_1()
+                    .border_color(accent.opacity(0.28))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ui.success)
+                                    .child(lang.update_status_ready(&ver)),
+                            )
+                            .child(
+                                action_btn(
+                                    "update-restart-btn",
+                                    lang.update_btn_restart().into(),
+                                    true,
+                                    false,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    apply_staged_update_and_restart(cx);
+                                }),
+                            ),
+                    )
+                    .when(!notes.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(ui.text_2)
+                                .child(notes),
+                        )
+                    })
+            }
+            UpdateUiState::Installing { .. } => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(ui.text_2)
+                        .child(lang.update_btn_installing()),
+                ),
+            UpdateUiState::Error(msg) => div()
+                .p(px(10.0))
+                .rounded(px(9.0))
+                .bg(ui.danger_bg)
+                .border_1()
+                .border_color(ui.danger_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .text_color(ui.danger)
+                        .child(msg),
+                )
+                .child(
+                    action_btn("update-retry-btn", lang.update_btn_retry().into(), false, false)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            trigger_update_check(false, cx);
+                        }),
+                ),
+        };
+
+        settings_card(ui)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ui.text)
+                                    .child(lang.update_section_title()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(ui.window_bg)
+                                    .border_1()
+                                    .border_color(ui.border)
+                                    .text_size(px(11.0))
+                                    .text_color(ui.text_2)
+                                    .child(version_badge),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("update-portal-link")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(hover_bg))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(12.0))
+                            .text_color(accent)
+                            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                                platform::open_url(&configured_download_page_url());
+                            })
+                            .child(lang.update_btn_portal()),
+                    ),
+            )
+            .child(div().w_full().h(px(1.0)).bg(ui.separator))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text)
+                                    .child(lang.update_access_key_label()),
+                            )
+                            .child(div().w(px(280.0)).child(self.access_key_field.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(ui.text_3)
+                            .child(lang.update_access_key_desc()),
+                    ),
+            )
+            .child(div().w_full().h(px(1.0)).bg(ui.separator))
+            .child(render_setting_toggle_row(
+                "general-auto-check-updates",
+                lang.update_auto_check_title(),
+                lang.update_auto_check_desc(),
+                settings.updates.auto_check,
+                ui,
+                accent,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.mutate_settings(cx, |cfg| {
+                        cfg.updates.auto_check = !cfg.updates.auto_check;
+                    });
+                }),
+            ))
+            .child(div().w_full().h(px(1.0)).bg(ui.separator))
+            .child(status_block)
     }
 
 }
