@@ -189,9 +189,15 @@ pub(super) fn build_node_from_input(
     } else {
         120.0
     };
+    let img_dims = match &content {
+        NodeContent::Image {
+            asset: Some(key), ..
+        } => image_dims.get(key).copied(),
+        _ => None,
+    };
     let w = spec
         .w
-        .unwrap_or_else(|| default_node_width(&content))
+        .unwrap_or_else(|| default_node_width_with_image(&content, img_dims))
         .max(min_w);
 
     Ok(Node {
@@ -356,6 +362,113 @@ pub(super) fn resolve_node_ref(key_or_uuid: &str, ref_map: &HashMap<String, Node
         return Ok(id);
     }
     Err(format!("找不到对应的节点 key 或 UUID: {key_or_uuid}"))
+}
+
+/// 解析与 `steps` 对齐的 `step_layouts` 参数。
+///
+/// 每项支持：
+/// - `null` 或 `{}`：全部走默认自动排布；
+/// - 简写字符串：如 `"hero_top"`（步内构图）或 `"below_right"`（相对方位）；
+/// - 完整对象：`{ "from": <step_index | node_key | node_uuid>, "dir": <8方位>, "arrange": <构图> }`。
+pub(super) fn parse_step_layouts(
+    raw: &[Value],
+    steps: &[Vec<NodeId>],
+    ref_map: &HashMap<String, NodeId>,
+) -> Result<Vec<StepLayoutSpec>, String> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut specs = Vec::with_capacity(steps.len());
+    for (idx, val) in raw.iter().take(steps.len()).enumerate() {
+        let spec = match val {
+            Value::Null => StepLayoutSpec::default(),
+            Value::String(s) => {
+                if let Ok(arrange) = serde_json::from_value::<StepArrange>(Value::String(s.clone()))
+                {
+                    StepLayoutSpec {
+                        arrange,
+                        ..Default::default()
+                    }
+                } else if let Ok(dir) =
+                    serde_json::from_value::<StepDirection>(Value::String(s.clone()))
+                {
+                    StepLayoutSpec {
+                        dir: Some(dir),
+                        ..Default::default()
+                    }
+                } else {
+                    return Err(format!(
+                        "step_layouts[{idx}] 字符串 \"{s}\" 既不是有效 arrange（auto/row/column/hero_left/hero_right/hero_top/grid），也不是有效 dir（right/left/below/above/below_right/above_right/below_left/above_left）"
+                    ));
+                }
+            }
+            Value::Object(obj) => {
+                let arrange = match obj.get("arrange") {
+                    None | Some(Value::Null) => StepArrange::Auto,
+                    Some(v) => serde_json::from_value::<StepArrange>(v.clone())
+                        .map_err(|e| format!("step_layouts[{idx}].arrange 解析失败: {e}"))?,
+                };
+                let dir = match obj.get("dir") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        serde_json::from_value::<StepDirection>(v.clone())
+                            .map_err(|e| format!("step_layouts[{idx}].dir 解析失败: {e}"))?,
+                    ),
+                };
+                let from_step = match obj.get("from") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Number(n)) => {
+                        let Some(s_idx) = n.as_u64().map(|v| v as usize) else {
+                            return Err(format!("step_layouts[{idx}].from 必须为非负整数步骤索引"));
+                        };
+                        if s_idx >= steps.len() {
+                            return Err(format!(
+                                "step_layouts[{idx}].from={s_idx} 越界（共 {} 步）",
+                                steps.len()
+                            ));
+                        }
+                        if s_idx >= idx {
+                            return Err(format!(
+                                "step_layouts[{idx}].from={s_idx} 必须指向当前步骤之前的步骤（< {idx}）"
+                            ));
+                        }
+                        Some(s_idx)
+                    }
+                    Some(Value::String(key_or_id)) => {
+                        let nid = resolve_node_ref(key_or_id, ref_map).map_err(|e| {
+                            format!("step_layouts[{idx}].from 引用无效: {e}")
+                        })?;
+                        let found = steps[..idx]
+                            .iter()
+                            .position(|group| group.contains(&nid))
+                            .ok_or_else(|| {
+                                format!(
+                                    "step_layouts[{idx}].from=\"{key_or_id}\" 必须指向当前步骤之前已出现的卡片"
+                                )
+                            })?;
+                        Some(found)
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "step_layouts[{idx}].from 需为前置步骤索引或卡片 key，收到: {other}"
+                        ));
+                    }
+                };
+                StepLayoutSpec {
+                    arrange,
+                    from_step,
+                    dir,
+                }
+            }
+            other => {
+                return Err(format!(
+                    "step_layouts[{idx}] 必须为对象、简写字符串或 null，收到: {other}"
+                ));
+            }
+        };
+        specs.push(spec);
+    }
+    Ok(specs)
 }
 
 pub(super) fn expand_tilde(raw: &str) -> PathBuf {

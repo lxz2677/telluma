@@ -29,10 +29,11 @@
 | **Phase 16（阶段 D1a 全量）** | 卡片表面形态（`Solid`/`Outline`/`Plain`/`Callout`）、居中对齐、图片外框（`Window`/`Polaroid`）、微倾角与组复访 + 3 种原子小组件（`Stat`/`Bar`/`Stamp`，左侧 `+` 轻弹层）+ `1200×750` 真实画布高清封面缩略图（智能聚焦开篇）+ 全工具栏地道中英双语悬停提示 | ✅ 完成 | `00d7000` |
 | **Phase 17（阶段 D1b + 重构）** | 3 套 100% 同构多模板（`Beige`/`Slate`/`Editorial`，浅/深共 6 套主题）+ 右上角 3 圆点轻胶囊热切换 + 离线 HTML / MCP / Skill 同步 + 新版双语交互式使用指南 + `platform/` 跨平台架构重构（全仓业务层零 `target_os`） | ✅ 完成 | `10221c6` / `c17bb5c` / `c6f5b9a` |
 | **Phase 18（阶段 D2 全量）** | MCP 离屏真实画布预览 `render_preview`（全图 `overview` 16:10 + 真实播放态 `step` 16:9 浅/深双色 + 内嵌多模态 PNG 与可选 `output_path` 落盘导出）+ 多风格模块化 Skill（薄核心 `SKILL.md` 默认直出路由 + `references/styles/{storytelling,tech-arch,editorial-manifesto}.md` + 整目录安装且升级保留用户自定义风格） | ✅ 完成 | `f4f35ff` |
-| **Phase 19（版本发布与自动更新）** | 版本化与全自动发版链路（`CHANGELOG.md` + `examples/release_sign.rs` Ed25519 签名清单生成 + 升级 `scripts/package-macos.sh` 产出 `.dmg` & `.zip` + `.github/workflows/release.yml` 打 tag 自动编包上传 Cloudflare R2 与私有 Release 归档）+ 纯 Rust 方案 2 应用内自动更新引擎（`src/engine/updater.rs` + macOS 原地原子替换与自动回滚 + 设置「通用 › 软件更新」/ 菜单 `检查更新…` / 首页版本角标，统一对接主站 `https://telluma.app/api/updates` 与 `/download`） | ✅ 完成 | *(待提交)* |
+| **Phase 19（版本发布与自动更新）** | 版本化与全自动发版链路（`CHANGELOG.md` + `examples/release_sign.rs` Ed25519 签名清单生成 + 升级 `scripts/package-macos.sh` 产出 `.dmg` & `.zip` + `.github/workflows/release.yml` 打 tag 自动编包上传 Cloudflare R2 与私有 Release 归档）+ 纯 Rust 方案 2 应用内自动更新引擎（`src/engine/updater.rs` + macOS 原地原子替换与自动回滚 + 设置「通用 › 软件更新」/ 菜单 `检查更新…` / 首页版本角标，统一对接主站 `https://telluma.app/api/updates` 与 `/download`） | ✅ 完成 | `676e4d7` |
+| **Phase 20（二维无限画布布局与镜头多样性）** | 布局引擎升级为 6 模式：新增导演级二维相对方位漫游 **`story_map`**（支持 `step_layouts` 的前置锚点 `from`、8 方位 `dir`、复访锚定与单调避碰 0 重叠，省略时自动按连线/章节分支）与全自动二维章节蛇形地图 **`chapter_map`**（全景贴合 16:9）；新增 7 种步内构图 `StepArrange`（含 `hero_left` / `hero_right` / `hero_top` / `grid`）、宽屏截图自适应默认宽（`540–600px`）、`inspect_board` 返回实测 `h` 及模块化 Skill 空间分镜与反雷同自检升级 | ✅ 完成 | *(待提交)* |
 
 - **当前分支**：`main`（除非用户明确要求，不要自动 `git push`）。
-- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，144/144 单元测试全绿**（另有 1 个需 loopback socket 的本地 HTTP 联调测试标记 `#[ignore]`）。
+- **验证基线**：`cargo check --all-targets && cargo test --lib` 保持 **0 warnings，151/151 单元测试全绿**（另有 1 个需 loopback socket 的本地 HTTP 联调测试标记 `#[ignore]`）。
 
 ---
 

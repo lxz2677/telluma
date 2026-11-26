@@ -292,19 +292,33 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
         })
         .collect();
 
+    let step_arranges: Vec<Value> = StepArrange::ALL
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.as_str(),
+                "description": a.description()
+            })
+        })
+        .collect();
+
+    let step_directions: Vec<&str> = StepDirection::ALL.iter().map(|d| d.as_str()).collect();
+
     Ok(json!({
         "templates": templates,
         "node_kinds": [
             { "kind": "text", "description": "Markdown 文本卡片，支持 size (s/m/l)、surface (solid/outline/plain/callout)、align (left/center) 与微倾角 rotation" },
             { "kind": "sticky", "description": "便签卡（默认淡黄 + 轻微倾斜），适合提问/金句" },
             { "kind": "code", "description": "深色语法高亮代码卡，支持 python/typescript/javascript/rust/shell/json" },
-            { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌、frame: none/window/polaroid 与下方 Markdown 图注）" },
+            { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌、frame: none/window/polaroid 与下方 Markdown 图注；宽图自动推荐宽尺寸）" },
             { "kind": "stat", "description": "指标大字卡：突出一个核心数字（label 眉标 + value 超大指标 + note 可选简短说明）" },
             { "kind": "bar", "description": "极简对比条：title + items ([{ label, value, display }]) 2–6 行横向比例条自动归一化" },
             { "kind": "stamp", "description": "印章贴纸：紧凑微倾角胶囊徽章（text 短词，默认 accent 样式、-4° 倾角）" }
         ],
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
+        "step_arranges": step_arranges,
+        "step_directions": step_directions,
         "markdown_syntax": {
             "blocks": [
                 "> 眉标",
@@ -344,6 +358,8 @@ pub(super) struct CreateBoardInput {
     lock_groups: Vec<Vec<String>>,
     #[serde(default)]
     steps: Option<Vec<Vec<String>>>,
+    #[serde(default)]
+    step_layouts: Vec<Value>,
     #[serde(default)]
     step_names: Vec<String>,
     #[serde(default)]
@@ -509,6 +525,7 @@ pub(super) fn tool_create_board(args: Value) -> Result<Value, String> {
     }
 
     let steps = build_steps_from_keys(input.steps, &ordered_keys, &key_to_id)?;
+    anchors.step_specs = parse_step_layouts(&input.step_layouts, &steps, &key_to_id)?;
     let step_names = normalize_step_names(input.step_names, steps.len());
     let step_notes = normalize_step_notes(input.step_notes, steps.len());
     let chapters = build_chapters_from_input(input.chapters, steps.len());
@@ -584,11 +601,14 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
     let path = ensure_telluma_extension(&expand_tilde(raw_path));
     let archive = load_archive(&path).map_err(|e| format!("读取画布失败: {e}"))?;
     let board = &archive.board;
+    let template = Template::for_id(board.template);
+    let image_dims = archive.assets.image_dimensions();
 
     let nodes: Vec<Value> = board
         .nodes
         .iter()
         .map(|n| {
+            let measured_h = measure_node_height_accurate(n, &template, &image_dims);
             let (kind, preview) = match &n.content {
                 NodeContent::Text { size, markdown, .. } => (
                     format!("text({size:?})").to_lowercase(),
@@ -651,6 +671,7 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                 "x": n.x,
                 "y": n.y,
                 "w": n.w,
+                "h": measured_h,
                 "preview": preview
             });
             if n.rotation.abs() > 0.01 || include_full_content {
@@ -843,6 +864,8 @@ pub(super) struct EditBoardInput {
     show_progress: Option<bool>,
     #[serde(default)]
     relayout: Option<LayoutMode>,
+    #[serde(default)]
+    step_layouts: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1346,6 +1369,10 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
             }
         }
     }
+    if !input.step_layouts.is_empty() {
+        anchors.step_specs =
+            parse_step_layouts(&input.step_layouts, &archive.board.steps, &ref_map)?;
+    }
     let layout_mode = input.relayout.unwrap_or(LayoutMode::Manual);
     let node_rects = apply_layout(&mut archive.board, layout_mode, &anchors, |n| {
         measure_node_height_accurate(n, &template, &image_dims)
@@ -1394,10 +1421,24 @@ pub(super) fn tool_relayout_board(args: Value) -> Result<Value, String> {
     let layout: LayoutMode =
         serde_json::from_value(mode_val).map_err(|e| format!("非法布局模式: {e}"))?;
 
+    let raw_step_layouts: Vec<Value> = args
+        .get("step_layouts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
     let path = ensure_telluma_extension(&expand_tilde(raw_path));
     let mut archive = load_archive(&path).map_err(|e| format!("读取画布失败: {e}"))?;
     let template = Template::for_id(archive.board.template);
     let image_dims = archive.assets.image_dimensions();
+
+    let id_ref_map: HashMap<String, NodeId> = archive
+        .board
+        .nodes
+        .iter()
+        .map(|n| (n.id.to_string(), n.id))
+        .collect();
+    let step_specs = parse_step_layouts(&raw_step_layouts, &archive.board.steps, &id_ref_map)?;
 
     let heights_before: HashMap<NodeId, f32> = archive
         .board
@@ -1407,6 +1448,7 @@ pub(super) fn tool_relayout_board(args: Value) -> Result<Value, String> {
         .collect();
     let anchors = LayoutAnchors {
         frame_wraps: infer_existing_frame_wraps(&archive.board, &heights_before),
+        step_specs,
         ..Default::default()
     };
 

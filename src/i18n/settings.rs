@@ -1027,8 +1027,8 @@ impl Lang {
 
     pub const fn agent_tool_desc_relayout_board(self) -> &'static str {
         match self {
-            Self::Zh => "切换横向流 / 纵向流 / 360° 中心扩散布局",
-            Self::En => "Re-flow an existing board into horizontal, vertical, or radial layout",
+            Self::Zh => "切换二维漫游 / 章节地图 / 横向 / 纵向 / 放射布局",
+            Self::En => "Re-flow an existing board into story map, chapter map, flow, or radial layout",
         }
     }
 

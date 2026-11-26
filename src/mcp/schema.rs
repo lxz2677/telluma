@@ -12,7 +12,38 @@ pub(super) fn build_tools_schema() -> Value {
     let style_enum: Vec<&str> = beige.card_styles.iter().map(|s| s.id.as_str()).collect();
     let frame_style_enum: Vec<&str> = beige.frame_styles.iter().map(|s| s.id.as_str()).collect();
     let layout_enum: Vec<&str> = LayoutMode::ALL.iter().map(|m| m.as_str()).collect();
+    let auto_layout_enum: Vec<&str> = LayoutMode::AUTO_ALL.iter().map(|m| m.as_str()).collect();
+    let arrange_enum: Vec<&str> = StepArrange::ALL.iter().map(|a| a.as_str()).collect();
+    let dir_enum: Vec<&str> = StepDirection::ALL.iter().map(|d| d.as_str()).collect();
     let lang_enum = ["python", "typescript", "javascript", "rust", "shell", "json"];
+    let step_layouts_schema = json!({
+        "type": "array",
+        "description": "可选：与 steps 1:1 对齐的单步构图与二维走位指令（省略或传 null/{} 走自动排布）。每项可传对象 { from?, dir?, arrange? } 或简写字符串（如 \"hero_top\"、\"below_right\"）：arrange（所有自动布局均生效）支持 auto/row/column/hero_left/hero_right/hero_top/grid；from/dir（story_map 生效）控制该步挂在哪个前置步骤（0-based 步索引或卡片 key）的哪个方向（right/left/below/above/below_right/above_right/below_left/above_left），引擎自动测高防重叠。",
+        "items": {
+            "oneOf": [
+                { "type": "null" },
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "from": {
+                            "description": "仅 story_map 有效：相对锚定的前置步骤 0-based 索引，或前置卡片 key/UUID（省略时自动衔接上一步或连线父步骤）"
+                        },
+                        "dir": {
+                            "type": "string",
+                            "enum": dir_enum,
+                            "description": "仅 story_map 有效：相对锚点步骤的 8 方位落位"
+                        },
+                        "arrange": {
+                            "type": "string",
+                            "enum": arrange_enum,
+                            "description": "步内多卡构图：auto（自动）、row（水平并排）、column（上下堆叠）、hero_left（左1主卡+右副卡竖叠）、hero_right（左副卡竖叠+右1主卡）、hero_top（上1横跨主卡+下方并排）、grid（2列紧凑网格）"
+                        }
+                    }
+                }
+            ]
+        }
+    });
     let bar_items_schema = json!({
         "type": "array",
         "description": "仅 bar 卡片有效：2–6 行横向比例对比条",
@@ -120,7 +151,7 @@ pub(super) fn build_tools_schema() -> Value {
                         "type": "string",
                         "enum": layout_enum,
                         "default": "flow_horizontal",
-                        "description": "自动布局模式：flow_horizontal（左到右叙事流）、flow_vertical（上到下分层流）、radial（第1步居中、360°放射扩散）、manual（保留手动坐标）"
+                        "description": "自动布局模式：story_map（推荐默认：二维无限画布漫游，支持 step_layouts 相对锚点与8方位分支并0重叠）、chapter_map（全自动二维章节/蛇形地图，全景贴合16:9）、flow_horizontal（左到右短流程）、flow_vertical（上到下分层流）、radial（第1步居中360°放射）、manual（保留手动坐标）"
                     },
                     "nodes": {
                         "type": "array",
@@ -182,6 +213,7 @@ pub(super) fn build_tools_schema() -> Value {
                         "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示；同一张卡可在后续步骤再次出现（重访聚焦，平滑飞回该卡而不重新隐藏）。省略时按节点顺序一人一步。",
                         "items": { "type": "array", "items": { "type": "string" } }
                     },
+                    "step_layouts": step_layouts_schema.clone(),
                     "step_names": {
                         "type": "array",
                         "description": "可选：与 steps 对齐的自定义步骤可读名称（仅显示在编辑态播放顺序面板，空字符串回退到卡片自动提炼名）。",
@@ -328,19 +360,21 @@ pub(super) fn build_tools_schema() -> Value {
                         "type": "boolean",
                         "description": "可选：开关播放态顶部章节进度条"
                     },
-                    "relayout": { "type": "string", "enum": layout_enum, "description": "可选：修改完成后重新运行自动布局" }
+                    "relayout": { "type": "string", "enum": layout_enum, "description": "可选：修改完成后重新运行自动布局" },
+                    "step_layouts": step_layouts_schema.clone()
                 }
             }
         }),
         json!({
             "name": "relayout_board",
-            "description": "对已有 .telluma 画布按指定布局模式（flow_horizontal / flow_vertical / radial）一键重新整理所有卡片与分组框。",
+            "description": "对已有 .telluma 画布按指定布局模式（story_map / chapter_map / flow_horizontal / flow_vertical / radial）一键重新整理所有卡片与分组框，可选传 step_layouts 定制单步构图与二维走位。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path", "layout"],
                 "properties": {
                     "path": { "type": "string", "description": ".telluma 文件路径" },
-                    "layout": { "type": "string", "enum": ["flow_horizontal", "flow_vertical", "radial"] }
+                    "layout": { "type": "string", "enum": auto_layout_enum },
+                    "step_layouts": step_layouts_schema
                 }
             }
         }),

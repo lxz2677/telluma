@@ -36,8 +36,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::engine::{
-    AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, apply_layout, compute_edges,
-    default_node_width, display_name_from_path, drafts_dir, encode_base64, ensure_html_extension,
+    AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, StepArrange, StepDirection,
+    StepLayoutSpec, apply_layout, compute_edges, default_node_width_with_image,
+    display_name_from_path, drafts_dir, encode_base64, ensure_html_extension,
     ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps, load_archive,
     min_node_height_floor, save_archive, settings_file_path, sniff_image_dimensions,
     write_board_html,
@@ -238,13 +239,17 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 9);
 
-        // 2. list_templates exposes all 9 beige styles & 4 layout modes dynamically
+        // 2. list_templates exposes all 9 beige styles, 6 layout modes, 7 step_arranges & 8 step_directions
         let caps = call_tool_json("list_templates", json!({}));
         let styles = caps["templates"][0]["card_styles"].as_array().unwrap();
         assert_eq!(styles.len(), 9);
         let layouts = caps["layout_modes"].as_array().unwrap();
-        assert_eq!(layouts.len(), 4);
+        assert_eq!(layouts.len(), 6);
+        assert!(layouts.iter().any(|l| l["id"] == "story_map"));
+        assert!(layouts.iter().any(|l| l["id"] == "chapter_map"));
         assert!(layouts.iter().any(|l| l["id"] == "radial"));
+        assert_eq!(caps["step_arranges"].as_array().unwrap().len(), 7);
+        assert_eq!(caps["step_directions"].as_array().unwrap().len(), 8);
 
         // 3. create_board with radial 360° layout + wrapped frame
         let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-{}", Uuid::new_v4()));
@@ -966,6 +971,125 @@ mod tests {
             fs::read_to_string(&custom_file).unwrap(),
             "# My Brand Style\nKeep me intact!"
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_story_map_chapter_map_step_layouts_wide_image_and_measured_height() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-2d-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Synthetic 16:9 wide JPEG (1280x720) to verify smart wide-image default width (600px)
+        let mut wide_jpg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08];
+        wide_jpg.extend_from_slice(&720u16.to_be_bytes());
+        wide_jpg.extend_from_slice(&1280u16.to_be_bytes());
+        wide_jpg.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0xff, 0xd9]);
+        let wide_path = tmp_dir.join("wide-ui.jpg");
+        fs::write(&wide_path, &wide_jpg).unwrap();
+
+        let board_path = tmp_dir.join("training-2d.telluma");
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "layout": "story_map",
+                "nodes": [
+                    { "key": "cover", "kind": "text", "size": "l", "style": "soft", "markdown": "# 质研平台培训\n从上手到实战" },
+                    { "key": "hook", "kind": "sticky", "markdown": "# 先想一个问题\n访谈资料太散怎么办？" },
+                    { "key": "shot1", "kind": "image", "frame": "window", "image_path": wide_path.to_string_lossy(), "markdown": "主工作台总览" },
+                    { "key": "tip1", "kind": "text", "surface": "callout", "style": "sky", "markdown": "# 关键入口\n上传录音自动转写" },
+                    { "key": "warn1", "kind": "sticky", "markdown": "# 避坑\n记得先选语言" },
+                    { "key": "shot2", "kind": "image", "frame": "window", "image_path": wide_path.to_string_lossy(), "markdown": "编码视图" },
+                    { "key": "step2a", "kind": "text", "markdown": "# 一步打标\n选中段落直接归类" },
+                    { "key": "step2b", "kind": "stat", "style": "sage", "label": "提效", "value": "3.5x", "note": "人工整理时间缩减" }
+                ],
+                "edges": [
+                    { "from": "cover", "to": "hook" },
+                    { "from": "cover", "to": "shot1", "label": "工作台" },
+                    { "from": "cover", "to": "shot2", "label": "编码" }
+                ],
+                "steps": [
+                    ["cover"],
+                    ["hook"],
+                    ["shot1", "tip1", "warn1"],
+                    ["cover"],
+                    ["shot2", "step2a", "step2b"]
+                ],
+                "step_layouts": [
+                    null,
+                    "below",
+                    { "from": "cover", "dir": "above_right", "arrange": "hero_left" },
+                    {},
+                    { "dir": "below_right", "arrange": "hero_top" }
+                ],
+                "chapters": [
+                    { "title": "开场", "start_step": 0 },
+                    { "title": "工作台", "start_step": 2 },
+                    { "title": "编码分析", "start_step": 4 }
+                ],
+                "show_progress": true
+            }),
+        );
+        assert_eq!(created["layout"], "story_map");
+        assert_eq!(created["step_count"], 5);
+
+        let inspected = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        let nodes = inspected["nodes"].as_array().unwrap();
+        // Every node in inspect_board now reports real measured height `h`
+        for n in nodes {
+            assert!(n["h"].as_f64().unwrap() > 40.0, "missing measured h on {n}");
+        }
+        // Wide 16:9 image automatically picked 600px default width
+        assert_eq!(nodes[2]["w"].as_f64().unwrap(), 600.0);
+        // Step 2 (hero_left) placed above-right of cover, Step 4 (hero_top) placed below-right of cover
+        let cover_y = nodes[0]["y"].as_f64().unwrap();
+        let shot1_x = nodes[2]["x"].as_f64().unwrap();
+        let tip1_x = nodes[3]["x"].as_f64().unwrap();
+        let warn1_y = nodes[4]["y"].as_f64().unwrap();
+        let tip1_y = nodes[3]["y"].as_f64().unwrap();
+        assert!(shot1_x < tip1_x, "hero_left puts screenshot left of side stack");
+        assert!(tip1_y < warn1_y, "hero_left stacks side cards vertically");
+        let shot2_y = nodes[5]["y"].as_f64().unwrap();
+        let step2a_y = nodes[6]["y"].as_f64().unwrap();
+        assert!(shot2_y < step2a_y, "hero_top puts screenshot above bottom row");
+        assert!(shot2_y > cover_y, "step 4 branches below_right off revisited cover");
+
+        // Relayout existing board to chapter_map with custom step_layouts shorthand
+        let relaid = call_tool_json(
+            "relayout_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "layout": "chapter_map",
+                "step_layouts": [null, null, "hero_right", null, "hero_top"]
+            }),
+        );
+        assert_eq!(relaid["layout"], "chapter_map");
+
+        let after_relaid = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        let rn = after_relaid["nodes"].as_array().unwrap();
+        // After switching step 2 to hero_right, shot1 sits to the RIGHT of tip1
+        assert!(rn[2]["x"].as_f64().unwrap() > rn[3]["x"].as_f64().unwrap());
+
+        // Invalid `from` pointing to a future step returns clean MCP error
+        let bad = call_mcp(
+            "tools/call",
+            json!({
+                "name": "relayout_board",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "layout": "story_map",
+                    "step_layouts": [{ "from": 2, "dir": "right" }]
+                }
+            }),
+        );
+        assert_eq!(bad["result"]["isError"], true);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

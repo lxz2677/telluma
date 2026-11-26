@@ -47,7 +47,8 @@ pub use highlight::{
 };
 pub use history::{History, MAX_HISTORY_LEN};
 pub use layout::{
-    LayoutAnchors, LayoutMode, apply_layout, default_node_width, estimate_node_height,
+    LayoutAnchors, LayoutMode, StepArrange, StepDirection, StepLayoutSpec, apply_layout,
+    default_node_width, default_node_width_with_image, estimate_node_height,
     infer_existing_frame_wraps, min_node_height_floor,
 };
 pub use ops::{
