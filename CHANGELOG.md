@@ -4,6 +4,22 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.2] - 2026-11-26
+
+### 中文
+- 新增两种二维无限画布自动布局模式：**`story_map`**（相对锚点 + 8 方位自由分支漫游，自动防重叠）与 **`chapter_map`**（按章节蛇形分区，全景天然贴合 16:9），告别单调横竖直线
+- MCP 新增单步构图指令 `step_layouts`，支持 `hero_left`、`hero_right`、`hero_top`、`row`、`column`、`grid` 等 7 种镜头配方，打破“每步都是左图右文”的重复感
+- 宽屏界面截图自动按原图比例匹配更舒展的默认宽度（如 16:9 截图默认 600px），不再被压成 50/50 呆板对半
+- `inspect_board` 新增返回每张卡片实测高度 `h`，`relayout_board` 支持一键切换二维漫游与章节地图
+- 同步升级内置 Telluma Agent Skill 与 3 套风格预设，强化二维空间分镜、镜头多样性与预览防雷同自检
+
+### English
+- Added two 2D infinite-canvas auto-layout modes: **`story_map`** (collision-free relative anchoring across 8 directions with automatic branching) and **`chapter_map`** (serpentine chapter territories that frame cleanly in 16:9 overview)
+- Added per-step composition via `step_layouts` (`hero_left`, `hero_right`, `hero_top`, `row`, `column`, `grid`, and `auto`) to eliminate repetitive side-by-side image/text slides
+- Widescreen UI screenshots now pick aspect-aware default widths automatically (e.g., 600px for 16:9 captures) for balanced visual hierarchy
+- `inspect_board` now reports each card's real measured height `h`, and `relayout_board` supports one-click `story_map` / `chapter_map` reflow
+- Upgraded the built-in Telluma Agent Skill and all 3 style presets with 2D spatial choreography, shot-variety rules, and anti-monotony preview checks
+
 ## [0.1.1] - 2026-11-25
 
 ### 中文
