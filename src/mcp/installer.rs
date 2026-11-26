@@ -12,8 +12,8 @@ use super::*;
 /// 官方独立公开 Skill 仓库（用于 `skills.sh` / `npx skills add` 安装）。
 pub const TELLUMA_SKILLS_REPO: &str = "lxz2677/telluma-skills";
 
-/// 官方 Skill 在 `skills.sh` 上的浏览页面。
-pub const TELLUMA_SKILLS_SH_URL: &str = "https://skills.sh/lxz2677/telluma-skills";
+/// 官方 Skill 在 `skills.sh` 上的详情页面。
+pub const TELLUMA_SKILLS_SH_URL: &str = "https://skills.sh/lxz2677/telluma-skills/telluma";
 
 /// 设置页「Agent 接入」支持的目标客户端。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
