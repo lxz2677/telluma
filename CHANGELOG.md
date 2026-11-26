@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.3] - 2026-11-26
+
+### 中文
+- Telluma 创作 Skill 彻底与客户端发版解耦，迁移至公开仓库并通过 `skills.sh`（`npx skills add lxz2677/telluma-skills`）独立分发，一键适配 DeepSeek Harness、Codex、Claude Code、Cursor、Antigravity 等客户端
+- 精简「设置 › Agent 接入」页签：MCP 配置与 `skills.sh` 安装卡片清晰分层，通用自动配置指令瘦身为极简两步，支持 DeepSeek Harness 等任意外部 Agent 框架
+- 修复设置窗口长说明文案不换行导致溢出卡片边框、遮挡右侧按钮的布局问题
+- 同步更新设置页中的全部 9 个 MCP 工具说明（补齐 `render_preview`）、二维画布布局与单步构图说明，以及「通用」页签中的多模板说明
+
+### English
+- Decoupled the Telluma authoring Skill from desktop app releases via `skills.sh` (`npx skills add lxz2677/telluma-skills`), enabling independent style updates and one-command installs across DeepSeek Harness, Codex, Claude Code, Cursor, Antigravity, and more
+- Streamlined **Settings › AI Agents**: separated MCP setup from the dedicated `skills.sh` Skill card and simplified the universal auto-setup prompt to two concise steps
+- Fixed text-wrapping overflow across all Settings tabs where long descriptions could extend past card borders and push action buttons off-screen
+- Updated Settings documentation to cover all 9 MCP tools (including `render_preview`), 2D canvas layouts & shot recipes, and live multi-template switching
+
 ## [0.1.2] - 2026-11-26
 
 ### 中文
