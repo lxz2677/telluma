@@ -182,7 +182,7 @@ pub fn guide_board_for(lang: Lang) -> Board {
             "\
 > 分享、导出与 AI 协作
 # 离线 HTML、署名与内置 MCP
-1. 按 `⌘,` 配置频道署名，或一键接入 **MCP + Skill** 让 AI 帮你搭画布
+1. 按 `⌘,` 配置频道署名、接入内置 **MCP**，并搭配官方 **Skill** 让 AI 帮你搭画布
 2. 标题栏点一下即可重命名，画布与高清封面图**自动保存**
 3. 按 `⇧⌘E` 导出单文件离线 **HTML**（支持翻页笔、触屏与按 `P` 双屏提词）",
             "\
@@ -266,7 +266,7 @@ Step through with `→` or `Space`, press `P` to try Presenter View, or `Esc` to
             "\
 > Share, Export & AI Workflow
 # Offline HTML, Watermark & MCP
-1. Press `⌘,` for your watermark or connect **MCP + Skill** for AI authoring
+1. Press `⌘,` for your watermark, connect built-in **MCP**, and pair the official **Skill**
 2. Click the title bar to rename — boards & HD covers **autosave**
 3. Press `⇧⌘E` for standalone **HTML** (clicker, touch & `P` presenter sync)",
             "\
@@ -603,7 +603,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "三张核心卡合在同一步同屏揭示。最常用的效率键：L 连线、G 同一步、⌘G 锁定成组、⌘F 搜索定位。".into(),
                 "播放时也支持随时滚轮/双指缩放与拖拽漫游，双击空白丝滑归位；多屏按 P 会自动在副屏打开完整双画面提词器。".into(),
                 "切回编辑态点右上角调色盘：暖米纸张、工程岩灰、画报墨白三套同构模板一键切换，卡片与小组件零排版漂移。".into(),
-                "导出为离线 HTML 后可在任意浏览器、平板或手机讲课（同样支持按 P 双屏提词）；打开设置 ⌘, 还能一键接入 MCP 让 AI 起草画布。".into(),
+                "导出为离线 HTML 后可在任意浏览器、平板或手机讲课（同样支持按 P 双屏提词）；打开设置 ⌘, 接通 MCP 并装上官方 Skill，就能让 AI 帮你排二维画布。".into(),
                 "指南看完啦！按 Esc 退回编辑，再按 ⌘N 创建你的第一张画布。".into(),
             ],
             vec![
@@ -645,7 +645,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "These three cards reveal together as one step. Handy shortcuts to remember: L to link, G to group steps, ⌘G to lock items, and ⌘F to search.".into(),
                 "Even while presenting, you can freely zoom or pan to inspect details — double-click empty space to glide right back on track.".into(),
                 "Back in edit mode, click the top-right palette to hot-switch Warm Paper, Slate, and Editorial in Light or Dark with zero layout drift.".into(),
-                "Export standalone HTML for any browser or tablet (including P presenter sync), or open Settings (⌘,) to connect MCP + Skill for AI authoring.".into(),
+                "Export standalone HTML for any browser or tablet (including P presenter sync), or open Settings (⌘,) to connect MCP and pair the official Skill for AI authoring.".into(),
                 "That's the tour! Press Esc to leave playback, then hit ⌘N to start your first canvas.".into(),
             ],
             vec![
