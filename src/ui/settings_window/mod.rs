@@ -370,6 +370,8 @@ impl Render for SettingsView {
                 div()
                     .id("settings-body-scroll")
                     .flex_1()
+                    .w_full()
+                    .min_w_0()
                     .overflow_y_scroll()
                     .px(px(28.0))
                     .py(px(20.0))
@@ -381,6 +383,7 @@ impl Render for SettingsView {
 fn settings_card(ui: UiTheme) -> gpui::Div {
     div()
         .w_full()
+        .min_w_0()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(ui.panel)
@@ -435,6 +438,7 @@ fn render_setting_toggle_row(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
@@ -447,7 +451,9 @@ fn render_setting_toggle_row(
                 )
                 .child(
                     div()
+                        .w_full()
                         .text_size(px(11.5))
+                        .line_height(px(17.0))
                         .text_color(ui.text_3)
                         .child(desc),
                 ),

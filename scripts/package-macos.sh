@@ -75,12 +75,6 @@ cp "$ROOT_DIR/target/release/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
-# Bundle the complete modular Skill directory (SKILL.md + references/styles/*).
-rm -rf "$APP_BUNDLE/Contents/Resources/skills"
-mkdir -p "$APP_BUNDLE/Contents/Resources/skills"
-cp -R "$ROOT_DIR/skills/telluma" "$APP_BUNDLE/Contents/Resources/skills/telluma"
-find "$APP_BUNDLE/Contents/Resources/skills" -name ".DS_Store" -delete
-
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 sed \

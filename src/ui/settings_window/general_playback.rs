@@ -48,6 +48,8 @@ impl SettingsView {
         }
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -207,6 +209,8 @@ impl SettingsView {
         }
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -599,7 +603,9 @@ impl SettingsView {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(px(12.0))
+                        .line_height(px(17.0))
                         .text_color(ui.danger)
                         .child(msg),
                 )

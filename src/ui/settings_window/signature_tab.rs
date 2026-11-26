@@ -689,12 +689,17 @@ impl SettingsView {
         }
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .text_size(px(12.5))
+                    .line_height(px(18.0))
                     .text_color(ui.text_2)
                     .child(lang.sig_intro()),
             )

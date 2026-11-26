@@ -109,8 +109,8 @@ impl Lang {
 
     pub const fn settings_template_desc(self) -> &'static str {
         match self {
-            Self::Zh => "画布建好后模板就固定了，之后不能切换。",
-            Self::En => "A board's template is locked once created.",
+            Self::Zh => "新画布默认使用米黄模板；画布建好后可随时在右上角一键切换 3 套同构风格模板。",
+            Self::En => "New boards start with Warm Paper; switch among all 3 themes anytime from the top-right palette.",
         }
     }
 
@@ -579,8 +579,8 @@ impl Lang {
 
     pub const fn agent_intro(self) -> &'static str {
         match self {
-            Self::Zh => "底层基于标准 stdio MCP 协议与开放 Skill 规范，支持全局或按项目接入 Antigravity、Codex 及任意外部 Agent Harness。",
-            Self::En => "Built on standard stdio MCP and the open Agent Skills spec — connect globally or per-project with Antigravity, Codex, or any compatible AI harness.",
+            Self::Zh => "底层基于标准 stdio MCP 协议，支持全局或按项目接入 Antigravity、Codex 及任意外部 Agent Harness；创作 Skill 经由 skills.sh 独立分发。",
+            Self::En => "Built on standard stdio MCP — connect globally or per-project with Antigravity, Codex, or any AI harness; authoring Skills are distributed independently via skills.sh.",
         }
     }
 
@@ -654,20 +654,6 @@ impl Lang {
         }
     }
 
-    pub const fn agent_status_installed(self) -> &'static str {
-        match self {
-            Self::Zh => "已安装",
-            Self::En => "Installed",
-        }
-    }
-
-    pub const fn agent_status_not_installed(self) -> &'static str {
-        match self {
-            Self::Zh => "未安装",
-            Self::En => "Not Installed",
-        }
-    }
-
     pub const fn agent_btn_update_config(self) -> &'static str {
         match self {
             Self::Zh => "更新配置",
@@ -679,20 +665,6 @@ impl Lang {
         match self {
             Self::Zh => "一键配置",
             Self::En => "Configure",
-        }
-    }
-
-    pub const fn agent_btn_update_skill(self) -> &'static str {
-        match self {
-            Self::Zh => "更新 Skill",
-            Self::En => "Update Skill",
-        }
-    }
-
-    pub const fn agent_btn_one_click_install(self) -> &'static str {
-        match self {
-            Self::Zh => "一键安装",
-            Self::En => "Install",
         }
     }
 
@@ -738,38 +710,17 @@ impl Lang {
         }
     }
 
-    pub const fn agent_skill_title(self) -> &'static str {
-        match self {
-            Self::Zh => "Telluma 创作 Skill",
-            Self::En => "Telluma Authoring Skill",
-        }
-    }
-
-    pub const fn agent_ag_skill_desc(self) -> &'static str {
-        match self {
-            Self::Zh => "写入 ~/.gemini/config/skills/telluma/SKILL.md，教 Agent 叙事结构与布局。",
-            Self::En => "Writes ~/.gemini/config/skills/telluma/SKILL.md to guide narrative structure and layout.",
-        }
-    }
-
-    pub fn agent_skill_ok(self, path: &str) -> String {
-        match self {
-            Self::Zh => format!("已安装 Telluma Skill 到 {path}。"),
-            Self::En => format!("Installed Telluma Skill to {path}."),
-        }
-    }
-
     pub const fn agent_ag_plugin_title(self) -> &'static str {
         match self {
-            Self::Zh => "项目级 Plugin（MCP + Skill 打包）",
-            Self::En => "Project Plugin (MCP + Skill Bundle)",
+            Self::Zh => "项目级 MCP 插件",
+            Self::En => "Project MCP Plugin",
         }
     }
 
     pub const fn agent_ag_plugin_desc(self) -> &'static str {
         match self {
-            Self::Zh => "安装到 <项目>/.agents/plugins/telluma/，仅在打开该项目时生效，不污染全局环境。",
-            Self::En => "Installs to <project>/.agents/plugins/telluma/ — scoped cleanly to this project.",
+            Self::Zh => "安装到 <项目>/.agents/plugins/telluma/（仅包含 MCP 配置，不污染全局环境）。",
+            Self::En => "Installs MCP config into <project>/.agents/plugins/telluma/ — scoped cleanly to this project.",
         }
     }
 
@@ -801,13 +752,6 @@ impl Lang {
         }
     }
 
-    pub const fn agent_codex_skill_desc(self) -> &'static str {
-        match self {
-            Self::Zh => "写入 ~/.agents/skills/telluma/SKILL.md（开放标准全局目录）。",
-            Self::En => "Writes ~/.agents/skills/telluma/SKILL.md (open standard global directory).",
-        }
-    }
-
     pub const fn agent_codex_proj_mcp_title(self) -> &'static str {
         match self {
             Self::Zh => "项目级 Codex MCP",
@@ -829,27 +773,6 @@ impl Lang {
         }
     }
 
-    pub const fn agent_proj_skill_title(self) -> &'static str {
-        match self {
-            Self::Zh => "项目级 Skill",
-            Self::En => "Project Skill",
-        }
-    }
-
-    pub const fn agent_proj_skill_desc(self) -> &'static str {
-        match self {
-            Self::Zh => "写入 <项目>/.agents/skills/telluma/SKILL.md（开放标准，多客户端通用）。",
-            Self::En => "Writes <project>/.agents/skills/telluma/SKILL.md (open standard across clients).",
-        }
-    }
-
-    pub fn agent_proj_skill_ok(self, path: &str) -> String {
-        match self {
-            Self::Zh => format!("已安装项目 Skill 到 {path}。"),
-            Self::En => format!("Installed project Skill to {path}."),
-        }
-    }
-
     pub const fn agent_generic_global_title(self) -> &'static str {
         match self {
             Self::Zh => "适配 DeepSeek Harness / Claude Code / Cursor / 任意新框架",
@@ -859,8 +782,8 @@ impl Lang {
 
     pub const fn agent_generic_global_desc(self) -> &'static str {
         match self {
-            Self::Zh => "不同客户端全局路径各异：直接点右侧复制配置指令发给你的 Agent，由它按自身规范完成配置；或切到「指定项目」写入标准文件。",
-            Self::En => "Global config paths vary by client. Copy the setup prompt to let your agent configure itself, or switch to Project scope to write standard files.",
+            Self::Zh => "各客户端全局 MCP 格式各异（如 DeepSeek Harness 的 cordis.patch.yml / Settings › MCP、Claude Code 等）：复制极简指令让 Agent 自动配好 MCP 与 Skill，或复制下方「启动命令」手动填入。",
+            Self::En => "Global MCP formats vary by client (DeepSeek Harness cordis.patch.yml / Settings › MCP, Claude Code, Cursor): copy the prompt to auto-configure MCP & Skill, or use the Command below.",
         }
     }
 
@@ -887,8 +810,8 @@ impl Lang {
 
     pub const fn agent_generic_proj_mcp_desc(self) -> &'static str {
         match self {
-            Self::Zh => "合并写入 <项目>/.mcp.json（Claude Code 及多数开源 Harness 原生支持）。",
-            Self::En => "Merges into <project>/.mcp.json (supported natively by Claude Code and most harnesses).",
+            Self::Zh => "合并写入 <项目>/.mcp.json（Claude Code / Cursor 等原生支持；DeepSeek Harness 请在「全局」中配置 MCP）。",
+            Self::En => "Merges into <project>/.mcp.json (Claude Code, Cursor, etc.; for DeepSeek Harness, configure MCP under Global).",
         }
     }
 
@@ -899,24 +822,38 @@ impl Lang {
         }
     }
 
-    pub const fn agent_generic_proj_skill_title(self) -> &'static str {
+    pub const fn agent_skill_card_title(self) -> &'static str {
         match self {
-            Self::Zh => "通用项目 Skill（.agents/skills）",
-            Self::En => "Project Skill (.agents/skills)",
+            Self::Zh => "Telluma 创作 Skill",
+            Self::En => "Telluma Authoring Skill",
         }
     }
 
-    pub const fn agent_generic_proj_skill_desc(self) -> &'static str {
+    pub const fn agent_skill_card_desc(self) -> &'static str {
         match self {
-            Self::Zh => "写入 <项目>/.agents/skills/telluma/SKILL.md（Agent Skills 开放标准）。",
-            Self::En => "Writes <project>/.agents/skills/telluma/SKILL.md (Agent Skills open standard).",
+            Self::Zh => "独立开源分发，与客户端更新解耦。运行下方命令即可自动安装到 DeepSeek Harness、Codex、Claude Code、Cursor、Antigravity 等客户端。",
+            Self::En => "Distributed independently via skills.sh so styles & workflows update anytime. Run below to install into DeepSeek Harness, Codex, Claude Code, Cursor, Antigravity & more.",
         }
     }
 
-    pub fn agent_generic_proj_skill_ok(self, path: &str) -> String {
+    pub const fn agent_btn_copy_skill_cmd(self) -> &'static str {
         match self {
-            Self::Zh => format!("已安装通用项目 Skill 到 {path}。"),
-            Self::En => format!("Installed project Skill to {path}."),
+            Self::Zh => "复制命令",
+            Self::En => "Copy Command",
+        }
+    }
+
+    pub const fn agent_btn_open_skills_sh(self) -> &'static str {
+        match self {
+            Self::Zh => "skills.sh ↗",
+            Self::En => "skills.sh ↗",
+        }
+    }
+
+    pub const fn agent_copied_skill_cmd(self) -> &'static str {
+        match self {
+            Self::Zh => "已复制 Skill 安装命令，粘贴到终端或发给 Agent 执行即可安装。",
+            Self::En => "Copied Skill install command. Run it in your terminal or send it to your agent.",
         }
     }
 
@@ -955,20 +892,6 @@ impl Lang {
         }
     }
 
-    pub const fn agent_copied_skill(self) -> &'static str {
-        match self {
-            Self::Zh => "已复制 Telluma Skill 全文到剪贴板。",
-            Self::En => "Copied full Telluma Skill to clipboard.",
-        }
-    }
-
-    pub const fn agent_btn_copy_skill(self) -> &'static str {
-        match self {
-            Self::Zh => "复制 Skill",
-            Self::En => "Copy Skill",
-        }
-    }
-
     pub const fn agent_copied_auto_setup_alt(self) -> &'static str {
         match self {
             Self::Zh => "已复制通用配置指令，粘贴给任意 Agent（DeepSeek Harness 等）即可自动接入。",
@@ -985,15 +908,15 @@ impl Lang {
 
     pub const fn agent_tools_footer(self) -> &'static str {
         match self {
-            Self::Zh => "自动布局支持：flow_horizontal（左→右）· flow_vertical（上→下）· radial（中心 360° 扩散）· manual",
-            Self::En => "Auto-layout modes: flow_horizontal (L→R) · flow_vertical (T→B) · radial (360° hub) · manual",
+            Self::Zh => "二维画布布局：story_map（8 方位自由漫游）· chapter_map（二维章节地图）· radial（360° 放射）· 支持 7 种 step_layouts 单步构图（兼顾线性流与手动坐标）",
+            Self::En => "2D canvas layouts: story_map (8-dir roam) · chapter_map (2D chapters) · radial (360° hub) · 7 step_layouts shot recipes (plus linear flow & manual)",
         }
     }
 
     pub const fn agent_tool_desc_list_templates(self) -> &'static str {
         match self {
-            Self::Zh => "动态查询当前模板、卡片类型、配色槽位与布局模式",
-            Self::En => "Query available templates, card types, color slots & layouts",
+            Self::Zh => "动态查询 3 套模板、卡片/小组件、配色、二维布局与构图配方",
+            Self::En => "Query live templates, cards/widgets, colors, 2D layouts & shot recipes",
         }
     }
 
@@ -1006,43 +929,50 @@ impl Lang {
 
     pub const fn agent_tool_desc_create_board(self) -> &'static str {
         match self {
-            Self::Zh => "声明式生成标准 .telluma 画布并自动防重叠排版",
-            Self::En => "Create a .telluma board declaratively with collision-free layout",
+            Self::Zh => "声明式生成 .telluma 画布，支持二维布局、单步构图与讲稿",
+            Self::En => "Create a .telluma board with 2D layout, shot recipes & notes",
         }
     }
 
     pub const fn agent_tool_desc_inspect_board(self) -> &'static str {
         match self {
-            Self::Zh => "读取已有 .telluma 的精简结构摘要",
-            Self::En => "Read a compact structural summary of an existing board",
+            Self::Zh => "读取画布结构、卡片实测高度 h 与完整文案内容",
+            Self::En => "Read board structure, measured card heights, and full content",
         }
     }
 
     pub const fn agent_tool_desc_edit_board(self) -> &'static str {
         match self {
-            Self::Zh => "对已有画布批量增删改卡片、连线、分组与步骤",
-            Self::En => "Batch add, update, or remove cards, edges, groups & steps",
+            Self::Zh => "批量增删改卡片、连线、分组、步序与讲稿，支持热切换模板",
+            Self::En => "Batch edit cards, edges, groups, steps, notes, or switch template",
         }
     }
 
     pub const fn agent_tool_desc_relayout_board(self) -> &'static str {
         match self {
-            Self::Zh => "切换二维漫游 / 章节地图 / 横向 / 纵向 / 放射布局",
-            Self::En => "Re-flow an existing board into story map, chapter map, flow, or radial layout",
+            Self::Zh => "一键重排为二维漫游、章节地图等布局，支持单步构图指令",
+            Self::En => "Reflow into story map, chapter map, or radial with shot recipes",
+        }
+    }
+
+    pub const fn agent_tool_desc_render_preview(self) -> &'static str {
+        match self {
+            Self::Zh => "离屏渲染全图或指定步骤的真实高清 PNG 预览（浅/深双色）",
+            Self::En => "Render offscreen PNG previews of overview or 16:9 steps (light/dark)",
         }
     }
 
     pub const fn agent_tool_desc_export_html(self) -> &'static str {
         match self {
-            Self::Zh => "直接导出离线可播放的单文件 HTML",
-            Self::En => "Export a standalone offline playable HTML file",
+            Self::Zh => "导出离线可播放的单文件 HTML（支持双屏演讲者讲稿与深浅主题）",
+            Self::En => "Export a standalone offline HTML deck with theme & presenter notes",
         }
     }
 
     pub const fn agent_tool_desc_open_in_telluma(self) -> &'static str {
         match self {
-            Self::Zh => "在桌面 Telluma 中打开画布继续微调与播放",
-            Self::En => "Open the board in Telluma for fine-tuning and playback",
+            Self::Zh => "在桌面 Telluma 中打开或无损热重载画布，支持单步撤销",
+            Self::En => "Open or live hot-reload the board in Telluma (single-step undo)",
         }
     }
 

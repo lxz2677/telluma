@@ -2,16 +2,17 @@
 //!
 //! 通过 `Telluma --mcp` 启动，无需初始化任何 GUI 窗口，直接复用 Telluma 自身的
 //! `model/`、`engine/`（自动布局、校验、ZIP 归档、HTML 导出）、CoreText 精确测高与
-//! 缩略图生成器，向 Antigravity / Claude Code / Cursor 等外部 Agent 提供 8 个语义化工具：
+//! 缩略图生成器，向 Antigravity / Codex / DeepSeek Harness / Claude Code 等外部 Agent 提供 9 个语义化工具：
 //!
-//! 1. `list_templates`     — 动态查询当前模板、卡片/分组框配色槽位、代码语言与布局模式
+//! 1. `list_templates`     — 动态查询当前模板、卡片/小组件类型、配色槽位、代码语言与布局模式
 //! 2. `list_recent_boards` — 查询最近打开画布与草稿列表
-//! 3. `create_board`       — 声明式一键创建标准 `.telluma` 画布（支持自动布局、分组包裹与编组锁定）
-//! 4. `inspect_board`      — 读取已有 `.telluma` 画布摘要或完整内容
-//! 5. `edit_board`         — 对已有 `.telluma` 画布做批量增量增删改（卡片/连线/自由元素/编组/步序）
-//! 6. `relayout_board`     — 对已有 `.telluma` 画布重新运行自动布局
-//! 7. `export_html`        — 将 `.telluma` 直接导出为单文件离线播放 `.html`（支持初始深浅主题）
-//! 8. `open_in_telluma`    — 在桌面 Telluma 客户端中打开或热更新画布供人工微调
+//! 3. `create_board`       — 声明式一键创建标准 `.telluma` 画布（支持二维布局、单步构图、分组与讲稿）
+//! 4. `inspect_board`      — 读取已有 `.telluma` 画布摘要、实测卡片高度 `h` 或完整内容
+//! 5. `edit_board`         — 对已有 `.telluma` 画布做批量增量增删改（卡片/连线/自由元素/编组/步序/模板）
+//! 6. `relayout_board`     — 对已有 `.telluma` 画布重新运行二维/放射/线性自动布局
+//! 7. `render_preview`     — 离屏渲染全图或指定步骤的真实高清 PNG 预览
+//! 8. `export_html`        — 将 `.telluma` 直接导出为单文件离线播放 `.html`（支持初始深浅主题与讲稿）
+//! 9. `open_in_telluma`    — 在桌面 Telluma 客户端中打开或热更新画布供人工微调
 
 
 mod installer;
@@ -55,30 +56,6 @@ use crate::theme::Template;
 use crate::ui::thumbnail::{
     PreviewMode, render_board_preview_png, render_board_thumbnail_png,
 };
-
-/// 内嵌于 Telluma 二进制中的官方 Agent 创作 Skill 主文件（单一真源：`skills/telluma/SKILL.md`）。
-pub const TELLUMA_SKILL_MD: &str = include_str!("../../skills/telluma/SKILL.md");
-
-/// 完整内置 Skill 目录清单（`相对路径 -> 文件内容`），安装器按整目录写入且保留用户自定义风格文件。
-pub const TELLUMA_SKILL_FILES: &[(&str, &str)] = &[
-    ("SKILL.md", TELLUMA_SKILL_MD),
-    (
-        "references/styles/README.md",
-        include_str!("../../skills/telluma/references/styles/README.md"),
-    ),
-    (
-        "references/styles/storytelling.md",
-        include_str!("../../skills/telluma/references/styles/storytelling.md"),
-    ),
-    (
-        "references/styles/tech-arch.md",
-        include_str!("../../skills/telluma/references/styles/tech-arch.md"),
-    ),
-    (
-        "references/styles/editorial-manifesto.md",
-        include_str!("../../skills/telluma/references/styles/editorial-manifesto.md"),
-    ),
-];
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -341,7 +318,7 @@ mod tests {
         assert!(html.contains("id=\"chapter-progress\""));
         assert!(html.contains("实战"));
 
-        // 8. Antigravity config merge preserves unrelated servers & skill install writes SKILL.md
+        // 8. Antigravity config merge preserves unrelated servers
         let cfg_path = tmp_dir.join("mcp_config.json");
         fs::write(&cfg_path, r#"{ "mcpServers": { "other": { "command": "foo" } } }"#).unwrap();
         install_mcp_config_to_path(&cfg_path, Path::new("/Applications/Telluma.app/Contents/MacOS/Telluma"))
@@ -352,10 +329,6 @@ mod tests {
             merged["mcpServers"]["telluma"]["args"],
             json!(["--mcp"])
         );
-
-        let skill_path = tmp_dir.join("skills/telluma/SKILL.md");
-        install_skill_to_path(&skill_path).unwrap();
-        assert!(fs::read_to_string(&skill_path).unwrap().contains("name: telluma"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -401,21 +374,20 @@ mod tests {
         assert!(raw_second.contains("/Users/dev/Telluma"));
         assert!(raw_second.contains("[mcp_servers.other]"));
 
-        // 3. Generic project (.mcp.json + .agents/skills/telluma/SKILL.md)
+        // 3. Generic project (.mcp.json)
         install_generic_project_mcp_config(&tmp_dir, exe).unwrap();
-        install_project_skill(&tmp_dir).unwrap();
         assert!(is_json_mcp_installed_at(&generic_project_mcp_config_path(&tmp_dir)));
-        assert!(standard_project_skill_path(&tmp_dir).is_file());
 
-        // 4. Snippets & universal bootstrap prompt
+        // 4. Snippets & universal bootstrap prompt (decoupled skills.sh command)
         assert!(build_mcp_toml_snippet(exe).contains("[mcp_servers.telluma]"));
         assert_eq!(
             build_mcp_command_snippet(Path::new("/Applications/My App/Telluma")),
             "\"/Applications/My App/Telluma\" --mcp"
         );
         let prompt = build_agent_bootstrap_prompt(exe, Some(&tmp_dir));
-        assert!(prompt.contains("Telluma --mcp") || prompt.contains("--mcp"));
-        assert!(prompt.contains("name: telluma"));
+        assert!(prompt.contains("--mcp"));
+        assert!(prompt.contains("npx skills add lxz2677/telluma-skills"));
+        assert!(!prompt.contains("npx skills add lxz2677/telluma-skills -g"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -951,31 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn skill_directory_installer_writes_style_refs_and_preserves_user_custom_styles() {
-        let tmp_dir = std::env::temp_dir().join(format!("telluma-skill-dir-{}", Uuid::new_v4()));
-        let skill_dir = tmp_dir.join("telluma");
-        let styles_dir = skill_dir.join("references").join("styles");
-        fs::create_dir_all(&styles_dir).unwrap();
-
-        // Pre-existing user custom style file must NEVER be overwritten or deleted on upgrade.
-        let custom_file = styles_dir.join("my-brand.md");
-        fs::write(&custom_file, "# My Brand Style\nKeep me intact!").unwrap();
-
-        install_skill_to_path(&skill_dir.join("SKILL.md")).unwrap();
-
-        for &(rel, expected) in TELLUMA_SKILL_FILES {
-            let written = fs::read_to_string(skill_dir.join(rel)).unwrap();
-            assert_eq!(written, expected, "mismatch for {rel}");
-        }
-        assert_eq!(
-            fs::read_to_string(&custom_file).unwrap(),
-            "# My Brand Style\nKeep me intact!"
-        );
-
-        let _ = fs::remove_dir_all(&tmp_dir);
-    }
-
-    #[test]
     fn mcp_story_map_chapter_map_step_layouts_wide_image_and_measured_height() {
         let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-2d-{}", Uuid::new_v4()));
         fs::create_dir_all(&tmp_dir).unwrap();
@@ -1092,5 +1039,28 @@ mod tests {
         assert_eq!(bad["result"]["isError"], true);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn skills_sh_command_and_bootstrap_prompt_are_concise_and_accurate() {
+        assert_eq!(
+            build_skill_install_command(AgentScope::Global),
+            "npx skills add lxz2677/telluma-skills -g"
+        );
+        assert_eq!(
+            build_skill_install_command(AgentScope::Project),
+            "npx skills add lxz2677/telluma-skills"
+        );
+
+        let exe = Path::new("/Applications/Telluma.app/Contents/MacOS/Telluma");
+        let zh = build_agent_bootstrap_prompt_for(exe, None, crate::i18n::Lang::Zh);
+        let en = build_agent_bootstrap_prompt_for(exe, None, crate::i18n::Lang::En);
+        for prompt in [&zh, &en] {
+            assert!(prompt.contains("/Applications/Telluma.app/Contents/MacOS/Telluma"));
+            assert!(prompt.contains("\"--mcp\""));
+            assert!(prompt.contains("cordis.patch.yml"));
+            assert!(prompt.contains("npx skills add lxz2677/telluma-skills -g"));
+            assert!(prompt.len() < 1000, "bootstrap prompt should stay concise");
+        }
     }
 }
