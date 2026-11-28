@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.5] - 2026-11-28
+
+### 中文
+- 悬浮提词条全面焕新：采用跟随当前浅/深主题的半透明磨砂玻璃质感，移除红绿灯并默认隐去顶部工具栏（鼠标移入浮层显控、移出自动隐藏），支持自由调节并记住窗口尺寸；完整演讲者视图同步升级为无红绿灯的一体化顶栏
+- 演讲者视图新增讲稿自动滚动与速度切换（`0.5×`–`2.0×`，快捷键 `S`），悬停讲稿自动暂停、随时支持手动滚动、切步自动回顶，并修复顶栏双击误触发窗口缩放与工具提示缺失
+- 显著优化首页与画板打开流畅度：首页缩略图改为异步加载与内存缓存（浅色模式直读高清封面），关闭画板返回首页不再卡顿；新增字体缓存并消除带图画板首帧重复排版，同时修复首页悬停最近项时中间分隔线轻微抖动
+- 界面细节打磨：重构「设置 › 通用 › 支持与反馈」卡片排版，移除升级后「更新日志」弹窗中多余的副标题行
+
+### English
+- Redesigned the Presenter floating prompter with theme-matched frosted glass (Light & Dark), hid native traffic lights across both Compact and Full presenter views, auto-hid Compact controls until hover with zero layout shift, and persisted custom prompter window sizes
+- Added auto-scroll with adjustable speeds (`0.5×`–`2.0×`, shortcut `S`) to Presenter speaker notes—pausing while hovering notes, keeping manual scrolling always available, resetting on step changes, and fixing titlebar double-click zoom glitches
+- Sped up Home and board opening: moved Home thumbnail loading off the main thread with in-memory caching and fast HD cover decoding, cached CoreText fonts, eliminated duplicate first-frame layout on image boards, and fixed Home divider jitter when hovering recent items
+- Polished UI details: refined the **Settings › General › Support & Feedback** card layout and removed redundant subtitle copy in the post-upgrade What's New dialog
+
 ## [0.1.4] - 2026-11-28
 
 ### 中文
