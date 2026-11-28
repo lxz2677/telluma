@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.4] - 2026-11-28
+
+### 中文
+- 全面开放免费公测：移除「设置 › 通用 › 软件更新」中的访问码输入框，开箱即可自动检查并接收签名更新
+- 新增应用内「更新日志」独立小窗（支持「帮助 › 更新日志…」、设置页「更新日志」及首页版本号角标打开），升级后首次打开自动提示新版本变化
+- 新增应用内反馈与支持入口：在「设置 › 通用」与顶部「帮助」菜单可直接发邮件至 `support@telluma.app` 或一键复制邮箱地址
+- 优化「设置 › Agent 接入」中的 `skills.sh` 链接直达 Telluma Skill 详情页，并同步完善内置使用指南中的 MCP 与 Skill 说明
+
+### English
+- Opened Public Beta with key-free automatic updates: removed the access-key input from **Settings › General › Software Updates** so signed updates work out of the box
+- Added an in-app **What's New** changelog window (via **Help › What's New…**, Settings, or the Welcome version badge) that automatically highlights changes once after an upgrade
+- Added direct in-app feedback & support actions in **Settings › General** and the **Help** menu to email `support@telluma.app` or copy the address in one click
+- Linked **Settings › AI Agents** directly to the Telluma Skill page on `skills.sh` and aligned built-in User Guide copy for MCP + Skill workflows
+
 ## [0.1.3] - 2026-11-26
 
 ### 中文
