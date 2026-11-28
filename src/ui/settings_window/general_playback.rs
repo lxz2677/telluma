@@ -713,15 +713,14 @@ impl SettingsView {
         let accent = ui.accent;
         let hover_bg = ui.hover;
         let copied = self.support_email_copied;
+        let email_hover_bg = accent.opacity(if ui.is_dark() { 0.30 } else { 0.18 });
 
         settings_card(ui)
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
+                    .flex_col()
+                    .gap(px(4.0))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -731,88 +730,94 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
-                            .bg(ui.window_bg)
-                            .border_1()
-                            .border_color(ui.border)
-                            .font_family("Menlo")
-                            .text_size(px(11.5))
-                            .text_color(ui.text_2)
-                            .child(DEFAULT_SUPPORT_EMAIL),
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .line_height(px(17.5))
+                            .text_color(ui.text_3)
+                            .child(lang.support_section_desc()),
                     ),
             )
+            .child(div().w_full().h(px(1.0)).bg(ui.separator))
             .child(
                 div()
                     .w_full()
-                    .min_w_0()
-                    .text_size(px(12.0))
-                    .line_height(px(17.5))
-                    .text_color(ui.text_3)
-                    .child(lang.support_section_desc()),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
+                    .justify_between()
+                    .gap(px(12.0))
                     .child(
                         div()
-                            .id("support-copy-email-btn")
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .bg(ui.control_bg)
-                            .border_1()
-                            .border_color(ui.border)
-                            .hover(move |s| s.bg(hover_bg))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if copied { ui.success } else { ui.text })
-                            .cursor(CursorStyle::PointingHand)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        DEFAULT_SUPPORT_EMAIL.to_string(),
-                                    ));
-                                    this.support_email_copied = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if copied {
-                                lang.support_btn_copied()
-                            } else {
-                                lang.support_btn_copy()
-                            }),
+                            .font_family("Menlo")
+                            .text_size(px(12.0))
+                            .text_color(ui.text_2)
+                            .child(DEFAULT_SUPPORT_EMAIL),
                     )
                     .child(
                         div()
-                            .id("support-open-email-btn")
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
+                            .gap(px(8.0))
                             .flex_shrink_0()
-                            .bg(accent)
-                            .hover(move |s| s.bg(accent.opacity(0.88)))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(gpui::white())
-                            .cursor(CursorStyle::PointingHand)
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                platform::open_url(&support_mailto_url());
-                            })
-                            .child(lang.support_btn_email()),
+                            .child(
+                                div()
+                                    .id("support-copy-email-btn")
+                                    .h(px(28.0))
+                                    .px(px(11.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .bg(ui.control_bg)
+                                    .border_1()
+                                    .border_color(ui.border)
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if copied { ui.success } else { ui.text })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                DEFAULT_SUPPORT_EMAIL.to_string(),
+                                            ));
+                                            this.support_email_copied = true;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(if copied {
+                                        lang.support_btn_copied()
+                                    } else {
+                                        lang.support_btn_copy()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("support-open-email-btn")
+                                    .h(px(28.0))
+                                    .px(px(11.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .bg(ui.accent_soft_bg())
+                                    .border_1()
+                                    .border_color(accent.opacity(0.28))
+                                    .hover(move |s| s.bg(email_hover_bg))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accent)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| {
+                                        platform::open_url(&support_mailto_url());
+                                    })
+                                    .child(lang.support_btn_email()),
+                            ),
                     ),
             )
     }

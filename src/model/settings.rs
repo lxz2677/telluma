@@ -158,8 +158,30 @@ pub const MIN_PRESENTER_FONT_SIZE: u16 = 13;
 /// Maximum allowed speaker-notes font size (pt) in the Presenter window.
 pub const MAX_PRESENTER_FONT_SIZE: u16 = 32;
 
+/// Default Compact presenter prompter width (logical px).
+pub const DEFAULT_COMPACT_PRESENTER_WIDTH: u16 = 660;
+/// Default Compact presenter prompter height (logical px).
+pub const DEFAULT_COMPACT_PRESENTER_HEIGHT: u16 = 216;
+/// Minimum allowed Compact presenter prompter width (logical px).
+pub const MIN_COMPACT_PRESENTER_WIDTH: u16 = 380;
+/// Maximum allowed Compact presenter prompter width (logical px).
+pub const MAX_COMPACT_PRESENTER_WIDTH: u16 = 1200;
+/// Minimum allowed Compact presenter prompter height (logical px).
+pub const MIN_COMPACT_PRESENTER_HEIGHT: u16 = 120;
+/// Maximum allowed Compact presenter prompter height (logical px).
+pub const MAX_COMPACT_PRESENTER_HEIGHT: u16 = 560;
+
+/// Supported speaker-notes auto-scroll speed presets (multiplier × 100).
+pub const PRESENTER_SCROLL_SPEED_PRESETS: [u16; 5] = [50, 75, 100, 150, 200];
+/// Default speaker-notes auto-scroll speed multiplier × 100 (`1.0×`).
+pub const DEFAULT_PRESENTER_SCROLL_SPEED: u16 = 100;
+
 fn default_presenter_font_size() -> u16 {
     DEFAULT_PRESENTER_FONT_SIZE
+}
+
+fn default_presenter_scroll_speed() -> u16 {
+    DEFAULT_PRESENTER_SCROLL_SPEED
 }
 
 /// Global playback preferences (`docs/app-shell.md`).
@@ -178,6 +200,15 @@ pub struct PlaybackSettings {
     /// Preferred speaker-notes font size (pt) in the Presenter window.
     #[serde(default = "default_presenter_font_size")]
     pub presenter_font_size: u16,
+    /// User-resized width (logical px) for the Compact presenter prompter bar (`None` = default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presenter_compact_width: Option<u16>,
+    /// User-resized height (logical px) for the Compact presenter prompter bar (`None` = default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presenter_compact_height: Option<u16>,
+    /// Preferred speaker-notes auto-scroll speed multiplier × 100 (`50`..=`200`, default `100` = `1.0×`).
+    #[serde(default = "default_presenter_scroll_speed")]
+    pub presenter_scroll_speed: u16,
 }
 
 impl Default for PlaybackSettings {
@@ -188,6 +219,9 @@ impl Default for PlaybackSettings {
             auto_open_presenter_if_notes: false,
             presenter_stealth: true,
             presenter_font_size: DEFAULT_PRESENTER_FONT_SIZE,
+            presenter_compact_width: None,
+            presenter_compact_height: None,
+            presenter_scroll_speed: DEFAULT_PRESENTER_SCROLL_SPEED,
         }
     }
 }
@@ -197,6 +231,29 @@ impl PlaybackSettings {
     pub fn clamped_presenter_font_size(&self) -> u16 {
         self.presenter_font_size
             .clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE)
+    }
+
+    /// Return Compact presenter dimensions `(w, h)` safely clamped to `[MIN..MAX]`, using defaults when unset.
+    pub fn clamped_compact_presenter_size(&self) -> (f32, f32) {
+        let w = self
+            .presenter_compact_width
+            .unwrap_or(DEFAULT_COMPACT_PRESENTER_WIDTH)
+            .clamp(MIN_COMPACT_PRESENTER_WIDTH, MAX_COMPACT_PRESENTER_WIDTH);
+        let h = self
+            .presenter_compact_height
+            .unwrap_or(DEFAULT_COMPACT_PRESENTER_HEIGHT)
+            .clamp(MIN_COMPACT_PRESENTER_HEIGHT, MAX_COMPACT_PRESENTER_HEIGHT);
+        (w as f32, h as f32)
+    }
+
+    /// Snap [`Self::presenter_scroll_speed`] to the nearest supported preset in [`PRESENTER_SCROLL_SPEED_PRESETS`].
+    pub fn clamped_presenter_scroll_speed(&self) -> u16 {
+        let target = self.presenter_scroll_speed;
+        PRESENTER_SCROLL_SPEED_PRESETS
+            .iter()
+            .copied()
+            .min_by_key(|&preset| preset.abs_diff(target))
+            .unwrap_or(DEFAULT_PRESENTER_SCROLL_SPEED)
     }
 }
 
@@ -775,5 +832,43 @@ mod tests {
         assert_eq!(cfg.last_opened_path, None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playback_settings_presenter_size_and_speed_clamp_and_roundtrip() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"version":1,"playback":{}}"#)
+            .expect("parse legacy playback settings");
+        assert_eq!(
+            legacy.playback.clamped_compact_presenter_size(),
+            (
+                DEFAULT_COMPACT_PRESENTER_WIDTH as f32,
+                DEFAULT_COMPACT_PRESENTER_HEIGHT as f32
+            )
+        );
+        assert_eq!(
+            legacy.playback.clamped_presenter_scroll_speed(),
+            DEFAULT_PRESENTER_SCROLL_SPEED
+        );
+
+        let mut cfg = AppSettings::default();
+        cfg.playback.presenter_compact_width = Some(200);
+        cfg.playback.presenter_compact_height = Some(9999);
+        cfg.playback.presenter_scroll_speed = 130;
+        assert_eq!(
+            cfg.playback.clamped_compact_presenter_size(),
+            (
+                MIN_COMPACT_PRESENTER_WIDTH as f32,
+                MAX_COMPACT_PRESENTER_HEIGHT as f32
+            )
+        );
+        assert_eq!(cfg.playback.clamped_presenter_scroll_speed(), 150);
+
+        cfg.playback.presenter_compact_width = Some(720);
+        cfg.playback.presenter_compact_height = Some(240);
+        cfg.playback.presenter_scroll_speed = 75;
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.playback.clamped_compact_presenter_size(), (720.0, 240.0));
+        assert_eq!(decoded.playback.clamped_presenter_scroll_speed(), 75);
     }
 }

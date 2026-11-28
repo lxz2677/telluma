@@ -21,7 +21,7 @@ mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
 
-pub use common::compute_max_16_9_rect;
+pub use common::{compute_max_16_9_rect, decode_raster_image};
 pub use icon::render_app_icon_png;
 
 /// Styled span within a rasterized text block (UTF-8 byte range).

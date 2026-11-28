@@ -161,15 +161,30 @@ pub fn premultiplied_rgba_to_straight_bgra(bytes: &mut [u8]) {
         } else if a == 255 {
             px.swap(0, 2);
         } else {
-            let inv_a = 255.0 / a as f32;
-            let r = (px[0] as f32 * inv_a).round().min(255.0) as u8;
-            let g = (px[1] as f32 * inv_a).round().min(255.0) as u8;
-            let b = (px[2] as f32 * inv_a).round().min(255.0) as u8;
+            let a_u32 = a as u32;
+            let half = a_u32 >> 1;
+            let r = ((px[0] as u32 * 255 + half) / a_u32).min(255) as u8;
+            let g = ((px[1] as u32 * 255 + half) / a_u32).min(255) as u8;
+            let b = ((px[2] as u32 * 255 + half) / a_u32).min(255) as u8;
             px[0] = b;
             px[1] = g;
             px[2] = r;
         }
     }
+}
+
+/// Decode an encoded raster image (PNG/JPEG/WebP/GIF/BMP) into a GPUI straight-alpha BGRA
+/// [`RenderImage`] and return `(image, width, height)`.
+pub fn decode_raster_image(bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    for px in rgba.as_mut().chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Some((Arc::new(RenderImage::new(vec![Frame::new(rgba)])), w, h))
 }
 
 /// Build an empty transparent GPUI [`RenderImage`] of size `w × h`.

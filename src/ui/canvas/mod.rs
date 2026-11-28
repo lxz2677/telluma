@@ -474,7 +474,7 @@ impl CanvasView {
         let highlight_cache = build_highlight_cache(store.board());
         let mut card_cache = CardTextureCache::new();
         card_cache.set_lang(lang);
-        let image_dims = HashMap::new();
+        let image_dims = assets.image_dimensions();
         let node_rects_cache =
             card_cache.node_rects(store.board(), &template, &highlight_cache, &image_dims);
         let edge_cache = compute_edges(store.board(), &node_rects_cache);

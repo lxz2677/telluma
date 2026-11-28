@@ -5,6 +5,8 @@
 //! hardware-filtered Metal quad at 120 FPS with zero dual-renderer switching or glyph-atlas
 //! thrashing.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use core_foundation::attributed_string::CFMutableAttributedString;
@@ -971,6 +973,46 @@ fn trace_rounded_rect(ctx: &CGContext, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 fn build_ct_font(mono: bool, font_size: f64, weight: f32) -> CTFont {
+    let font_size = font_size.max(1.0);
+    let size_tenths = (font_size * 10.0).round() as u32;
+    let weight_bucket = if mono {
+        0
+    } else if weight < 450.0 {
+        0
+    } else if weight < 560.0 {
+        1
+    } else if weight < 680.0 {
+        2
+    } else {
+        3
+    };
+
+    thread_local! {
+        static FONT_CACHE: RefCell<HashMap<(bool, u32, u8), CTFont>> =
+            RefCell::new(HashMap::with_capacity(64));
+    }
+
+    if let Some(cached) = FONT_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&(mono, size_tenths, weight_bucket))
+            .cloned()
+    }) {
+        return cached;
+    }
+
+    let font = build_ct_font_uncached(mono, font_size, weight_bucket);
+    FONT_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert((mono, size_tenths, weight_bucket), font.clone());
+    });
+    font
+}
+
+fn build_ct_font_uncached(mono: bool, font_size: f64, weight_bucket: u8) -> CTFont {
     if mono {
         if let Ok(menlo) = ct_font::new_from_name("Menlo", font_size) {
             return menlo;
@@ -979,16 +1021,14 @@ fn build_ct_font(mono: bool, font_size: f64, weight: f32) -> CTFont {
     }
 
     let base = ct_font::new_ui_font_for_language(kCTFontSystemFontType, font_size, None);
-    if weight < 450.0 {
+    if weight_bucket == 0 {
         return base;
     }
 
-    let ct_weight: f64 = if weight >= 680.0 {
-        0.40
-    } else if weight >= 560.0 {
-        0.30
-    } else {
-        0.23
+    let ct_weight: f64 = match weight_bucket {
+        3 => 0.40,
+        2 => 0.30,
+        _ => 0.23,
     };
 
     let traits_key = unsafe { CFString::wrap_under_get_rule(kCTFontWeightTrait) };

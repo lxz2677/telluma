@@ -108,12 +108,12 @@ impl Render for ChangelogView {
         let (header_title, header_subtitle, prev_opt) = match &self.mode {
             ChangelogOpenMode::Upgraded { previous_version } => (
                 lang.changelog_updated_title(current_ver),
-                lang.changelog_updated_subtitle().to_string(),
+                None,
                 Some(previous_version.as_deref()),
             ),
             ChangelogOpenMode::Manual => (
                 lang.changelog_window_title().to_string(),
-                format!("Telluma v{current_ver}"),
+                Some(format!("Telluma v{current_ver}")),
                 None,
             ),
         };
@@ -267,8 +267,8 @@ impl Render for ChangelogView {
                     .bg(ui.panel)
                     .border_b_1()
                     .border_color(ui.separator)
-                    .pt(px(14.0))
-                    .pb(px(12.0))
+                    .when(header_subtitle.is_some(), |el| el.pt(px(14.0)).pb(px(12.0)))
+                    .when(header_subtitle.is_none(), |el| el.py(px(13.0)))
                     .px(px(24.0))
                     .relative()
                     .flex()
@@ -291,12 +291,14 @@ impl Render for ChangelogView {
                             .text_color(ui.text)
                             .child(header_title),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(ui.text_3)
-                            .child(header_subtitle),
-                    ),
+                    .when_some(header_subtitle, |el, subtitle| {
+                        el.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(ui.text_3)
+                                .child(subtitle),
+                        )
+                    }),
             )
             // Scrollable list of release cards
             .child(

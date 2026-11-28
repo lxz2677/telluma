@@ -541,7 +541,8 @@ impl CanvasView {
     pub(super) fn close_presenter_window(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.presenter_window.take() {
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, win, _| {
+                let _ = handle.update(cx, |presenter, win, cx| {
+                    presenter.save_compact_size_if_needed(win, cx);
                     win.remove_window();
                 });
             });

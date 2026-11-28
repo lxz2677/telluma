@@ -4,18 +4,21 @@
 //! is disabled in Settings.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use gpui::{
     App, Bounds, BoxShadow, Context, Corners, CursorStyle, FocusHandle, Focusable, FontWeight,
-    ImageFormat, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions,
-    RenderImage, Subscription, Task, Window, WindowControlArea, actions, canvas, div, point,
-    prelude::*, px,
+    Global, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, RenderImage,
+    Subscription, Task, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px,
 };
 
-use crate::engine::{current_app_version_str, load_archive, peek_archive_meta};
+use crate::engine::{
+    current_app_version_str, load_archive, peek_archive_meta, sniff_image_dimensions,
+};
 use crate::model::{RecentFileEntry, ThemeMode, format_relative_time_for, unix_now_secs};
+use crate::platform::decode_raster_image;
 use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
@@ -39,16 +42,70 @@ pub fn register_welcome_keybindings(cx: &mut App) {
     ]);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ThumbFileStamp {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    len: u64,
+}
+
+fn read_file_stamp(path: &Path) -> Option<ThumbFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(ThumbFileStamp {
+        mtime_secs: modified.as_secs(),
+        mtime_nanos: modified.subsec_nanos(),
+        len: meta.len(),
+    })
+}
+
+/// Process-lifetime GPU thumbnail cache shared across Welcome window re-opens.
+#[derive(Default)]
+struct WelcomeThumbCache {
+    entries: HashMap<(PathBuf, ThemeMode), (ThumbFileStamp, Arc<RenderImage>)>,
+}
+
+impl Global for WelcomeThumbCache {}
+
+fn decode_png_to_render_image(png_bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    decode_raster_image(png_bytes).map(|(img, _, _)| img)
+}
+
+fn load_welcome_thumbnail(path: &Path, mode: ThemeMode) -> Option<Arc<RenderImage>> {
+    if !mode.is_dark()
+        && let Ok(meta) = peek_archive_meta(path)
+        && let Some(png) = meta.thumbnail_png
+        && sniff_image_dimensions(&png).is_some_and(|(w, _)| w >= 900)
+        && let Some(img) = decode_png_to_render_image(&png)
+    {
+        return Some(img);
+    }
+
+    load_archive(path)
+        .ok()
+        .and_then(|archive| {
+            let tpl = Template::resolve(archive.board.template, mode);
+            render_board_thumbnail_image(&archive.board, &archive.assets, &tpl)
+        })
+        .or_else(|| {
+            peek_archive_meta(path)
+                .ok()
+                .and_then(|meta| meta.thumbnail_png)
+                .and_then(|png| decode_png_to_render_image(&png))
+        })
+}
+
 /// Welcome window root view.
 pub struct WelcomeView {
     focus_handle: FocusHandle,
     ui_theme: UiTheme,
     recents: Vec<RecentFileEntry>,
-    thumbs: HashMap<PathBuf, (u64, ThemeMode, Arc<RenderImage>)>,
+    thumbs: HashMap<PathBuf, (ThumbFileStamp, ThemeMode, Arc<RenderImage>)>,
     hovered_path: Option<PathBuf>,
     confirm_delete_path: Option<PathBuf>,
     error_message: Option<String>,
     _open_dialog_task: Option<Task<()>>,
+    _thumb_load_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
     _theme_sub: Option<Subscription>,
     _updater_sub: Option<Subscription>,
@@ -65,6 +122,7 @@ impl WelcomeView {
             confirm_delete_path: None,
             error_message: None,
             _open_dialog_task: None,
+            _thumb_load_task: None,
             _settings_sub: None,
             _theme_sub: None,
             _updater_sub: None,
@@ -119,40 +177,34 @@ impl WelcomeView {
 
         let active_paths: HashSet<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
         self.thumbs.retain(|p, _| active_paths.contains(p));
-
-        let svg_renderer = cx.svg_renderer();
         let mode = self.ui_theme.mode;
-        for entry in &entries {
-            if self
-                .thumbs
-                .get(&entry.path)
-                .is_some_and(|(ts, m, _)| *ts == entry.last_opened_epoch_secs && *m == mode)
-            {
-                continue;
-            }
-            let img = load_archive(&entry.path)
-                .ok()
-                .and_then(|archive| {
-                    let tpl = Template::resolve(archive.board.template, mode);
-                    render_board_thumbnail_image(&archive.board, &archive.assets, &tpl)
-                })
-                .or_else(|| {
-                    peek_archive_meta(&entry.path)
-                        .ok()
-                        .and_then(|meta| meta.thumbnail_png)
-                        .and_then(|png_bytes| {
-                            gpui::Image::from_bytes(ImageFormat::Png, png_bytes)
-                                .to_image_data(svg_renderer.clone())
-                                .ok()
-                        })
-                });
-            if let Some(img) = img {
-                self.thumbs.insert(
-                    entry.path.clone(),
-                    (entry.last_opened_epoch_secs, mode, img),
-                );
+
+        let mut missing: Vec<(PathBuf, ThumbFileStamp)> = Vec::new();
+        {
+            let cache = cx.default_global::<WelcomeThumbCache>();
+            cache.entries.retain(|(p, _), _| active_paths.contains(p));
+            for entry in &entries {
+                let Some(stamp) = read_file_stamp(&entry.path) else {
+                    continue;
+                };
+                if self
+                    .thumbs
+                    .get(&entry.path)
+                    .is_some_and(|(s, m, _)| *s == stamp && *m == mode)
+                {
+                    continue;
+                }
+                if let Some((cached_stamp, img)) = cache.entries.get(&(entry.path.clone(), mode))
+                    && *cached_stamp == stamp
+                {
+                    self.thumbs
+                        .insert(entry.path.clone(), (stamp, mode, img.clone()));
+                } else {
+                    missing.push((entry.path.clone(), stamp));
+                }
             }
         }
+
         if let Some(p) = &self.confirm_delete_path
             && !active_paths.contains(p)
         {
@@ -165,6 +217,36 @@ impl WelcomeView {
         }
         self.recents = entries;
         cx.notify();
+
+        self._thumb_load_task = None;
+        if !missing.is_empty() {
+            self._thumb_load_task = Some(cx.spawn(async move |this, cx| {
+                for (path, stamp) in missing {
+                    let p_bg = path.clone();
+                    let img = cx
+                        .background_executor()
+                        .spawn(async move { load_welcome_thumbnail(&p_bg, mode) })
+                        .await;
+                    let keep_going = this
+                        .update(cx, |view, cx| {
+                            if view.ui_theme.mode != mode {
+                                return;
+                            }
+                            if let Some(img) = img {
+                                cx.default_global::<WelcomeThumbCache>()
+                                    .entries
+                                    .insert((path.clone(), mode), (stamp, img.clone()));
+                                view.thumbs.insert(path, (stamp, mode, img));
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn on_new(&mut self, _: &WelcomeNew, window: &mut Window, cx: &mut Context<Self>) {
@@ -268,6 +350,7 @@ impl Render for WelcomeView {
         // Left column: brand mark + primary actions (`360px`, panel surface).
         let left_col = div()
             .w(px(360.0))
+            .flex_shrink_0()
             .h_full()
             .bg(ui.panel)
             .relative()
@@ -486,6 +569,8 @@ impl Render for WelcomeView {
         // Right column: recent boards (`#f5f5f7`, 1px left border).
         let mut list = div()
             .id("welcome-recent-scroll")
+            .w_full()
+            .min_w_0()
             .flex_1()
             .overflow_y_scroll()
             .flex()
@@ -721,6 +806,7 @@ impl Render for WelcomeView {
                     div()
                         .id(("welcome-recent-item", idx))
                         .w_full()
+                        .min_w_0()
                         .p(px(8.0))
                         .rounded(px(10.0))
                         .flex()
@@ -759,6 +845,9 @@ impl Render for WelcomeView {
                                 .child(title_row)
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(12.0))
                                         .text_color(ui.text_3)
                                         .child(subtitle),
@@ -771,6 +860,8 @@ impl Render for WelcomeView {
 
         let right_col = div()
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .h_full()
             .bg(ui.window_bg)
             .border_l_1()

@@ -11,21 +11,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, RenderImage, Subscription, Task, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle,
-    WindowOptions, div, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, RenderImage, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+    canvas, div, point, prelude::*, px, size,
 };
 
 use crate::engine::{
     COMPACT_PRESENTER_HEIGHT, COMPACT_PRESENTER_WIDTH, DisplayRect, EdgeGeometry, EdgePlayVisual,
-    FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, NodePlayVisual, PlayerState, PresenterLayoutMode,
-    PresenterTimer, Rect, Size2, build_presenter_step_info, choose_initial_presenter_placement,
-    preview_camera_for_player, simulated_next_player,
+    FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, NodePlayVisual, PRESENTER_AUTO_SCROLL_LEAD_IN_SECS,
+    PlayerState, PresenterLayoutMode, PresenterTimer, Rect, Size2, advance_presenter_scroll,
+    build_presenter_step_info, choose_initial_presenter_placement, format_presenter_scroll_speed,
+    next_presenter_scroll_speed, placement_for_compact_size, preview_camera_for_player,
+    simulated_next_player,
 };
 use crate::i18n::Lang;
 use crate::model::{
-    Board, MAX_PRESENTER_FONT_SIZE, MIN_PRESENTER_FONT_SIZE, NodeContent, NodeId,
+    Board, MAX_COMPACT_PRESENTER_HEIGHT, MAX_COMPACT_PRESENTER_WIDTH, MAX_PRESENTER_FONT_SIZE,
+    MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH, MIN_PRESENTER_FONT_SIZE,
+    NodeContent, NodeId,
 };
 use crate::platform;
 use crate::theme::{Template, UiTheme};
@@ -37,12 +42,15 @@ use super::canvas::{CanvasView, TogglePresenterView};
 use super::card_cache::{BakedCard, CardTextureCache, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::icons::{
-    icon_chevron_left, icon_chevron_right, icon_eye, icon_eye_off, icon_layout_compact,
-    icon_layout_full, icon_overview, icon_pause, icon_play, icon_reset,
+    icon_chevron_left, icon_chevron_right, icon_close, icon_eye, icon_eye_off,
+    icon_layout_compact, icon_layout_full, icon_overview, icon_pause, icon_play, icon_reset,
 };
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
 };
+use super::tooltip::hover_tooltip;
+
+const COMPACT_TOOLBAR_HEIGHT: f32 = 34.0;
 
 /// Playback commands dispatched from [`PresenterView`] back to its host [`CanvasView`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +88,16 @@ pub struct PresenterView {
     timer_epoch: Instant,
     last_displayed_sec: u64,
     compact_hovered: bool,
+    toolbar_hovered: bool,
+    notes_hovered: bool,
+    titlebar_drag_armed: bool,
+    compact_notes_scroll: ScrollHandle,
+    full_notes_scroll: ScrollHandle,
+    auto_scroll: bool,
+    scroll_speed: u16,
+    auto_scroll_last_tick: Option<f64>,
+    auto_scroll_delay_until: Option<f64>,
+    auto_scroll_pending_check: bool,
     label_cache: CardTextureCache,
     label_cache_dirty: bool,
     focus_handle: FocusHandle,
@@ -98,6 +116,7 @@ impl PresenterView {
         mode: PresenterLayoutMode,
         stealth: bool,
         font_size: u16,
+        scroll_speed: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -106,15 +125,22 @@ impl PresenterView {
         let focus_handle = cx.focus_handle();
 
         platform::configure_presenter_window(window, stealth, mode.is_compact());
+        window.set_native_titlebar_visibility(false);
 
         let settings_sub = global_settings(cx).map(|store| {
             cx.observe(&store, |this, store, cx| {
                 let st = store.read(cx);
                 let new_lang = st.lang();
-                let new_font = st.settings().playback.clamped_presenter_font_size();
-                if this.lang != new_lang || this.font_size != new_font {
+                let pb = st.settings().playback;
+                let new_font = pb.clamped_presenter_font_size();
+                let new_speed = pb.clamped_presenter_scroll_speed();
+                if this.lang != new_lang || this.font_size != new_font || this.scroll_speed != new_speed {
                     this.lang = new_lang;
                     this.font_size = new_font;
+                    this.scroll_speed = new_speed;
+                    if this.auto_scroll {
+                        this.auto_scroll_pending_check = true;
+                    }
                     cx.notify();
                 }
             })
@@ -165,6 +191,16 @@ impl PresenterView {
             timer_epoch: Instant::now(),
             last_displayed_sec: 0,
             compact_hovered: false,
+            toolbar_hovered: false,
+            notes_hovered: false,
+            titlebar_drag_armed: false,
+            compact_notes_scroll: ScrollHandle::new(),
+            full_notes_scroll: ScrollHandle::new(),
+            auto_scroll: false,
+            scroll_speed,
+            auto_scroll_last_tick: None,
+            auto_scroll_delay_until: None,
+            auto_scroll_pending_check: false,
             label_cache: CardTextureCache::new(),
             label_cache_dirty: false,
             focus_handle,
@@ -182,12 +218,25 @@ impl PresenterView {
         board_title: String,
         cx: &mut Context<Self>,
     ) {
+        let step_changed = self.player.step != player.step
+            || self.player.ending_overview != player.ending_overview;
         self.player = player;
         if let Some(snap) = snapshot {
             self.snapshot = snap;
             self.label_cache_dirty = true;
         }
         self.board_title = board_title;
+        if step_changed {
+            self.reset_notes_scroll();
+            if self.auto_scroll && !self.player.ending_overview {
+                self.auto_scroll_delay_until =
+                    Some(self.now_secs() + PRESENTER_AUTO_SCROLL_LEAD_IN_SECS);
+                self.auto_scroll_pending_check = true;
+            } else {
+                self.auto_scroll_delay_until = None;
+                self.auto_scroll_pending_check = false;
+            }
+        }
         cx.notify();
     }
 
@@ -195,8 +244,37 @@ impl PresenterView {
         self.timer_epoch.elapsed().as_secs_f64()
     }
 
+    /// Persist user-resized Compact presenter dimensions when they differ from the active saved/default size.
+    pub fn save_compact_size_if_needed(&self, window: &Window, cx: &mut Context<Self>) {
+        if !self.mode.is_compact() || window.is_fullscreen() {
+            return;
+        }
+        let vp = window.viewport_size();
+        let w = (f32::from(vp.width).round() as u16)
+            .clamp(MIN_COMPACT_PRESENTER_WIDTH, MAX_COMPACT_PRESENTER_WIDTH);
+        let h = (f32::from(vp.height).round() as u16)
+            .clamp(MIN_COMPACT_PRESENTER_HEIGHT, MAX_COMPACT_PRESENTER_HEIGHT);
+        let Some(store) = global_settings(cx) else {
+            return;
+        };
+        let needs_save = {
+            let pb = store.read(cx).settings().playback;
+            let (cur_w, cur_h) = pb.clamped_compact_presenter_size();
+            (w as f32 - cur_w).abs() >= 1.0 || (h as f32 - cur_h).abs() >= 1.0
+        };
+        if needs_save {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_compact_width = Some(w);
+                    cfg.playback.presenter_compact_height = Some(h);
+                });
+            });
+        }
+    }
+
     /// Close this Presenter window cleanly and notify its host canvas so the HUD icon updates.
     pub fn close_self(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_compact_size_if_needed(window, cx);
         let host = self.host_window;
         cx.defer(move |cx| {
             let _ = host.update(cx, |canvas, _, cx| {
@@ -204,6 +282,17 @@ impl PresenterView {
             });
         });
         window.remove_window();
+    }
+
+    fn clear_hover_state(&mut self, cx: &mut Context<Self>) {
+        let changed = self.compact_hovered || self.toolbar_hovered || self.notes_hovered;
+        self.compact_hovered = false;
+        self.toolbar_hovered = false;
+        self.notes_hovered = false;
+        self.auto_scroll_last_tick = None;
+        if changed || self.auto_scroll {
+            cx.notify();
+        }
     }
 
     fn send_command(&self, cmd: PresenterCommand, cx: &mut Context<Self>) {
@@ -216,14 +305,30 @@ impl PresenterView {
     }
 
     fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode.is_compact() {
+            self.save_compact_size_if_needed(window, cx);
+        }
         self.mode = self.mode.toggled();
+        self.notes_hovered = false;
+        self.compact_hovered = false;
+        self.toolbar_hovered = false;
+        self.reset_notes_scroll();
+        if self.auto_scroll {
+            self.auto_scroll_pending_check = true;
+        }
         let compact = self.mode.is_compact();
+        window.set_native_titlebar_visibility(false);
+        window.set_background_appearance(if compact {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        });
         platform::configure_presenter_window(window, self.stealth, compact);
         let (w, h) = if compact {
-            (
-                COMPACT_PRESENTER_WIDTH as f64,
-                COMPACT_PRESENTER_HEIGHT as f64,
-            )
+            let (cw, ch) = global_settings(cx)
+                .map(|s| s.read(cx).settings().playback.clamped_compact_presenter_size())
+                .unwrap_or((COMPACT_PRESENTER_WIDTH, COMPACT_PRESENTER_HEIGHT));
+            (cw as f64, ch as f64)
         } else {
             (FULL_PRESENTER_WIDTH as f64, FULL_PRESENTER_HEIGHT as f64)
         };
@@ -253,6 +358,9 @@ impl PresenterView {
             return;
         }
         self.font_size = next;
+        if self.auto_scroll {
+            self.auto_scroll_pending_check = true;
+        }
         if let Some(store) = global_settings(cx) {
             store.update(cx, |s, cx| {
                 s.update_and_save(cx, |cfg| {
@@ -261,6 +369,225 @@ impl PresenterView {
             });
         }
         cx.notify();
+    }
+
+    fn active_scroll_handle(&self) -> &ScrollHandle {
+        if self.mode.is_compact() {
+            &self.compact_notes_scroll
+        } else {
+            &self.full_notes_scroll
+        }
+    }
+
+    fn reset_notes_scroll(&mut self) {
+        self.compact_notes_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.full_notes_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.auto_scroll_last_tick = None;
+    }
+
+    fn toggle_auto_scroll(&mut self, cx: &mut Context<Self>) {
+        self.auto_scroll = !self.auto_scroll;
+        if self.auto_scroll {
+            let handle = self.active_scroll_handle();
+            let cur_y = f32::from(handle.offset().y);
+            let max_y = f32::from(handle.max_offset().y);
+            if max_y > 0.5 && cur_y <= -max_y + 0.5 {
+                handle.set_offset(point(px(0.0), px(0.0)));
+            }
+            self.auto_scroll_delay_until = None;
+            self.auto_scroll_last_tick = Some(self.now_secs());
+            self.auto_scroll_pending_check = true;
+        } else {
+            self.auto_scroll_last_tick = None;
+            self.auto_scroll_delay_until = None;
+            self.auto_scroll_pending_check = false;
+        }
+        cx.notify();
+    }
+
+    fn cycle_scroll_speed(&mut self, cx: &mut Context<Self>) {
+        let next = next_presenter_scroll_speed(self.scroll_speed);
+        self.scroll_speed = next;
+        if let Some(store) = global_settings(cx) {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_scroll_speed = next;
+                });
+            });
+        }
+        cx.notify();
+    }
+
+    fn tick_auto_scroll(&mut self, window: &Window) {
+        let notes_paused = self.notes_hovered && !self.toolbar_hovered;
+        if !self.auto_scroll || notes_paused || self.player.ending_overview {
+            self.auto_scroll_last_tick = None;
+            return;
+        }
+        let now = self.now_secs();
+        if let Some(until) = self.auto_scroll_delay_until {
+            if now < until {
+                self.auto_scroll_last_tick = Some(now);
+                window.request_animation_frame();
+                return;
+            }
+            self.auto_scroll_delay_until = None;
+            self.auto_scroll_last_tick = Some(now);
+        }
+
+        let handle = self.active_scroll_handle().clone();
+        let cur = handle.offset();
+        let max_y = f32::from(handle.max_offset().y);
+        if max_y <= 0.5 {
+            if self.auto_scroll_pending_check {
+                self.auto_scroll_pending_check = false;
+                self.auto_scroll_last_tick = Some(now);
+                window.request_animation_frame();
+            } else {
+                self.auto_scroll_last_tick = None;
+            }
+            return;
+        }
+        self.auto_scroll_pending_check = false;
+
+        let dt = self
+            .auto_scroll_last_tick
+            .map_or(0.0, |prev| (now - prev).max(0.0) as f32);
+        self.auto_scroll_last_tick = Some(now);
+
+        let (next_y, reached_bottom) = advance_presenter_scroll(
+            f32::from(cur.y),
+            max_y,
+            dt,
+            self.scroll_speed,
+            self.font_size,
+        );
+        if (next_y - f32::from(cur.y)).abs() > 1e-4 {
+            handle.set_offset(point(cur.x, px(next_y)));
+        }
+        if !reached_bottom {
+            window.request_animation_frame();
+        } else {
+            self.auto_scroll_last_tick = None;
+        }
+    }
+
+    fn attach_titlebar_drag<E: InteractiveElement>(
+        &self,
+        el: E,
+        allow_double_click_zoom: bool,
+        cx: &mut Context<Self>,
+    ) -> E {
+        el.window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 {
+                        this.titlebar_drag_armed = false;
+                        cx.stop_propagation();
+                        if allow_double_click_zoom {
+                            window.titlebar_double_click();
+                        }
+                    } else {
+                        this.titlebar_drag_armed = true;
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.titlebar_drag_armed = false;
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.titlebar_drag_armed = false;
+            }))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, window, _| {
+                if this.titlebar_drag_armed {
+                    this.titlebar_drag_armed = false;
+                    window.start_window_move();
+                }
+            }))
+    }
+
+    fn render_auto_scroll_controls(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let ui = self.ui_theme;
+        let lang = self.lang;
+        let hover_bg = ui.hover;
+        let active = self.auto_scroll;
+        let speed_label = format_presenter_scroll_speed(self.scroll_speed);
+        let mono_font = self.snapshot.template.fonts.mono;
+        let toggle_id = if compact {
+            "presenter-compact-autoscroll"
+        } else {
+            "presenter-full-autoscroll"
+        };
+        let speed_id = if compact {
+            "presenter-compact-scroll-speed"
+        } else {
+            "presenter-full-scroll-speed"
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .id(toggle_id)
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |b| b.bg(ui.accent_soft_bg()))
+                    .hover(move |s| s.bg(hover_bg))
+                    .tooltip(hover_tooltip(
+                        lang.tip_presenter_autoscroll(active),
+                        Some("S"),
+                        ui,
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_auto_scroll(cx);
+                        }),
+                    )
+                    .child(if active {
+                        icon_pause(12.0, ui.accent)
+                    } else {
+                        icon_play(12.0, ui.text_2)
+                    }),
+            )
+            .child(
+                div()
+                    .id(speed_id)
+                    .h(px(24.0))
+                    .px(px(5.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .font_family(mono_font)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { ui.accent } else { ui.text_2 })
+                    .tooltip(hover_tooltip(lang.tip_presenter_scroll_speed(), None, ui))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.cycle_scroll_speed(cx);
+                        }),
+                    )
+                    .child(speed_label),
+            )
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,6 +638,9 @@ impl PresenterView {
             "p" => {
                 self.close_self(window, cx);
             }
+            "s" => {
+                self.toggle_auto_scroll(cx);
+            }
             "t" => {
                 self.toggle_mode(window, cx);
             }
@@ -324,25 +654,27 @@ impl PresenterView {
         let trimmed = note.trim();
         if trimmed.is_empty() {
             return div()
-                .text_size(px(if compact { 13.0 } else { 15.0 }))
+                .when(compact, |el| el.py(px(4.0)))
+                .text_size(px(if compact { 13.5 } else { 15.0 }))
                 .text_color(ui.text_3)
                 .child(empty_hint)
                 .into_any_element();
         }
 
-        let line_h = fs * if compact { 1.42 } else { 1.58 };
-        let para_gap = if compact { 4.0 } else { 9.0 };
+        let line_h = fs * if compact { 1.52 } else { 1.58 };
+        let para_gap = if compact { 8.0 } else { 9.0 };
         let mut col = div().flex().flex_col().gap(px(para_gap)).w_full();
         for raw_line in trimmed.lines() {
             let line = raw_line.trim_end();
             if line.is_empty() {
-                col = col.child(div().h(px(if compact { 4.0 } else { 8.0 })));
+                col = col.child(div().h(px(if compact { 6.0 } else { 8.0 })));
             } else {
                 col = col.child(
                     div()
                         .w_full()
                         .text_size(px(fs))
                         .line_height(px(line_h))
+                        .when(compact, |el| el.font_weight(FontWeight::MEDIUM))
                         .text_color(ui.text)
                         .child(line.to_string()),
                 );
@@ -465,7 +797,7 @@ impl PresenterView {
         );
 
         let border_color = if highlight_border {
-            ui.accent.opacity(0.45)
+            ui.accent.opacity(0.55)
         } else {
             ui.border
         };
@@ -495,7 +827,10 @@ impl PresenterView {
         let timer_text = PresenterTimer::format_duration(elapsed);
         let timer_running = self.timer.is_running();
         let can_prev = self.player.can_prev();
+        let can_dec_font = self.font_size > MIN_PRESENTER_FONT_SIZE;
+        let can_inc_font = self.font_size < MAX_PRESENTER_FONT_SIZE;
         let show_controls = self.compact_hovered;
+        let mono_font = self.snapshot.template.fonts.mono;
 
         let step_label = format!(
             "{:02}/{:02}",
@@ -523,257 +858,349 @@ impl PresenterView {
         };
 
         let stealth = self.stealth;
+        let auto_scroll_controls = self.render_auto_scroll_controls(true, cx);
 
-        div()
-            .id("presenter-compact-root")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(ui.panel)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.compact_hovered != *hovered {
-                    this.compact_hovered = *hovered;
-                    cx.notify();
-                }
-            }))
-            // Ultra-slim draggable top strip (traffic lights sit in left 70px margin)
-            .child(
+        let toolbar = self
+            .attach_titlebar_drag(
                 div()
-                    .h(px(30.0))
-                    .w_full()
-                    .pl(px(72.0))
-                    .pr(px(10.0))
+                    .id("presenter-compact-toolbar")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(COMPACT_TOOLBAR_HEIGHT))
+                    .pl(px(12.0))
+                    .pr(px(8.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
+                    .bg(ui.presenter_toolbar_glass_bg())
                     .border_b_1()
-                    .border_color(if show_controls {
-                        ui.separator
-                    } else {
-                        ui.separator.opacity(0.45)
-                    })
-                    .window_control_area(WindowControlArea::Drag)
-                    // Left: step counter + subtle next-step teaser
+                    .border_color(ui.separator),
+                false,
+                cx,
+            )
+            // Left: step counter pill + subtle next-step teaser
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(7.0))
+                    .min_w_0()
+                    .flex_1()
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .bg(ui.accent_soft_bg())
+                            .font_family(mono_font)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui.accent)
+                            .child(step_label),
+                    )
+                    .when(!next_hint.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(11.5))
+                                .text_color(ui.text_2)
+                                .child(next_hint),
+                        )
+                    }),
+            )
+            // Right: micro controls + timer + close
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .id("presenter-compact-prev")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
                             .flex()
-                            .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .flex_1()
-                            .opacity(if show_controls { 0.95 } else { 0.62 })
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(self.snapshot.template.fonts.mono)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ui.accent)
-                                    .child(step_label),
+                            .justify_center()
+                            .cursor(if can_prev {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::Arrow
+                            })
+                            .opacity(if can_prev { 1.0 } else { 0.3 })
+                            .when(can_prev, |b| b.hover(move |s| s.bg(hover_bg)))
+                            .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.send_command(PresenterCommand::Prev, cx);
+                                }),
                             )
-                            .when(!next_hint.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(11.0))
-                                        .text_color(ui.text_3)
-                                        .child(next_hint),
-                                )
+                            .child(icon_chevron_left(13.0, ui.text_2)),
+                    )
+                    .child(
+                        div()
+                            .id("presenter-compact-next")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(lang.tip_hud_next(), Some("→"), ui))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.send_command(PresenterCommand::Next, cx);
+                                }),
+                            )
+                            .child(icon_chevron_right(13.0, ui.text_2)),
+                    )
+                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .child(auto_scroll_controls)
+                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .id("presenter-compact-font-dec")
+                            .px(px(5.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(if can_dec_font {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::Arrow
+                            })
+                            .opacity(if can_dec_font { 1.0 } else { 0.32 })
+                            .when(can_dec_font, |b| b.hover(move |s| s.bg(hover_bg)))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text_2)
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_font_dec(),
+                                Some("⌘-"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.adjust_font_size(-2, cx);
+                                }),
+                            )
+                            .child("A-"),
+                    )
+                    .child(
+                        div()
+                            .px(px(3.0))
+                            .font_family(mono_font)
+                            .text_size(px(10.5))
+                            .text_color(ui.text_3)
+                            .child(format!("{}pt", self.font_size)),
+                    )
+                    .child(
+                        div()
+                            .id("presenter-compact-font-inc")
+                            .px(px(5.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(if can_inc_font {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::Arrow
+                            })
+                            .opacity(if can_inc_font { 1.0 } else { 0.32 })
+                            .when(can_inc_font, |b| b.hover(move |s| s.bg(hover_bg)))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text_2)
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_font_inc(),
+                                Some("⌘+"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.adjust_font_size(2, cx);
+                                }),
+                            )
+                            .child("A+"),
+                    )
+                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .id("presenter-compact-stealth")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .when(stealth, |b| b.bg(ui.accent_soft_bg()))
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_stealth(stealth),
+                                None,
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_stealth(window, cx);
+                                }),
+                            )
+                            .child(if stealth {
+                                icon_eye_off(13.5, ui.accent)
+                            } else {
+                                icon_eye(13.5, ui.text_3)
                             }),
                     )
-                    // Right: hover-revealed micro controls + always-quiet timer
                     .child(
                         div()
+                            .id("presenter-compact-expand")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
                             .flex()
-                            .flex_row()
                             .items_center()
-                            .gap(px(2.0))
-                            .flex_shrink_0()
-                            .when(show_controls, |el| {
-                                el.child(
-                                    div()
-                                        .id("presenter-compact-prev")
-                                        .w(px(22.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(if can_prev {
-                                            CursorStyle::PointingHand
-                                        } else {
-                                            CursorStyle::Arrow
-                                        })
-                                        .opacity(if can_prev { 1.0 } else { 0.3 })
-                                        .when(can_prev, |b| b.hover(move |s| s.bg(hover_bg)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.send_command(PresenterCommand::Prev, cx);
-                                            }),
-                                        )
-                                        .child(icon_chevron_left(13.0, ui.text_2)),
-                                )
-                                .child(
-                                    div()
-                                        .id("presenter-compact-next")
-                                        .w(px(22.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.send_command(PresenterCommand::Next, cx);
-                                            }),
-                                        )
-                                        .child(icon_chevron_right(13.0, ui.text_2)),
-                                )
-                                .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
-                                .child(
-                                    div()
-                                        .id("presenter-compact-font-dec")
-                                        .px(px(4.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.text_2)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.adjust_font_size(-2, cx);
-                                            }),
-                                        )
-                                        .child("A-"),
-                                )
-                                .child(
-                                    div()
-                                        .id("presenter-compact-font-inc")
-                                        .px(px(4.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.text_2)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.adjust_font_size(2, cx);
-                                            }),
-                                        )
-                                        .child("A+"),
-                                )
-                                .child(
-                                    div()
-                                        .id("presenter-compact-stealth")
-                                        .w(px(22.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_stealth(window, cx);
-                                            }),
-                                        )
-                                        .child(if stealth {
-                                            icon_eye_off(13.0, ui.accent)
-                                        } else {
-                                            icon_eye(13.0, ui.text_3)
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("presenter-compact-expand")
-                                        .w(px(22.0))
-                                        .h(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_mode(window, cx);
-                                            }),
-                                        )
-                                        .child(icon_layout_full(13.0, ui.text_2)),
-                                )
-                                .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
-                            })
-                            .child(
-                                div()
-                                    .id("presenter-compact-timer")
-                                    .px(px(5.0))
-                                    .h(px(22.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .opacity(if show_controls { 0.95 } else { 0.55 })
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .font_family(self.snapshot.template.fonts.mono)
-                                    .text_size(px(11.0))
-                                    .text_color(if timer_running { ui.text_2 } else { ui.text_3 })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            let now = this.now_secs();
-                                            this.timer.toggle(now);
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(timer_text),
-                            ),
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_expand(),
+                                Some("T"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_mode(window, cx);
+                                }),
+                            )
+                            .child(icon_layout_full(13.5, ui.text_2)),
+                    )
+                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .child(
+                        div()
+                            .id("presenter-compact-timer")
+                            .px(px(6.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .font_family(mono_font)
+                            .text_size(px(11.0))
+                            .text_color(if timer_running { ui.text_2 } else { ui.text_3 })
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_timer_toggle(timer_running),
+                                None,
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let now = this.now_secs();
+                                    this.timer.toggle(now);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(timer_text),
+                    )
+                    .child(
+                        div()
+                            .id("presenter-compact-close")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_close(),
+                                Some("P"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_self(window, cx);
+                                }),
+                            )
+                            .child(icon_close(11.5, ui.text_2)),
                     ),
-            )
-            // Scrollable speaker-notes reading strip
+            );
+
+        div()
+            .id("presenter-compact-root")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(ui.presenter_glass_bg())
+            .border_1()
+            .border_color(ui.border)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let in_toolbar = f32::from(event.position.y) <= COMPACT_TOOLBAR_HEIGHT;
+                let in_notes = !in_toolbar;
+                let changed = !this.compact_hovered
+                    || this.toolbar_hovered != in_toolbar
+                    || this.notes_hovered != in_notes;
+                if changed {
+                    this.compact_hovered = true;
+                    this.toolbar_hovered = in_toolbar;
+                    this.notes_hovered = in_notes;
+                    this.auto_scroll_last_tick = None;
+                    cx.notify();
+                }
+            }))
+            // 1. Full-bleed scrollable speaker-notes body (zero layout shift on toolbar hover)
             .child(
                 div()
                     .id("presenter-compact-notes")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .track_scroll(&self.compact_notes_scroll)
+                    .size_full()
                     .overflow_y_scroll()
-                    .px(px(14.0))
-                    .py(px(7.0))
+                    .px(px(20.0))
+                    .py(px(18.0))
                     .child(notes_body),
             )
+            // 2. Hover-revealed overlay toolbar
+            .when(show_controls, |el| el.child(toolbar))
             .into_any_element()
     }
 
@@ -876,20 +1303,17 @@ impl PresenterView {
         };
 
         let mono_font = self.snapshot.template.fonts.mono;
+        let can_dec_font = self.font_size > MIN_PRESENTER_FONT_SIZE;
+        let can_inc_font = self.font_size < MAX_PRESENTER_FONT_SIZE;
+        let auto_scroll_controls = self.render_auto_scroll_controls(false, cx);
 
-        div()
-            .id("presenter-full-root")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(ui.window_bg)
-            // 1. Top Console Header Bar (46px, draggable)
-            .child(
+        let full_header = self
+            .attach_titlebar_drag(
                 div()
                     .h(px(46.0))
                     .w_full()
-                    .pl(px(78.0))
-                    .pr(px(14.0))
+                    .pl(px(16.0))
+                    .pr(px(12.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -897,295 +1321,386 @@ impl PresenterView {
                     .gap(px(12.0))
                     .bg(ui.panel)
                     .border_b_1()
-                    .border_color(ui.separator)
-                    .window_control_area(WindowControlArea::Drag)
-                    // Left: step counter + optional chapter pill + title
+                    .border_color(ui.separator),
+                true,
+                cx,
+            )
+            // Left: step counter + optional chapter pill + title
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .flex_1()
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(ui.accent_soft_bg())
+                            .font_family(mono_font)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui.accent)
+                            .child(step_badge),
+                    )
+                    .when_some(info.chapter_title.clone(), |el, ch| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(ui.control_bg)
+                                .border_1()
+                                .border_color(ui.border)
+                                .text_size(px(11.5))
+                                .text_color(ui.text_2)
+                                .child(ch),
+                        )
+                    })
+                    .when(in_overview && !info.is_ending_overview, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(ui.pressed)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui.accent)
+                                .child(lang.presenter_overview_active()),
+                        )
+                    })
+                    .child(
+                        div()
                             .min_w_0()
                             .flex_1()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(ui.accent.opacity(0.12))
-                                    .font_family(mono_font)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ui.accent)
-                                    .child(step_badge),
-                            )
-                            .when_some(info.chapter_title.clone(), |el, ch| {
-                                el.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(5.0))
-                                        .bg(ui.window_bg)
-                                        .border_1()
-                                        .border_color(ui.border)
-                                        .text_size(px(11.5))
-                                        .text_color(ui.text_2)
-                                        .child(ch),
-                                )
-                            })
-                            .when(in_overview && !info.is_ending_overview, |el| {
-                                el.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(5.0))
-                                        .bg(ui.pressed)
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.accent)
-                                        .child(lang.presenter_overview_active()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ui.text)
-                                    .child(header_title),
-                            ),
-                    )
-                    // Right: timer + font size + stealth pill + Compact switch
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child(header_title),
+                    ),
+            )
+            // Right: timer + font size + stealth pill + Compact switch + close
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Timer cluster
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
-                            .flex_shrink_0()
-                            // Timer cluster
+                            .gap(px(2.0))
+                            .px(px(6.0))
+                            .h(px(28.0))
+                            .rounded(px(7.0))
+                            .bg(ui.control_bg)
+                            .border_1()
+                            .border_color(ui.border)
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .px(px(6.0))
-                                    .h(px(28.0))
-                                    .rounded(px(7.0))
-                                    .bg(ui.window_bg)
-                                    .border_1()
-                                    .border_color(ui.border)
-                                    .child(
-                                        div()
-                                            .px(px(4.0))
-                                            .font_family(mono_font)
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if timer_running {
-                                                ui.text
-                                            } else {
-                                                ui.text_3
-                                            })
-                                            .child(timer_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("presenter-timer-toggle")
-                                            .w(px(22.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    let now = this.now_secs();
-                                                    this.timer.toggle(now);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(if timer_running {
-                                                icon_pause(12.5, ui.text_2)
-                                            } else {
-                                                icon_play(12.5, ui.accent)
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("presenter-timer-reset")
-                                            .w(px(22.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    let now = this.now_secs();
-                                                    this.timer.reset(now);
-                                                    this.last_displayed_sec = 0;
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(icon_reset(12.5, ui.text_3)),
-                                    ),
+                                    .px(px(4.0))
+                                    .font_family(mono_font)
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if timer_running {
+                                        ui.text
+                                    } else {
+                                        ui.text_3
+                                    })
+                                    .child(timer_text),
                             )
-                            // Font size A- / A+
                             .child(
                                 div()
+                                    .id("presenter-timer-toggle")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(5.0))
                                     .flex()
-                                    .flex_row()
                                     .items_center()
-                                    .h(px(28.0))
-                                    .px(px(2.0))
-                                    .rounded(px(7.0))
-                                    .bg(ui.window_bg)
-                                    .border_1()
-                                    .border_color(ui.border)
-                                    .child(
-                                        div()
-                                            .id("presenter-full-font-dec")
-                                            .px(px(6.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .flex()
-                                            .items_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(ui.text_2)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.adjust_font_size(-2, cx);
-                                                }),
-                                            )
-                                            .child("A-"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("presenter-full-font-inc")
-                                            .px(px(6.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .flex()
-                                            .items_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(ui.text_2)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.adjust_font_size(2, cx);
-                                                }),
-                                            )
-                                            .child("A+"),
-                                    ),
-                            )
-                            // Stealth toggle pill
-                            .child(
-                                div()
-                                    .id("presenter-full-stealth")
-                                    .h(px(28.0))
-                                    .px(px(9.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(5.0))
+                                    .justify_center()
                                     .cursor(CursorStyle::PointingHand)
-                                    .bg(if stealth {
-                                        ui.accent.opacity(0.12)
-                                    } else {
-                                        ui.window_bg
-                                    })
-                                    .border_1()
-                                    .border_color(if stealth {
-                                        ui.accent.opacity(0.32)
-                                    } else {
-                                        ui.border
-                                    })
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(hover_tooltip(
+                                        lang.tip_presenter_timer_toggle(timer_running),
+                                        None,
+                                        ui,
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.toggle_stealth(window, cx);
+                                            let now = this.now_secs();
+                                            this.timer.toggle(now);
+                                            cx.notify();
                                         }),
                                     )
-                                    .child(if stealth {
-                                        icon_eye_off(13.5, ui.accent)
+                                    .child(if timer_running {
+                                        icon_pause(12.5, ui.text_2)
                                     } else {
-                                        icon_eye(13.5, ui.text_2)
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if stealth { ui.accent } else { ui.text_2 })
-                                            .child(if stealth {
-                                                lang.presenter_stealth_on()
-                                            } else {
-                                                lang.presenter_stealth_off()
-                                            }),
-                                    ),
+                                        icon_play(12.5, ui.accent)
+                                    }),
                             )
-                            // Compact mode switch
                             .child(
                                 div()
-                                    .id("presenter-switch-compact")
-                                    .h(px(28.0))
-                                    .px(px(9.0))
-                                    .rounded(px(7.0))
+                                    .id("presenter-timer-reset")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(5.0))
                                     .flex()
-                                    .flex_row()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .justify_center()
                                     .cursor(CursorStyle::PointingHand)
-                                    .bg(ui.window_bg)
-                                    .border_1()
-                                    .border_color(ui.border)
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(hover_tooltip(
+                                        lang.tip_presenter_timer_reset(),
+                                        None,
+                                        ui,
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.toggle_mode(window, cx);
+                                            let now = this.now_secs();
+                                            this.timer.reset(now);
+                                            this.last_displayed_sec = 0;
+                                            cx.notify();
                                         }),
                                     )
-                                    .child(icon_layout_compact(13.5, ui.text_2))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(ui.text_2)
-                                            .child(lang.presenter_mode_compact()),
-                                    ),
+                                    .child(icon_reset(12.5, ui.text_3)),
                             ),
+                    )
+                    // Font size A- / A+
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(28.0))
+                            .px(px(2.0))
+                            .rounded(px(7.0))
+                            .bg(ui.control_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .child(
+                                div()
+                                    .id("presenter-full-font-dec")
+                                    .px(px(6.0))
+                                    .h(px(22.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .cursor(if can_dec_font {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_dec_font { 1.0 } else { 0.32 })
+                                    .when(can_dec_font, |b| b.hover(move |s| s.bg(hover_bg)))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text_2)
+                                    .tooltip(hover_tooltip(
+                                        lang.tip_presenter_font_dec(),
+                                        Some("⌘-"),
+                                        ui,
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.adjust_font_size(-2, cx);
+                                        }),
+                                    )
+                                    .child("A-"),
+                            )
+                            .child(
+                                div()
+                                    .id("presenter-full-font-inc")
+                                    .px(px(6.0))
+                                    .h(px(22.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .cursor(if can_inc_font {
+                                        CursorStyle::PointingHand
+                                    } else {
+                                        CursorStyle::Arrow
+                                    })
+                                    .opacity(if can_inc_font { 1.0 } else { 0.32 })
+                                    .when(can_inc_font, |b| b.hover(move |s| s.bg(hover_bg)))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text_2)
+                                    .tooltip(hover_tooltip(
+                                        lang.tip_presenter_font_inc(),
+                                        Some("⌘+"),
+                                        ui,
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.adjust_font_size(2, cx);
+                                        }),
+                                    )
+                                    .child("A+"),
+                            ),
+                    )
+                    // Stealth toggle pill
+                    .child(
+                        div()
+                            .id("presenter-full-stealth")
+                            .h(px(28.0))
+                            .px(px(9.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(if stealth {
+                                ui.accent_soft_bg()
+                            } else {
+                                ui.control_bg
+                            })
+                            .border_1()
+                            .border_color(if stealth {
+                                ui.accent.opacity(0.36)
+                            } else {
+                                ui.border
+                            })
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_stealth(stealth),
+                                None,
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_stealth(window, cx);
+                                }),
+                            )
+                            .child(if stealth {
+                                icon_eye_off(13.5, ui.accent)
+                            } else {
+                                icon_eye(13.5, ui.text_2)
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if stealth { ui.accent } else { ui.text_2 })
+                                    .child(if stealth {
+                                        lang.presenter_stealth_on()
+                                    } else {
+                                        lang.presenter_stealth_off()
+                                    }),
+                            ),
+                    )
+                    // Compact mode switch
+                    .child(
+                        div()
+                            .id("presenter-switch-compact")
+                            .h(px(28.0))
+                            .px(px(9.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(ui.control_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_compact(),
+                                Some("T"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_mode(window, cx);
+                                }),
+                            )
+                            .child(icon_layout_compact(13.5, ui.text_2))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui.text_2)
+                                    .child(lang.presenter_mode_compact()),
+                            ),
+                    )
+                    // Close button (no traffic lights)
+                    .child(
+                        div()
+                            .id("presenter-full-close")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(7.0))
+                            .bg(ui.control_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_close(),
+                                Some("P"),
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_self(window, cx);
+                                }),
+                            )
+                            .child(icon_close(12.0, ui.text_2)),
                     ),
-            )
+            );
+
+        div()
+            .id("presenter-full-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(ui.window_bg)
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.notes_hovered {
+                    this.notes_hovered = false;
+                    this.auto_scroll_last_tick = None;
+                    if this.auto_scroll {
+                        cx.notify();
+                    }
+                }
+            }))
+            // 1. Top Console Header Bar (46px, draggable)
+            .child(full_header)
             // 2. Main Split Content: Left (Current + Up Next Previews) | Right (Speaker Notes)
             .child(
                 div()
@@ -1297,21 +1812,43 @@ impl PresenterView {
                                     )
                                     .child(
                                         div()
-                                            .font_family(mono_font)
-                                            .text_size(px(11.0))
-                                            .text_color(ui.text_3)
-                                            .child(format!("{}pt", self.font_size)),
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(auto_scroll_controls)
+                                            .child(
+                                                div()
+                                                    .w(px(1.0))
+                                                    .h(px(12.0))
+                                                    .bg(ui.separator),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(mono_font)
+                                                    .text_size(px(11.0))
+                                                    .text_color(ui.text_3)
+                                                    .child(format!("{}pt", self.font_size)),
+                                            ),
                                     ),
                             )
                             .child(
                                 div()
                                     .id("presenter-full-notes-scroll")
+                                    .track_scroll(&self.full_notes_scroll)
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
                                     .overflow_y_scroll()
                                     .px(px(20.0))
                                     .py(px(16.0))
+                                    .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if !this.notes_hovered {
+                                            this.notes_hovered = true;
+                                            this.auto_scroll_last_tick = None;
+                                        }
+                                    }))
                                     .child(notes_body),
                             ),
                     ),
@@ -1333,7 +1870,7 @@ impl PresenterView {
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child("← / →  ·  Space  ·  F  ·  P"),
+                            .child("← / →  ·  Space  ·  S  ·  F  ·  P"),
                     )
                     .child(
                         div()
@@ -1347,7 +1884,7 @@ impl PresenterView {
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(ui.window_bg)
+                                    .bg(ui.control_bg)
                                     .border_1()
                                     .border_color(ui.border)
                                     .flex()
@@ -1361,6 +1898,7 @@ impl PresenterView {
                                     })
                                     .opacity(if can_prev { 1.0 } else { 0.35 })
                                     .when(can_prev, |el| el.hover(move |s| s.bg(hover_bg)))
+                                    .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -1376,10 +1914,10 @@ impl PresenterView {
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(if in_overview { pressed_bg } else { ui.window_bg })
+                                    .bg(if in_overview { pressed_bg } else { ui.control_bg })
                                     .border_1()
                                     .border_color(if in_overview {
-                                        ui.accent.opacity(0.45)
+                                        ui.accent.opacity(0.55)
                                     } else {
                                         ui.border
                                     })
@@ -1389,6 +1927,11 @@ impl PresenterView {
                                     .gap(px(6.0))
                                     .cursor(CursorStyle::PointingHand)
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(hover_tooltip(
+                                        lang.tip_hud_overview(),
+                                        Some("F"),
+                                        ui,
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -1424,6 +1967,7 @@ impl PresenterView {
                                     .items_center()
                                     .gap(px(4.0))
                                     .cursor(CursorStyle::PointingHand)
+                                    .tooltip(hover_tooltip(lang.tip_hud_next(), Some("→"), ui))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -1453,6 +1997,7 @@ impl Render for PresenterView {
             self.label_cache.clear(window);
             self.label_cache_dirty = false;
         }
+        self.tick_auto_scroll(window);
         let body = match self.mode {
             PresenterLayoutMode::Compact => self.render_compact(cx),
             PresenterLayoutMode::Full => self.render_full(window, cx),
@@ -1460,6 +2005,7 @@ impl Render for PresenterView {
 
         div()
             .size_full()
+            .relative()
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1472,6 +2018,24 @@ impl Render for PresenterView {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(body)
+            .child({
+                let weak = cx.entity().downgrade();
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let weak = weak.clone();
+                        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.clear_hover_state(cx);
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
     }
 }
 
@@ -1507,18 +2071,37 @@ pub fn open_presenter_window(
     let placement = choose_initial_presenter_placement(&display_rects, host_idx);
     let target_display_id = displays.get(placement.display_idx).map(|d| d.id());
 
-    let (stealth, font_size) = global_settings(cx)
+    let (stealth, font_size, compact_size, scroll_speed) = global_settings(cx)
         .map(|s| {
             let pb = s.read(cx).settings().playback;
-            (pb.presenter_stealth, pb.clamped_presenter_font_size())
+            (
+                pb.presenter_stealth,
+                pb.clamped_presenter_font_size(),
+                pb.clamped_compact_presenter_size(),
+                pb.clamped_presenter_scroll_speed(),
+            )
         })
-        .unwrap_or((true, crate::model::DEFAULT_PRESENTER_FONT_SIZE));
+        .unwrap_or((
+            true,
+            crate::model::DEFAULT_PRESENTER_FONT_SIZE,
+            (COMPACT_PRESENTER_WIDTH, COMPACT_PRESENTER_HEIGHT),
+            crate::model::DEFAULT_PRESENTER_SCROLL_SPEED,
+        ));
+    let placement_bounds = if placement.mode.is_compact() {
+        display_rects
+            .get(placement.display_idx)
+            .copied()
+            .map(|disp| placement_for_compact_size(disp, compact_size.0, compact_size.1))
+            .unwrap_or(placement.bounds)
+    } else {
+        placement.bounds
+    };
 
     let lang = current_lang(cx);
     let win_title = lang.presenter_window_title().to_string();
     let bounds: Bounds<Pixels> = Bounds::new(
-        point(px(placement.bounds.x), px(placement.bounds.y)),
-        size(px(placement.bounds.w), px(placement.bounds.h)),
+        point(px(placement_bounds.x), px(placement_bounds.y)),
+        size(px(placement_bounds.w), px(placement_bounds.h)),
     );
     let mode = placement.mode;
 
@@ -1526,13 +2109,21 @@ pub fn open_presenter_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: target_display_id,
+            app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
                 title: Some(win_title.clone().into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(12.0), px(10.0))),
+                traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::Opaque,
-            window_min_size: Some(size(px(380.0), px(104.0))),
+            window_background: if mode.is_compact() {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            window_min_size: Some(size(
+                px(MIN_COMPACT_PRESENTER_WIDTH as f32),
+                px(MIN_COMPACT_PRESENTER_HEIGHT as f32),
+            )),
             // Keep keyboard focus on the main playback window when opening so playback flow never
             // hitches; clicking into PresenterView still drives playback smoothly at full FPS.
             focus: false,
@@ -1549,6 +2140,7 @@ pub fn open_presenter_window(
                     mode,
                     stealth,
                     font_size,
+                    scroll_speed,
                     window,
                     cx,
                 )
@@ -1558,7 +2150,11 @@ pub fn open_presenter_window(
                     refresh_ui_theme(cx);
                 })
                 .detach();
-            window.on_window_should_close(cx, move |_, cx| {
+            let view_for_close = view.clone();
+            window.on_window_should_close(cx, move |win, cx| {
+                let _ = view_for_close.update(cx, |this, cx| {
+                    this.save_compact_size_if_needed(win, cx);
+                });
                 cx.defer(move |cx| {
                     let _ = host_window.update(cx, |canvas, _, cx| {
                         canvas.on_presenter_window_closed(cx);

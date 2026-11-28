@@ -221,13 +221,6 @@ impl Lang {
         }
     }
 
-    pub const fn changelog_updated_subtitle(self) -> &'static str {
-        match self {
-            Self::Zh => "以下是本次更新带来的新变化",
-            Self::En => "Here's what changed in the latest update",
-        }
-    }
-
     pub const fn changelog_badge_new(self) -> &'static str {
         match self {
             Self::Zh => "新",
@@ -337,8 +330,8 @@ impl Lang {
 
     pub const fn support_section_desc(self) -> &'static str {
         match self {
-            Self::Zh => "遇到问题、崩溃或有功能建议？欢迎直接发邮件，我会亲自查看并回复。",
-            Self::En => "Found a bug or have a workflow suggestion? Email me directly — I read and reply to every message.",
+            Self::Zh => "遇到问题、崩溃或有功能建议，欢迎发送邮件反馈。",
+            Self::En => "Found a bug, crash, or feature idea? Feel free to reach out by email.",
         }
     }
 

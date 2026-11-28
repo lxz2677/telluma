@@ -3,15 +3,24 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Board, NodeContent, NodeId};
+use crate::model::{
+    Board, DEFAULT_COMPACT_PRESENTER_HEIGHT, DEFAULT_COMPACT_PRESENTER_WIDTH,
+    MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH, NodeContent, NodeId,
+    PRESENTER_SCROLL_SPEED_PRESETS,
+};
 
 use super::camera::{Camera, Rect, Size2};
 use super::player::PlayerState;
 
 /// Compact single-screen stealth prompter dimensions (logical px).
-pub const COMPACT_PRESENTER_WIDTH: f32 = 560.0;
-pub const COMPACT_PRESENTER_HEIGHT: f32 = 128.0;
+pub const COMPACT_PRESENTER_WIDTH: f32 = DEFAULT_COMPACT_PRESENTER_WIDTH as f32;
+pub const COMPACT_PRESENTER_HEIGHT: f32 = DEFAULT_COMPACT_PRESENTER_HEIGHT as f32;
 pub const COMPACT_PRESENTER_TOP_MARGIN: f32 = 8.0;
+
+/// Lead-in pause (seconds) after changing steps before auto-scroll resumes.
+pub const PRESENTER_AUTO_SCROLL_LEAD_IN_SECS: f64 = 1.2;
+/// Base auto-scroll speed (logical px/s) at `1.0×` and `18pt` font size.
+pub const PRESENTER_BASE_SCROLL_PX_PER_SEC: f32 = 8.0;
 
 /// Full dual-screen presenter console dimensions (logical px).
 pub const FULL_PRESENTER_WIDTH: f32 = 980.0;
@@ -167,11 +176,7 @@ pub fn placement_for_mode_on_display(display: DisplayRect, mode: PresenterLayout
     let safe_h = display.h.max(120.0);
     match mode {
         PresenterLayoutMode::Compact => {
-            let w = COMPACT_PRESENTER_WIDTH.min((safe_w - 24.0).max(320.0));
-            let h = COMPACT_PRESENTER_HEIGHT.min((safe_h - 24.0).max(104.0));
-            let x = display.x + ((safe_w - w) * 0.5).max(0.0);
-            let y = display.y + COMPACT_PRESENTER_TOP_MARGIN;
-            Rect::new(x.round(), y.round(), w.round(), h.round())
+            placement_for_compact_size(display, COMPACT_PRESENTER_WIDTH, COMPACT_PRESENTER_HEIGHT)
         }
         PresenterLayoutMode::Full => {
             let w = FULL_PRESENTER_WIDTH.min((safe_w * 0.92).max(640.0).min(safe_w));
@@ -181,6 +186,71 @@ pub fn placement_for_mode_on_display(display: DisplayRect, mode: PresenterLayout
             Rect::new(x.round(), y.round(), w.round(), h.round())
         }
     }
+}
+
+/// Compute centered top-edge logical window bounds for a Compact presenter of `(preferred_w × preferred_h)`
+/// safely clamped within `display`'s usable rect.
+pub fn placement_for_compact_size(display: DisplayRect, preferred_w: f32, preferred_h: f32) -> Rect {
+    let min_w = MIN_COMPACT_PRESENTER_WIDTH as f32;
+    let min_h = MIN_COMPACT_PRESENTER_HEIGHT as f32;
+    let safe_w = display.w.max(min_w);
+    let safe_h = display.h.max(min_h);
+    let max_w = (safe_w - 24.0).max(min_w).min(safe_w);
+    let max_h = (safe_h - 24.0).max(min_h).min(safe_h);
+    let w = preferred_w.clamp(min_w, max_w);
+    let h = preferred_h.clamp(min_h, max_h);
+    let x = display.x + ((safe_w - w) * 0.5).max(0.0);
+    let y = display.y + COMPACT_PRESENTER_TOP_MARGIN;
+    Rect::new(x.round(), y.round(), w.round(), h.round())
+}
+
+/// Cycle to the next auto-scroll speed preset (`50 → 75 → 100 → 150 → 200 → 50`).
+pub fn next_presenter_scroll_speed(current: u16) -> u16 {
+    let nearest_idx = PRESENTER_SCROLL_SPEED_PRESETS
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, &preset)| preset.abs_diff(current))
+        .map_or(2, |(idx, _)| idx);
+    PRESENTER_SCROLL_SPEED_PRESETS[(nearest_idx + 1) % PRESENTER_SCROLL_SPEED_PRESETS.len()]
+}
+
+/// Format an auto-scroll speed percentage preset into a concise badge label.
+pub const fn format_presenter_scroll_speed(speed_pct: u16) -> &'static str {
+    match speed_pct {
+        50 => "0.5×",
+        75 => "0.75×",
+        100 => "1.0×",
+        150 => "1.5×",
+        200 => "2.0×",
+        _ => "1.0×",
+    }
+}
+
+/// Compute speaker-notes auto-scroll velocity in logical px/s for `(speed_pct, font_size)`.
+pub fn presenter_scroll_px_per_sec(speed_pct: u16, font_size: u16) -> f32 {
+    PRESENTER_BASE_SCROLL_PX_PER_SEC
+        * (speed_pct.clamp(50, 200) as f32 / 100.0)
+        * (font_size.clamp(13, 32) as f32 / 18.0)
+}
+
+/// Advance a GPUI scroll offset (`offset_y` in `[-max_offset_y, 0.0]`) by `dt_secs`.
+///
+/// Returns `(next_offset_y, reached_bottom)`.
+pub fn advance_presenter_scroll(
+    current_offset_y: f32,
+    max_offset_y: f32,
+    dt_secs: f32,
+    speed_pct: u16,
+    font_size: u16,
+) -> (f32, bool) {
+    if max_offset_y <= 0.5 {
+        return (0.0, true);
+    }
+    let dt = dt_secs.clamp(0.0, 0.1);
+    let delta = presenter_scroll_px_per_sec(speed_pct, font_size) * dt;
+    let next_y = (current_offset_y - delta).clamp(-max_offset_y, 0.0);
+    let reached_bottom = next_y <= -max_offset_y + 0.25;
+    (next_y, reached_bottom)
 }
 
 /// Structured summary of the current playback step shown in the Presenter window.
@@ -462,5 +532,52 @@ mod tests {
         let rects = node_rects_from_min_h(&board);
         let cam = preview_camera_for_player(&board, &rects, &player, Size2::new(320.0, 180.0));
         assert!(cam.s > 0.0 && cam.tx.is_finite() && cam.ty.is_finite());
+    }
+
+    #[test]
+    fn compact_size_placement_and_auto_scroll_helpers_behave_cleanly() {
+        let display = DisplayRect {
+            x: 100.0,
+            y: 25.0,
+            w: 1000.0,
+            h: 600.0,
+        };
+        let custom = placement_for_compact_size(display, 720.0, 260.0);
+        assert_eq!((custom.w, custom.h), (720.0, 260.0));
+        assert_eq!(custom.x, 240.0);
+        assert_eq!(custom.y, 25.0 + COMPACT_PRESENTER_TOP_MARGIN);
+
+        let clamped = placement_for_compact_size(display, 2000.0, 900.0);
+        assert_eq!((clamped.w, clamped.h), (976.0, 576.0));
+
+        assert_eq!(next_presenter_scroll_speed(50), 75);
+        assert_eq!(next_presenter_scroll_speed(75), 100);
+        assert_eq!(next_presenter_scroll_speed(100), 150);
+        assert_eq!(next_presenter_scroll_speed(150), 200);
+        assert_eq!(next_presenter_scroll_speed(200), 50);
+        assert_eq!(next_presenter_scroll_speed(110), 150);
+
+        assert_eq!(format_presenter_scroll_speed(50), "0.5×");
+        assert_eq!(format_presenter_scroll_speed(75), "0.75×");
+        assert_eq!(format_presenter_scroll_speed(100), "1.0×");
+        assert_eq!(format_presenter_scroll_speed(150), "1.5×");
+        assert_eq!(format_presenter_scroll_speed(200), "2.0×");
+
+        let v_base = presenter_scroll_px_per_sec(100, 18);
+        let v_big_fast = presenter_scroll_px_per_sec(200, 27);
+        assert!((v_base - PRESENTER_BASE_SCROLL_PX_PER_SEC).abs() < 1e-5);
+        assert!((v_big_fast - v_base * 3.0).abs() < 1e-4);
+
+        // Short content: no scrolling needed.
+        assert_eq!(advance_presenter_scroll(-10.0, 0.2, 0.05, 100, 18), (0.0, true));
+
+        // Large dt is clamped to 0.1s and offset clamps cleanly at bottom.
+        let (y1, done1) = advance_presenter_scroll(0.0, 100.0, 0.5, 100, 18);
+        assert!((y1 - (-v_base * 0.1)).abs() < 1e-4);
+        assert!(!done1);
+
+        let (y2, done2) = advance_presenter_scroll(-99.9, 100.0, 0.1, 100, 18);
+        assert_eq!(y2, -100.0);
+        assert!(done2);
     }
 }

@@ -532,9 +532,9 @@ impl CanvasView {
     }
 
     /// Lazily decode any referenced embedded image assets into GPU [`RenderImage`] textures.
-    /// Returns `true` if any new image was decoded (requiring card rect recomputation).
+    /// Returns `true` if layout dimensions changed or a rotated image card needs its texture re-baked.
     pub(super) fn sync_decoded_images(&mut self, cx: &App) -> bool {
-        let mut decoded_any = false;
+        let mut needs_resync = false;
         let svg_renderer = cx.svg_renderer();
         for node in &self.store.board().nodes {
             if let NodeContent::Image {
@@ -542,26 +542,36 @@ impl CanvasView {
             } = &node.content
                 && !self.decoded_images.contains_key(key)
                 && let Some(bytes) = self.assets.get(key)
-                && let Some(format) = image_format_from_key(key)
-                && let Ok(render_img) =
-                    gpui::Image::from_bytes(format, bytes.to_vec()).to_image_data(svg_renderer.clone())
             {
-                let sz = render_img.size(0);
-                let w = (sz.width.0.max(1)) as u32;
-                let h = (sz.height.0.max(1)) as u32;
-                self.image_dims.insert(key.clone(), (w, h));
-                self.decoded_images.insert(
-                    key.clone(),
-                    DecodedAssetImage {
-                        image: render_img,
-                        pixel_w: w,
-                        pixel_h: h,
-                    },
-                );
-                decoded_any = true;
+                let decoded = platform::decode_raster_image(bytes).or_else(|| {
+                    let format = image_format_from_key(key)?;
+                    let img = gpui::Image::from_bytes(format, bytes.to_vec())
+                        .to_image_data(svg_renderer.clone())
+                        .ok()?;
+                    let sz = img.size(0);
+                    Some((img, (sz.width.0.max(1)) as u32, (sz.height.0.max(1)) as u32))
+                });
+                if let Some((render_img, w, h)) = decoded {
+                    let prev_dims = self.image_dims.insert(key.clone(), (w, h));
+                    let rotated_uses_key = self.store.board().nodes.iter().any(|n| {
+                        n.rotation.abs() > 0.01
+                            && matches!(&n.content, NodeContent::Image { asset: Some(k), .. } if k == key)
+                    });
+                    if prev_dims != Some((w, h)) || rotated_uses_key {
+                        needs_resync = true;
+                    }
+                    self.decoded_images.insert(
+                        key.clone(),
+                        DecodedAssetImage {
+                            image: render_img,
+                            pixel_w: w,
+                            pixel_h: h,
+                        },
+                    );
+                }
             }
         }
-        decoded_any
+        needs_resync
     }
 
     pub(super) fn copy_selected_to_clipboard(&mut self, cx: &mut Context<Self>) {

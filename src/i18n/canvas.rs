@@ -1673,6 +1673,82 @@ impl Lang {
         }
     }
 
+    pub const fn tip_presenter_font_dec(self) -> &'static str {
+        match self {
+            Self::Zh => "减小讲稿字号",
+            Self::En => "Decrease font size",
+        }
+    }
+
+    pub const fn tip_presenter_font_inc(self) -> &'static str {
+        match self {
+            Self::Zh => "增大讲稿字号",
+            Self::En => "Increase font size",
+        }
+    }
+
+    pub const fn tip_presenter_stealth(self, stealth: bool) -> &'static str {
+        match (self, stealth) {
+            (Self::Zh, true) => "录屏隐身已开启（点击设为可见）",
+            (Self::Zh, false) => "录屏隐身已关闭（点击开启隐身）",
+            (Self::En, true) => "Hidden from recording (click to show)",
+            (Self::En, false) => "Visible in recording (click to hide)",
+        }
+    }
+
+    pub const fn tip_presenter_expand(self) -> &'static str {
+        match self {
+            Self::Zh => "切换完整演讲者视图",
+            Self::En => "Switch to Full Presenter View",
+        }
+    }
+
+    pub const fn tip_presenter_compact(self) -> &'static str {
+        match self {
+            Self::Zh => "切换紧凑提词条",
+            Self::En => "Switch to Compact Prompter",
+        }
+    }
+
+    pub const fn tip_presenter_timer_toggle(self, running: bool) -> &'static str {
+        match (self, running) {
+            (Self::Zh, true) => "暂停计时",
+            (Self::Zh, false) => "继续计时",
+            (Self::En, true) => "Pause timer",
+            (Self::En, false) => "Resume timer",
+        }
+    }
+
+    pub const fn tip_presenter_timer_reset(self) -> &'static str {
+        match self {
+            Self::Zh => "重置计时器",
+            Self::En => "Reset timer",
+        }
+    }
+
+    pub const fn tip_presenter_autoscroll(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::Zh, true) => "暂停自动滚动",
+            (Self::Zh, false) => "开启自动滚动",
+            (Self::En, true) => "Pause auto-scroll",
+            (Self::En, false) => "Start auto-scroll",
+        }
+    }
+
+    pub const fn tip_presenter_scroll_speed(self) -> &'static str {
+        match self {
+            Self::Zh => "切换自动滚动速度",
+            Self::En => "Cycle auto-scroll speed",
+        }
+    }
+
+    pub const fn tip_presenter_close(self) -> &'static str {
+        match self {
+            Self::Zh => "关闭演讲者视图",
+            Self::En => "Close Presenter View",
+        }
+    }
+
     pub const fn sc_toggle_presenter(self) -> &'static str {
         match self {
             Self::Zh => "显示 / 隐藏演讲者视图",

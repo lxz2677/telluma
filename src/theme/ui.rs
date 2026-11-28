@@ -186,6 +186,16 @@ impl UiTheme {
     pub fn accent_row_bg(&self) -> Hsla {
         self.accent.opacity(if self.is_dark() { 0.16 } else { 0.08 })
     }
+
+    /// Frosted-glass surface for Compact Presenter window matching the active Light/Dark theme.
+    pub fn presenter_glass_bg(&self) -> Hsla {
+        self.panel.opacity(if self.is_dark() { 0.78 } else { 0.74 })
+    }
+
+    /// Elevated translucent toolbar surface overlaid inside Compact Presenter on hover.
+    pub fn presenter_toolbar_glass_bg(&self) -> Hsla {
+        self.panel.opacity(0.92)
+    }
 }
 
 #[cfg(test)]
@@ -209,5 +219,14 @@ mod tests {
         assert_eq!(dark.accent, purple);
         assert!(dark.window_bg.l < 0.2);
         assert!(dark.text.l > 0.85);
+
+        let light_glass = default_ui.presenter_glass_bg();
+        let dark_glass = dark.presenter_glass_bg();
+        let light_bar = default_ui.presenter_toolbar_glass_bg();
+        let dark_bar = dark.presenter_toolbar_glass_bg();
+        assert!(light_glass.l > 0.9 && light_glass.a < 0.85);
+        assert!(dark_glass.l < 0.25 && dark_glass.a < 0.85);
+        assert!(light_bar.l > 0.9 && light_bar.a > 0.85);
+        assert!(dark_bar.l < 0.25 && dark_bar.a > 0.85);
     }
 }
