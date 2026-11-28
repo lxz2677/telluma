@@ -20,10 +20,11 @@ use crate::theme::{Template, UiTheme};
 
 use super::app_state::{
     UpdateUiState, current_lang, current_ui_theme, delete_draft_by_path, global_settings,
-    global_ui_theme, global_updater, open_canvas_from_path, open_new_empty_canvas,
-    open_sample_canvas, open_settings_window, reconcile_settings_with_disk_drafts,
-    remove_recent_entry,
+    global_ui_theme, global_updater, open_canvas_from_path, open_changelog_window,
+    open_new_empty_canvas, open_sample_canvas, open_settings_window,
+    reconcile_settings_with_disk_drafts, remove_recent_entry,
 };
+use super::changelog_window::ChangelogOpenMode;
 use super::icons::{icon_check, icon_close, icon_settings, icon_telluma_logo, icon_trash};
 use super::settings_window::SettingsTab;
 use super::thumbnail::render_board_thumbnail_image;
@@ -472,8 +473,12 @@ impl Render for WelcomeView {
                         el.text_color(ui.text_3).hover(move |s| s.bg(hover_bg))
                     })
                     .text_size(px(11.5))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        open_settings_window(SettingsTab::General, cx);
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        if highlight {
+                            open_settings_window(SettingsTab::General, cx);
+                        } else {
+                            open_changelog_window(ChangelogOpenMode::Manual, cx);
+                        }
                     })
                     .child(label)
             });

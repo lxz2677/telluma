@@ -20,7 +20,8 @@ use gpui::{
 use uuid::Uuid;
 
 use crate::engine::{
-    configured_download_page_url, current_app_version_str, import_signature_icon_for,
+    DEFAULT_SUPPORT_EMAIL, configured_download_page_url, current_app_version_str,
+    import_signature_icon_for, support_mailto_url,
 };
 use crate::i18n::{Lang, LanguagePreference};
 use crate::mcp;
@@ -33,9 +34,10 @@ use crate::theme::UiTheme;
 
 use super::app_state::{
     UpdateUiState, apply_staged_update_and_restart, current_lang, current_ui_theme,
-    global_settings, global_ui_theme, global_updater, trigger_update_check,
+    global_settings, global_ui_theme, global_updater, open_changelog_window, trigger_update_check,
     trigger_update_download,
 };
+use super::changelog_window::ChangelogOpenMode;
 use super::icons::{
     decode_icon_file, icon_chevron_down, icon_platform, icon_tab_agent, icon_tab_general,
     icon_tab_play, icon_tab_signature, icon_trash, icon_upload, render_icon_image,
@@ -92,9 +94,8 @@ pub struct SettingsView {
     agent_snippet_fmt: mcp::SnippetFormat,
     /// Inline feedback banner for Agent MCP / Skill install & copy actions: `(is_ok, message)`.
     agent_notice: Option<(bool, String)>,
-    /// Single-line input for the user's optional update access / license key.
-    access_key_field: Entity<TextField>,
-    _access_key_sub: Subscription,
+    /// Transient copied indicator for the direct support email button.
+    support_email_copied: bool,
     _icon_picker_task: Option<Task<()>>,
     _project_picker_task: Option<Task<()>>,
     _settings_sub: Option<Subscription>,
@@ -106,45 +107,6 @@ impl SettingsView {
     pub fn new(tab: SettingsTab, cx: &mut Context<Self>) -> Self {
         let lang = current_lang(cx);
         let ui = current_ui_theme(cx);
-        let initial_access_key = global_settings(cx)
-            .map(|s| s.read(cx).settings().updates.access_key.clone())
-            .unwrap_or_default();
-        let access_key_field = cx.new(|cx| {
-            TextField::new(
-                initial_access_key,
-                TextFieldConfig {
-                    placeholder: lang.update_access_key_placeholder().into(),
-                    multiline: false,
-                    enter_mode: EnterMode::EmitEvent,
-                    tab_spaces: None,
-                    font_family: ".SystemUIFont",
-                    font_size_px: 12.5,
-                    font_weight: FontWeight::NORMAL,
-                    line_height_ratio: 1.35,
-                    text_color: ui.text,
-                    placeholder_color: ui.text_3,
-                    accent_color: ui.accent,
-                    borderless: false,
-                    field_bg: ui.control_bg,
-                    field_border: ui.border,
-                    wrap_width_px: None,
-                    markdown_theme: None,
-                },
-                cx,
-            )
-        });
-        let access_key_sub = cx.subscribe(&access_key_field, |this, _field, ev, cx| match ev {
-            TextFieldEvent::Changed(val) => {
-                let cleaned = val.trim().to_string();
-                this.mutate_settings(cx, move |cfg| {
-                    cfg.updates.access_key = cleaned;
-                });
-            }
-            TextFieldEvent::SubmitEnter | TextFieldEvent::CommitEdit => {
-                trigger_update_check(false, cx);
-            }
-            TextFieldEvent::SubmitShiftEnter => {}
-        });
 
         let mut view = Self {
             focus_handle: cx.focus_handle(),
@@ -160,8 +122,7 @@ impl SettingsView {
             agent_project_dir: None,
             agent_snippet_fmt: mcp::SnippetFormat::Json,
             agent_notice: None,
-            access_key_field,
-            _access_key_sub: access_key_sub,
+            support_email_copied: false,
             _icon_picker_task: None,
             _project_picker_task: None,
             _settings_sub: None,
@@ -180,9 +141,6 @@ impl SettingsView {
             let sub = cx.observe(&theme_store, |this, store, cx| {
                 let ui = store.read(cx).theme();
                 this.ui_theme = ui;
-                this.access_key_field.update(cx, |f, cx| {
-                    f.update_colors(ui.text, ui.text_3, ui.accent, ui.control_bg, ui.border, cx);
-                });
                 for row in &this.sig_rows {
                     row.name_field.update(cx, |f, cx| {
                         f.update_colors(ui.text, ui.text_3, ui.accent, ui.control_bg, ui.border, cx);
@@ -209,6 +167,7 @@ impl SettingsView {
     pub fn set_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         self.open_platform_dropdown = None;
+        self.support_email_copied = false;
         let lang = current_lang(cx);
         self.last_lang = lang;
         window.set_window_title(tab.title(lang));
@@ -241,9 +200,7 @@ impl Render for SettingsView {
         if self.last_lang != lang {
             self.last_lang = lang;
             self.agent_notice = None;
-            self.access_key_field.update(cx, |f, cx| {
-                f.set_placeholder(lang.update_access_key_placeholder(), cx);
-            });
+            self.support_email_copied = false;
             window.set_window_title(self.tab.title(lang));
         }
 

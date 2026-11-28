@@ -200,6 +200,62 @@ impl Lang {
         }
     }
 
+    pub const fn update_btn_changelog(self) -> &'static str {
+        match self {
+            Self::Zh => "更新日志",
+            Self::En => "What's New",
+        }
+    }
+
+    pub const fn changelog_window_title(self) -> &'static str {
+        match self {
+            Self::Zh => "更新日志",
+            Self::En => "What's New",
+        }
+    }
+
+    pub fn changelog_updated_title(self, version: &str) -> String {
+        match self {
+            Self::Zh => format!("Telluma 已更新至 v{version}"),
+            Self::En => format!("Telluma Updated to v{version}"),
+        }
+    }
+
+    pub const fn changelog_updated_subtitle(self) -> &'static str {
+        match self {
+            Self::Zh => "以下是本次更新带来的新变化",
+            Self::En => "Here's what changed in the latest update",
+        }
+    }
+
+    pub const fn changelog_badge_new(self) -> &'static str {
+        match self {
+            Self::Zh => "新",
+            Self::En => "NEW",
+        }
+    }
+
+    pub const fn changelog_badge_current(self) -> &'static str {
+        match self {
+            Self::Zh => "当前版本",
+            Self::En => "Current",
+        }
+    }
+
+    pub const fn changelog_web_link(self) -> &'static str {
+        match self {
+            Self::Zh => "官网更新日志 ↗",
+            Self::En => "Full Changelog ↗",
+        }
+    }
+
+    pub const fn changelog_btn_done(self) -> &'static str {
+        match self {
+            Self::Zh => "知道了",
+            Self::En => "Got It",
+        }
+    }
+
     pub fn update_btn_download(self, size_mb: f64) -> String {
         match self {
             Self::Zh => format!("下载更新（{size_mb:.1} MB）"),
@@ -267,6 +323,43 @@ impl Lang {
         match self {
             Self::Zh => "开发态构建已验证并解压更新包，但不执行原地覆盖（仅打包后的 Telluma.app 支持重启替换）。",
             Self::En => "Update verified and staged! In-place swap is skipped for cargo dev builds (only packaged Telluma.app bundles self-replace).",
+        }
+    }
+
+    // --- Support & Feedback (inside General tab) ---
+
+    pub const fn support_section_title(self) -> &'static str {
+        match self {
+            Self::Zh => "支持与反馈",
+            Self::En => "Support & Feedback",
+        }
+    }
+
+    pub const fn support_section_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "遇到问题、崩溃或有功能建议？欢迎直接发邮件，我会亲自查看并回复。",
+            Self::En => "Found a bug or have a workflow suggestion? Email me directly — I read and reply to every message.",
+        }
+    }
+
+    pub const fn support_btn_email(self) -> &'static str {
+        match self {
+            Self::Zh => "发送邮件 ↗",
+            Self::En => "Email Support ↗",
+        }
+    }
+
+    pub const fn support_btn_copy(self) -> &'static str {
+        match self {
+            Self::Zh => "复制邮箱",
+            Self::En => "Copy Email",
+        }
+    }
+
+    pub const fn support_btn_copied(self) -> &'static str {
+        match self {
+            Self::Zh => "已复制",
+            Self::En => "Copied",
         }
     }
 

@@ -294,6 +294,20 @@ impl Lang {
         }
     }
 
+    pub const fn menu_changelog(self) -> &'static str {
+        match self {
+            Self::Zh => "更新日志…",
+            Self::En => "What's New…",
+        }
+    }
+
+    pub const fn menu_feedback(self) -> &'static str {
+        match self {
+            Self::Zh => "反馈与支持…",
+            Self::En => "Send Feedback & Support…",
+        }
+    }
+
     pub const fn prompt_open_board(self) -> &'static str {
         match self {
             Self::Zh => "打开 Telluma 画布",

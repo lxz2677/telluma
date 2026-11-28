@@ -6,9 +6,10 @@ use gpui::App;
 
 use telluma::engine::parse_open_url_to_path;
 use telluma::ui::{
-    close_welcome_window, init_app_settings, init_ui_theme, init_updater, open_canvas_from_path,
-    open_welcome_window, register_app_shell_keybindings, register_canvas_keybindings,
-    register_welcome_keybindings, sync_app_menus,
+    close_welcome_window, init_app_settings, init_ui_theme, init_updater,
+    maybe_show_whats_new_on_launch, open_canvas_from_path, open_welcome_window,
+    register_app_shell_keybindings, register_canvas_keybindings, register_welcome_keybindings,
+    sync_app_menus,
 };
 
 fn is_running_inside_app_bundle() -> bool {
@@ -98,6 +99,8 @@ fn main() {
                 open_welcome_window(cx);
             }
         }
+
+        maybe_show_whats_new_on_launch(opened_requested, cx);
 
         // Handle Finder double-clicks / "Open With" / Dock drops while Telluma is running
         // (and cold-launch `application:openURLs:` events delivered right after launch).

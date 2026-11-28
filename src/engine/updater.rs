@@ -31,6 +31,32 @@ pub const DEFAULT_UPDATE_BASE_URL: &str = "https://telluma.app/api/updates";
 /// Public web download page URL opened as manual fallback or for first-time installs.
 pub const DEFAULT_DOWNLOAD_PAGE_URL: &str = "https://telluma.app/download";
 
+/// Direct user support & feedback email address.
+pub const DEFAULT_SUPPORT_EMAIL: &str = "support@telluma.app";
+
+/// Public web changelog page URLs.
+pub const DEFAULT_CHANGELOG_PAGE_URL_EN: &str = "https://telluma.app/changelog";
+pub const DEFAULT_CHANGELOG_PAGE_URL_ZH: &str = "https://telluma.app/zh/changelog";
+
+/// Compile-time embedded `CHANGELOG.md` (single source of truth for offline in-app changelog).
+pub const EMBEDDED_CHANGELOG_MD: &str = include_str!("../../CHANGELOG.md");
+
+/// Localized public changelog URL on `telluma.app`.
+pub fn changelog_page_url(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => DEFAULT_CHANGELOG_PAGE_URL_ZH,
+        Lang::En => DEFAULT_CHANGELOG_PAGE_URL_EN,
+    }
+}
+
+/// Build a `mailto:` URL pre-filled with the current Telluma version for bug reports / feedback.
+pub fn support_mailto_url() -> String {
+    format!(
+        "mailto:{DEFAULT_SUPPORT_EMAIL}?subject=Telluma%20v{}%20Feedback",
+        current_app_version_str()
+    )
+}
+
 /// Embedded Ed25519 public key (Base64-encoded 32 bytes) used to verify every update manifest
 /// and downloaded archive before extraction or installation.
 ///
@@ -585,41 +611,85 @@ pub fn hash_file_sha256(path: &Path) -> Result<(u64, String), UpdateError> {
     Ok((total, hex::encode(hasher.finalize())))
 }
 
-/// Extract `(notes_zh, notes_en)` for `version` from a `CHANGELOG.md` document.
-///
-/// Recognizes `## [0.1.0]` (or `## 0.1.0` / `## v0.1.0`) sections and optional `### 中文` /
-/// `### English` subsections; falls back to using the full section body for both if unsplit.
-pub fn extract_changelog_notes(changelog: &str, version: &str) -> (String, String) {
-    let target = version.trim().trim_start_matches(['v', 'V']);
-    let mut in_section = false;
-    let mut section_lines: Vec<&str> = Vec::new();
+/// One parsed version entry from `CHANGELOG.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangelogEntry {
+    pub version: String,
+    pub date: String,
+    pub items_zh: Vec<String>,
+    pub items_en: Vec<String>,
+}
 
-    for line in changelog.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("## ") {
-            if in_section {
-                break;
+impl ChangelogEntry {
+    pub fn items_for(&self, lang: Lang) -> &[String] {
+        match lang {
+            Lang::Zh => {
+                if !self.items_zh.is_empty() {
+                    &self.items_zh
+                } else {
+                    &self.items_en
+                }
             }
-            let heading = rest.trim();
-            let candidate = heading
-                .strip_prefix('[')
-                .and_then(|s| s.split(']').next())
-                .unwrap_or_else(|| heading.split_whitespace().next().unwrap_or(""))
-                .trim_start_matches(['v', 'V']);
-            if candidate == target {
-                in_section = true;
+            Lang::En => {
+                if !self.items_en.is_empty() {
+                    &self.items_en
+                } else {
+                    &self.items_zh
+                }
             }
-            continue;
-        }
-        if in_section {
-            section_lines.push(line);
         }
     }
+}
 
-    if section_lines.is_empty() {
-        return (String::new(), String::new());
+/// Decision for whether to show the post-upgrade "What's New" window on launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhatsNewCheck {
+    Silent,
+    ShowUpgrade { previous_version: Option<String> },
+}
+
+/// Strip inline Markdown emphasis/code markers from a `CHANGELOG.md` bullet for clean native UI display.
+pub fn clean_changelog_bullet(raw: &str) -> String {
+    let mut s = raw.trim();
+    for prefix in ["- ", "* ", "• "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start();
+            break;
+        }
+    }
+    s.replace("**", "").replace('`', "").trim().to_string()
+}
+
+fn parse_changelog_heading(heading: &str) -> (String, String) {
+    let trimmed = heading.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((ver, after)) = rest.split_once(']')
+    {
+        let version = ver.trim().trim_start_matches(['v', 'V']).to_string();
+        let date = after
+            .trim()
+            .strip_prefix('-')
+            .map(|d| d.trim().to_string())
+            .unwrap_or_default();
+        return (version, date);
     }
 
+    let mut parts = trimmed.split_whitespace();
+    let version = parts
+        .next()
+        .unwrap_or("")
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let rest = parts.collect::<Vec<_>>().join(" ");
+    let date = rest
+        .trim()
+        .strip_prefix('-')
+        .map(|d| d.trim().to_string())
+        .unwrap_or_default();
+    (version, date)
+}
+
+fn split_changelog_subsections<'a>(lines: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a str>) {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Sub {
         None,
@@ -627,11 +697,11 @@ pub fn extract_changelog_notes(changelog: &str, version: &str) -> (String, Strin
         En,
     }
     let mut sub = Sub::None;
-    let mut zh_lines: Vec<&str> = Vec::new();
-    let mut en_lines: Vec<&str> = Vec::new();
-    let mut generic_lines: Vec<&str> = Vec::new();
+    let mut zh_lines = Vec::new();
+    let mut en_lines = Vec::new();
+    let mut generic_lines = Vec::new();
 
-    for line in section_lines {
+    for &line in lines {
         let trimmed = line.trim();
         if let Some(sub_heading) = trimmed.strip_prefix("### ") {
             let h = sub_heading.trim().to_ascii_lowercase();
@@ -650,7 +720,55 @@ pub fn extract_changelog_notes(changelog: &str, version: &str) -> (String, Strin
             Sub::None => generic_lines.push(line),
         }
     }
+    (zh_lines, en_lines, generic_lines)
+}
 
+fn collect_clean_bullets(lines: &[&str]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let t = line.trim();
+            if t.starts_with("- ") || t.starts_with("* ") {
+                let cleaned = clean_changelog_bullet(t);
+                (!cleaned.is_empty()).then_some(cleaned)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Extract `(notes_zh, notes_en)` for `version` from a `CHANGELOG.md` document.
+///
+/// Recognizes `## [0.1.0]` (or `## 0.1.0` / `## v0.1.0`) sections and optional `### 中文` /
+/// `### English` subsections; falls back to using the full section body for both if unsplit.
+pub fn extract_changelog_notes(changelog: &str, version: &str) -> (String, String) {
+    let target = version.trim().trim_start_matches(['v', 'V']);
+    let mut in_section = false;
+    let mut section_lines: Vec<&str> = Vec::new();
+
+    for line in changelog.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            if in_section {
+                break;
+            }
+            let (candidate, _) = parse_changelog_heading(rest);
+            if candidate == target {
+                in_section = true;
+            }
+            continue;
+        }
+        if in_section {
+            section_lines.push(line);
+        }
+    }
+
+    if section_lines.is_empty() {
+        return (String::new(), String::new());
+    }
+
+    let (zh_lines, en_lines, generic_lines) = split_changelog_subsections(&section_lines);
     let zh = zh_lines.join("\n").trim().to_string();
     let en = en_lines.join("\n").trim().to_string();
     if !zh.is_empty() || !en.is_empty() {
@@ -658,6 +776,109 @@ pub fn extract_changelog_notes(changelog: &str, version: &str) -> (String, Strin
     }
     let generic = generic_lines.join("\n").trim().to_string();
     (generic.clone(), generic)
+}
+
+/// Parse all valid version sections in a `CHANGELOG.md` document in document order (newest first).
+pub fn parse_changelog_entries(changelog: &str) -> Vec<ChangelogEntry> {
+    let mut entries = Vec::new();
+    let mut current_meta: Option<(String, String)> = None;
+    let mut section_lines: Vec<&str> = Vec::new();
+
+    let flush = |meta: Option<(String, String)>,
+                 lines: &[&str],
+                 out: &mut Vec<ChangelogEntry>| {
+        let Some((version, date)) = meta else {
+            return;
+        };
+        if SemVer::parse(&version).is_err() {
+            return;
+        }
+        let (zh_lines, en_lines, generic_lines) = split_changelog_subsections(lines);
+        let mut items_zh = collect_clean_bullets(&zh_lines);
+        let mut items_en = collect_clean_bullets(&en_lines);
+        if items_zh.is_empty() && items_en.is_empty() {
+            let generic = collect_clean_bullets(&generic_lines);
+            items_zh = generic.clone();
+            items_en = generic;
+        }
+        if items_zh.is_empty() && items_en.is_empty() {
+            return;
+        }
+        out.push(ChangelogEntry {
+            version,
+            date,
+            items_zh,
+            items_en,
+        });
+    };
+
+    for line in changelog.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            flush(current_meta.take(), &section_lines, &mut entries);
+            section_lines.clear();
+            current_meta = Some(parse_changelog_heading(rest));
+            continue;
+        }
+        if current_meta.is_some() {
+            section_lines.push(line);
+        }
+    }
+    flush(current_meta.take(), &section_lines, &mut entries);
+    entries
+}
+
+/// Return all parsed entries from the compile-time embedded `CHANGELOG.md`.
+pub fn embedded_changelog_entries() -> Vec<ChangelogEntry> {
+    parse_changelog_entries(EMBEDDED_CHANGELOG_MD)
+}
+
+/// Decide whether the post-upgrade "What's New" window should open automatically on launch.
+pub fn decide_whats_new_on_launch(
+    settings_existed_on_disk: bool,
+    last_seen_version: &str,
+    current_version: &str,
+) -> WhatsNewCheck {
+    let Ok(current) = SemVer::parse(current_version) else {
+        return WhatsNewCheck::Silent;
+    };
+    let seen = last_seen_version.trim();
+    if !seen.is_empty() {
+        if let Ok(prev) = SemVer::parse(seen)
+            && current > prev
+        {
+            return WhatsNewCheck::ShowUpgrade {
+                previous_version: Some(seen.trim_start_matches(['v', 'V']).to_string()),
+            };
+        }
+        return WhatsNewCheck::Silent;
+    }
+
+    if settings_existed_on_disk {
+        WhatsNewCheck::ShowUpgrade {
+            previous_version: None,
+        }
+    } else {
+        WhatsNewCheck::Silent
+    }
+}
+
+/// Return `true` when `entry_version` should be highlighted as newly shipped in this upgrade.
+pub fn is_entry_new_since(
+    entry_version: &str,
+    previous_version: Option<&str>,
+    current_version: &str,
+) -> bool {
+    let (Ok(entry), Ok(current)) = (SemVer::parse(entry_version), SemVer::parse(current_version))
+    else {
+        return false;
+    };
+    if let Some(prev_str) = previous_version
+        && let Ok(prev) = SemVer::parse(prev_str)
+    {
+        return entry > prev && entry <= current;
+    }
+    entry == current
 }
 
 /// Should an automatic background update check run right now?
@@ -1119,6 +1340,13 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     #[test]
+    fn support_mailto_url_includes_support_email_and_current_version() {
+        let url = support_mailto_url();
+        assert!(url.starts_with("mailto:support@telluma.app?subject=Telluma%20v"));
+        assert!(url.contains(current_app_version_str()));
+    }
+
+    #[test]
     fn semver_parsing_and_ordering_follows_semver_2() {
         let v010 = SemVer::parse("0.1.0").unwrap();
         let v010_v = SemVer::parse("v0.1.0+build.9").unwrap();
@@ -1249,6 +1477,77 @@ mod tests {
         let (zh0, en0) = extract_changelog_notes(md, "0.1.0");
         assert_eq!(zh0, "- 首个版本");
         assert_eq!(en0, "");
+    }
+
+    #[test]
+    fn clean_changelog_bullet_strips_markdown_markers_cleanly() {
+        assert_eq!(
+            clean_changelog_bullet("- **Settings › General**: run `npx skills add` now"),
+            "Settings › General: run npx skills add now"
+        );
+        assert_eq!(clean_changelog_bullet("  * Simple item  "), "Simple item");
+    }
+
+    #[test]
+    fn parses_embedded_changelog_entries_with_current_version_first() {
+        let entries = embedded_changelog_entries();
+        assert!(!entries.is_empty());
+        let first = &entries[0];
+        assert_eq!(first.version, current_app_version_str());
+        assert!(!first.items_zh.is_empty());
+        assert!(!first.items_en.is_empty());
+        for entry in &entries {
+            for item in entry.items_zh.iter().chain(entry.items_en.iter()) {
+                assert!(!item.contains("**"));
+                assert!(!item.contains('`'));
+            }
+        }
+    }
+
+    #[test]
+    fn decide_whats_new_on_launch_handles_fresh_legacy_upgrade_and_repeat() {
+        // Fresh install never shows upgrade modal.
+        assert_eq!(
+            decide_whats_new_on_launch(false, "", "0.1.4"),
+            WhatsNewCheck::Silent
+        );
+        // Existing pre-0.1.4 user with settings.json on disk sees upgrade modal.
+        assert_eq!(
+            decide_whats_new_on_launch(true, "", "0.1.4"),
+            WhatsNewCheck::ShowUpgrade {
+                previous_version: None
+            }
+        );
+        // Upgrading from 0.1.3 -> 0.1.4 shows upgrade with previous version.
+        assert_eq!(
+            decide_whats_new_on_launch(true, "0.1.3", "0.1.4"),
+            WhatsNewCheck::ShowUpgrade {
+                previous_version: Some("0.1.3".into())
+            }
+        );
+        // Same version or downgrade stays silent.
+        assert_eq!(
+            decide_whats_new_on_launch(true, "0.1.4", "0.1.4"),
+            WhatsNewCheck::Silent
+        );
+        assert_eq!(
+            decide_whats_new_on_launch(true, "0.1.5", "0.1.4"),
+            WhatsNewCheck::Silent
+        );
+    }
+
+    #[test]
+    fn is_entry_new_since_marks_skipped_versions_on_multi_hop_upgrade() {
+        // Multi-hop upgrade 0.1.1 -> 0.1.4 marks 0.1.4, 0.1.3, 0.1.2 as new, not 0.1.1 or 0.1.0.
+        assert!(is_entry_new_since("0.1.4", Some("0.1.1"), "0.1.4"));
+        assert!(is_entry_new_since("0.1.3", Some("0.1.1"), "0.1.4"));
+        assert!(is_entry_new_since("0.1.2", Some("0.1.1"), "0.1.4"));
+        assert!(!is_entry_new_since("0.1.1", Some("0.1.1"), "0.1.4"));
+        assert!(!is_entry_new_since("0.1.0", Some("0.1.1"), "0.1.4"));
+
+        // Legacy upgrade with unknown previous version marks only current version as new.
+        assert!(is_entry_new_since("0.1.4", None, "0.1.4"));
+        assert!(!is_entry_new_since("0.1.3", None, "0.1.4"));
     }
 
     #[test]

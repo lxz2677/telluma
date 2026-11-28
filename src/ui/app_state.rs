@@ -10,9 +10,10 @@ use gpui::{
 
 use crate::engine::{
     AssetStore, AvailableUpdate, DocumentSession, InstallTarget, StagedUpdate, UpdateCheckOutcome,
-    UpdateClientConfig, UpdateError, check_for_update, cleanup_stale_update_staging,
-    download_and_stage_update, inspect_current_install_target, is_draft_path, load_archive,
-    peek_archive_meta, scan_draft_files, settings_file_path, should_auto_check_now,
+    UpdateClientConfig, UpdateError, WhatsNewCheck, check_for_update, cleanup_stale_update_staging,
+    current_app_version_str, decide_whats_new_on_launch, download_and_stage_update,
+    inspect_current_install_target, is_draft_path, load_archive, peek_archive_meta,
+    scan_draft_files, settings_file_path, should_auto_check_now, support_mailto_url,
     updates_staging_base_dir,
 };
 use crate::i18n::Lang;
@@ -29,6 +30,7 @@ use super::canvas::{
     SetTemplateSlate, ToggleFullscreen, ToggleOrderPanel, TogglePresenterView, ToggleSpeakerNotes,
     ZoomIn, ZoomOut,
 };
+use super::changelog_window::{ChangelogOpenMode, ChangelogView};
 use super::settings_window::{SettingsTab, SettingsView};
 use super::welcome::WelcomeView;
 
@@ -41,6 +43,8 @@ actions!(
         OpenWelcome,
         OpenGuide,
         ToggleShortcuts,
+        OpenChangelog,
+        SendFeedback,
         CloseActiveWindow,
         ClearRecentFiles,
         OpenRecent0,
@@ -90,6 +94,12 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
     });
     cx.on_action(|_: &OpenGuide, cx| {
         let _ = open_sample_canvas(cx);
+    });
+    cx.on_action(|_: &OpenChangelog, cx| {
+        open_changelog_window(ChangelogOpenMode::Manual, cx);
+    });
+    cx.on_action(|_: &SendFeedback, _| {
+        platform::open_url(&support_mailto_url());
     });
     cx.on_action(|_: &ToggleShortcuts, cx| {
         cx.defer(|cx| {
@@ -290,6 +300,9 @@ pub fn sync_app_menus(cx: &mut App) {
         Menu::new(lang.menu_help()).items([
             MenuItem::action(lang.menu_guide(), OpenGuide),
             MenuItem::action(lang.menu_shortcuts(), ToggleShortcuts),
+            MenuItem::separator(),
+            MenuItem::action(lang.menu_changelog(), OpenChangelog),
+            MenuItem::action(lang.menu_feedback(), SendFeedback),
         ]),
     ]);
 }
@@ -299,6 +312,7 @@ pub struct SettingsStore {
     settings: AppSettings,
     path: PathBuf,
     system_lang: Lang,
+    existed_on_disk: bool,
 }
 
 /// Reconcile `cfg.recent_files` against persisted `.telluma` drafts currently on disk so
@@ -327,6 +341,7 @@ pub fn reconcile_settings_with_disk_drafts(cfg: &mut AppSettings) {
 impl SettingsStore {
     pub fn load() -> Self {
         let path = settings_file_path();
+        let existed_on_disk = path.is_file();
         let mut settings = AppSettings::load_from_path(&path);
         let prev = settings.clone();
         reconcile_settings_with_disk_drafts(&mut settings);
@@ -338,7 +353,12 @@ impl SettingsStore {
             settings,
             path,
             system_lang,
+            existed_on_disk,
         }
+    }
+
+    pub fn existed_on_disk(&self) -> bool {
+        self.existed_on_disk
     }
 
     pub fn settings(&self) -> &AppSettings {
@@ -1164,4 +1184,88 @@ pub fn open_settings_window(tab: SettingsTab, cx: &mut App) {
             view
         },
     );
+}
+
+/// Open (or focus existing) singleton Changelog / What's New window (`560 × 620`).
+pub fn open_changelog_window(mode: ChangelogOpenMode, cx: &mut App) {
+    for handle in cx.windows() {
+        if let Some(existing) = handle.downcast::<ChangelogView>() {
+            let _ = existing.update(cx, |view, window, cx| {
+                view.set_mode(mode, window, cx);
+                window.activate_window();
+            });
+            return;
+        }
+    }
+
+    let lang = current_lang(cx);
+    let title = match &mode {
+        ChangelogOpenMode::Upgraded { .. } => {
+            lang.changelog_updated_title(current_app_version_str())
+        }
+        ChangelogOpenMode::Manual => lang.changelog_window_title().to_string(),
+    };
+    let bounds = Bounds::centered(None, size(px(560.0), px(620.0)), cx);
+    let _ = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.clone().into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.0), px(16.0))),
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            window.set_window_title(&title);
+            let view = cx.new(|cx| ChangelogView::new(mode, cx));
+            window
+                .observe_window_appearance(|_, cx| {
+                    refresh_ui_theme(cx);
+                })
+                .detach();
+            window.focus(&view.focus_handle(cx), cx);
+            view
+        },
+    );
+}
+
+/// Show the What's New window once after upgrading to a newer version (never on fresh installs or
+/// when the user double-clicked a `.telluma` file to open it directly).
+pub fn maybe_show_whats_new_on_launch(opened_requested_files: bool, cx: &mut App) {
+    let Some(store) = global_settings(cx) else {
+        return;
+    };
+    let (existed_on_disk, last_seen_version) = {
+        let read = store.read(cx);
+        (
+            read.existed_on_disk(),
+            read.settings().updates.last_seen_version.clone(),
+        )
+    };
+    let current = current_app_version_str();
+    match decide_whats_new_on_launch(existed_on_disk, &last_seen_version, current) {
+        WhatsNewCheck::Silent => {
+            if last_seen_version.trim() != current {
+                store.update(cx, |s, cx| {
+                    s.update_and_save(cx, |cfg| {
+                        cfg.updates.last_seen_version = current.to_string();
+                    });
+                });
+            }
+        }
+        WhatsNewCheck::ShowUpgrade { previous_version } => {
+            if opened_requested_files {
+                return;
+            }
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.updates.last_seen_version = current.to_string();
+                });
+            });
+            cx.defer(move |cx| {
+                open_changelog_window(ChangelogOpenMode::Upgraded { previous_version }, cx);
+            });
+        }
+    }
 }

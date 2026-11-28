@@ -324,6 +324,7 @@ impl SettingsView {
                     ),
             )
             .child(self.render_updates_card(settings, lang, cx))
+            .child(self.render_support_card(lang, cx))
             .child(
                 div()
                     .px(px(4.0))
@@ -653,47 +654,40 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .id("update-portal-link")
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(6.0))
-                            .hover(move |s| s.bg(hover_bg))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_size(px(12.0))
-                            .text_color(accent)
-                            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                                platform::open_url(&configured_download_page_url());
-                            })
-                            .child(lang.update_btn_portal()),
-                    ),
-            )
-            .child(div().w_full().h(px(1.0)).bg(ui.separator))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap(px(16.0))
+                            .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ui.text)
-                                    .child(lang.update_access_key_label()),
+                                    .id("update-changelog-link")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_size(px(12.0))
+                                    .text_color(accent)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        open_changelog_window(ChangelogOpenMode::Manual, cx);
+                                    })
+                                    .child(lang.update_btn_changelog()),
                             )
-                            .child(div().w(px(280.0)).child(self.access_key_field.clone())),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(ui.text_3)
-                            .child(lang.update_access_key_desc()),
+                            .child(
+                                div()
+                                    .id("update-portal-link")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_size(px(12.0))
+                                    .text_color(accent)
+                                    .on_mouse_down(MouseButton::Left, |_, _, _| {
+                                        platform::open_url(&configured_download_page_url());
+                                    })
+                                    .child(lang.update_btn_portal()),
+                            ),
                     ),
             )
             .child(div().w_full().h(px(1.0)).bg(ui.separator))
@@ -712,6 +706,115 @@ impl SettingsView {
             ))
             .child(div().w_full().h(px(1.0)).bg(ui.separator))
             .child(status_block)
+    }
+
+    fn render_support_card(&self, lang: Lang, cx: &mut Context<Self>) -> gpui::Div {
+        let ui = self.ui_theme;
+        let accent = ui.accent;
+        let hover_bg = ui.hover;
+        let copied = self.support_email_copied;
+
+        settings_card(ui)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ui.text)
+                            .child(lang.support_section_title()),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(ui.window_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .font_family("Menlo")
+                            .text_size(px(11.5))
+                            .text_color(ui.text_2)
+                            .child(DEFAULT_SUPPORT_EMAIL),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(12.0))
+                    .line_height(px(17.5))
+                    .text_color(ui.text_3)
+                    .child(lang.support_section_desc()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("support-copy-email-btn")
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .bg(ui.control_bg)
+                            .border_1()
+                            .border_color(ui.border)
+                            .hover(move |s| s.bg(hover_bg))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if copied { ui.success } else { ui.text })
+                            .cursor(CursorStyle::PointingHand)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        DEFAULT_SUPPORT_EMAIL.to_string(),
+                                    ));
+                                    this.support_email_copied = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(if copied {
+                                lang.support_btn_copied()
+                            } else {
+                                lang.support_btn_copy()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("support-open-email-btn")
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .bg(accent)
+                            .hover(move |s| s.bg(accent.opacity(0.88)))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::white())
+                            .cursor(CursorStyle::PointingHand)
+                            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                                platform::open_url(&support_mailto_url());
+                            })
+                            .child(lang.support_btn_email()),
+                    ),
+            )
     }
 
 }

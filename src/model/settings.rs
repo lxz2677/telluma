@@ -263,6 +263,9 @@ pub struct UpdateSettings {
     /// Unix epoch timestamp (seconds) of the last completed update check.
     #[serde(default)]
     pub last_checked_epoch_secs: u64,
+    /// Last Telluma version whose changelog the user has seen (or initial baseline on fresh install).
+    #[serde(default)]
+    pub last_seen_version: String,
 }
 
 impl Default for UpdateSettings {
@@ -271,6 +274,7 @@ impl Default for UpdateSettings {
             access_key: String::new(),
             auto_check: true,
             last_checked_epoch_secs: 0,
+            last_seen_version: String::new(),
         }
     }
 }
