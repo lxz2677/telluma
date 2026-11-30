@@ -4,6 +4,18 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.6] - 2026-11-30
+
+### 中文
+- 大幅提升播放与缩放流畅度：放大清晰化改为后台异步渲染，播放切步与自由缩放全程不阻塞主线程，消除首次跳转到放大步骤时的轻微卡顿；新增播放首帧显存预热，在 4K 高刷屏（120Hz / 160Hz）下演示更丝滑
+- 显著降低内存与显存占用：新增高清卡片纹理的自动 LRU 回收机制，并优化聚焦高亮框与放大态点阵背景绘制，大幅减少高分辨率下的 GPU 开销
+- 优化演讲者视图性能：悬浮提词条改用更轻量的纯色面板以降低外接屏合成负担，完整演讲者视图缓存「当前 / 下一步」双画面预览，且非聚焦状态下讲稿自动滚动保持满帧流畅
+
+### English
+- Significantly smoother playback and zooming on 4K & high-refresh displays: moved high-zoom card sharpening to a background thread so step transitions and zooming never hitch on first visit, and added first-frame GPU texture prewarming for silky 120Hz / 160Hz presentations
+- Substantially reduced memory and GPU usage: added automatic LRU eviction for high-zoom card textures, replaced heavy shadow-based focus rings with lightweight borders, and optimized zoomed dot-grid rendering to cut 4K overdraw
+- Improved Presenter View performance: switched the floating Compact prompter to a lightweight opaque surface to avoid external-display compositing overhead, cached Current & Up Next miniature previews in Full mode, and kept unfocused notes auto-scrolling at full display refresh rate
+
 ## [0.1.5] - 2026-11-28
 
 ### 中文
