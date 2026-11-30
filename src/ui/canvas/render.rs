@@ -62,18 +62,18 @@ impl Render for CanvasView {
             window.request_animation_frame();
         }
 
-        let tier = if !self.camera.is_animating(now) && cam.s > HIGH_ZOOM_THRESHOLD {
-            RasterTier::HighZoom
-        } else {
-            RasterTier::Standard
-        };
-
         let bg = self.template.canvas_bg;
         let dot_color = self.template.dot_color;
         let dot_tile = self.dot_tile.clone();
         let grid_opacity = cam.dot_grid().opacity;
         let zoom_percent = (cam.s * 100.0).round() as i32;
         let is_panning = matches!(self.drag, Some(DragSession::Pan { .. }));
+        let want_high_zoom = cam.s > HIGH_ZOOM_THRESHOLD;
+        let tier = if !anim_running && want_high_zoom {
+            RasterTier::HighZoom
+        } else {
+            RasterTier::Standard
+        };
         let is_marqueeing = matches!(self.drag, Some(DragSession::Marquee { started: true, .. }));
         let is_dragging_cards = self.is_dragging_selection();
         let is_inline_editing = self.inline_edit.is_some()
@@ -160,6 +160,11 @@ impl Render for CanvasView {
         );
 
         // 2. Visible board cards (unified single-source Retina textures in GPU canvas).
+        //    Main thread NEVER blocks on `HighZoom` rasterization: cached `HighZoom` surfaces paint
+        //    immediately, while missing zoomed-in cards paint `Standard (2x)` and sharpen on a
+        //    background worker thread once motion settles.
+        let mut visible_missing_hz = Vec::new();
+        let mut high_zoom_jobs = Vec::new();
         let mut paintable_cards = Vec::with_capacity(board.nodes.len());
         for node in &board.nodes {
             if editing_node_id == Some(node.id) {
@@ -204,19 +209,43 @@ impl Render for CanvasView {
                 _ => None,
             };
 
-            let Some(baked) = self
-                .card_cache
-                .get_or_bake_card(
-                    node,
-                    tier,
-                    &self.template,
-                    &self.highlight_cache,
-                    &self.image_dims,
-                    image_overlay.as_ref().map(|(img, _, _)| img),
-                )
-                .cloned()
-            else {
-                continue;
+            let baked = if want_high_zoom
+                && let Some(cached_hz) = self
+                    .card_cache
+                    .get_cached_card(node.id, RasterTier::HighZoom)
+                    .cloned()
+            {
+                cached_hz
+            } else {
+                if want_high_zoom && !anim_running {
+                    visible_missing_hz.push(node.id);
+                    if !self.is_high_zoom_pending(node.id)
+                        && let Some(job) = self.card_cache.prepare_high_zoom_job(
+                            node,
+                            &self.template,
+                            &self.highlight_cache,
+                            &self.image_dims,
+                            image_overlay.as_ref().map(|(img, _, _)| img),
+                        )
+                    {
+                        high_zoom_jobs.push(job);
+                    }
+                }
+                let Some(std_baked) = self
+                    .card_cache
+                    .get_or_bake_card(
+                        node,
+                        RasterTier::Standard,
+                        &self.template,
+                        &self.highlight_cache,
+                        &self.image_dims,
+                        image_overlay.as_ref().map(|(img, _, _)| img),
+                    )
+                    .cloned()
+                else {
+                    continue;
+                };
+                std_baked
             };
 
             let selected = !is_playing
@@ -268,7 +297,10 @@ impl Render for CanvasView {
                 baked,
             });
         }
+        self.card_cache.prune_high_zoom(window);
         let cards_layer = render_cards_layer(paintable_cards, cam, &self.template, &self.ui_theme);
+        let gpu_prewarm_batch = (!self.pending_gpu_prewarm.is_empty())
+            .then(|| std::mem::take(&mut self.pending_gpu_prewarm));
 
         // 3. Edges, notched arrowheads, and label pills in GPU canvas.
         let edge_specs: Vec<EdgeRenderSpec<'_>> = self
@@ -622,6 +654,32 @@ impl Render for CanvasView {
             .child(cards_layer)
             // 5. Foreground free elements (labels and shapes).
             .child(fg_frees_layer);
+
+        if let Some(images) = gpu_prewarm_batch {
+            root = root.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _cx| {
+                        let tiny = Bounds::new(bounds.origin, size(px(1.0), px(1.0)));
+                        for img in &images {
+                            let _ = window.paint_image(
+                                tiny,
+                                tiny,
+                                Corners::default(),
+                                img.clone(),
+                                0,
+                                false,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(1.0))
+                .opacity(0.0),
+            );
+        }
 
         if let Some(guides) = snap_layer {
             root = root.child(guides);
@@ -1586,6 +1644,10 @@ impl Render for CanvasView {
                             .child(msg.clone()),
                     ),
             );
+        }
+
+        if !high_zoom_jobs.is_empty() || !self.high_zoom_queue.is_empty() {
+            self.sync_high_zoom_jobs(&visible_missing_hz, high_zoom_jobs, cx);
         }
 
         root

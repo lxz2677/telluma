@@ -4,9 +4,13 @@ use super::*;
 
 impl CanvasView {
     /// Pre-bake all board cards, free labels, frame titles, and edge labels at `Standard (2x)`
-    /// right before entering playback so long-distance camera flights never hitch on first pass.
+    /// right before entering playback and queue them for immediate GPU `MetalAtlas` upload so
+    /// mid-flight card reveals never stall on first-time texture creation.
     pub(super) fn prewarm_standard_textures(&mut self) {
         let board = self.store.board();
+        let mut gpu_batch = Vec::with_capacity(
+            board.nodes.len() + board.frees.len() + board.edges.len() + self.decoded_images.len(),
+        );
         for node in &board.nodes {
             let rotated_img = match &node.content {
                 NodeContent::Image {
@@ -14,20 +18,25 @@ impl CanvasView {
                 } => self.decoded_images.get(key).map(|d| &d.image),
                 _ => None,
             };
-            let _ = self.card_cache.get_or_bake_card(
+            if let Some(baked) = self.card_cache.get_or_bake_card(
                 node,
                 RasterTier::Standard,
                 &self.template,
                 &self.highlight_cache,
                 &self.image_dims,
                 rotated_img,
-            );
+            ) {
+                gpu_batch.push(baked.full.image.clone());
+            }
+        }
+        for decoded in self.decoded_images.values() {
+            gpu_batch.push(decoded.image.clone());
         }
         for free in &board.frees {
             match &free.content {
                 FreeContent::Frame { title, style } if !title.is_empty() => {
                     let fs = self.template.frame_style(style);
-                    let _ = self.card_cache.get_or_bake_label(
+                    if let Some(tex) = self.card_cache.get_or_bake_label(
                         title,
                         false,
                         13.0,
@@ -35,25 +44,29 @@ impl CanvasView {
                         1.35,
                         fs.label_text,
                         RasterTier::Standard,
-                    );
+                    ) {
+                        gpu_batch.push(tex.image.clone());
+                    }
                 }
                 FreeContent::Label { text } if !text.is_empty() => {
-                    let _ = self.card_cache.get_or_bake_label(
+                    if let Some(tex) = self.card_cache.get_or_bake_label(
                         text,
                         false,
                         self.template.free_label_size,
-                        FontWeight::MEDIUM,
-                        1.35,
+                        FontWeight::SEMIBOLD,
+                        1.3,
                         self.template.free_label_text,
                         RasterTier::Standard,
-                    );
+                    ) {
+                        gpu_batch.push(tex.image.clone());
+                    }
                 }
                 _ => {}
             }
         }
         for edge in &board.edges {
-            if !edge.label.is_empty() {
-                let _ = self.card_cache.get_or_bake_label(
+            if !edge.label.is_empty()
+                && let Some(tex) = self.card_cache.get_or_bake_label(
                     &edge.label,
                     false,
                     14.0,
@@ -61,9 +74,12 @@ impl CanvasView {
                     1.35,
                     self.template.frame_label_text,
                     RasterTier::Standard,
-                );
+                )
+            {
+                gpu_batch.push(tex.image.clone());
             }
         }
+        self.pending_gpu_prewarm = gpu_batch;
     }
 
     pub(super) fn playback_always_hide_cursor(&self, cx: &App) -> bool {

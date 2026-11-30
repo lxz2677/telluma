@@ -55,7 +55,6 @@ pub fn render_cards_layer(
     template: &Template,
     ui: &UiTheme,
 ) -> AnyElement {
-    let canvas_bg = template.canvas_bg;
     let ghost_outline = template.ghost_outline;
     let card_shadow = template.card_shadow;
     let accent = ui.accent;
@@ -85,7 +84,6 @@ pub fn render_cards_layer(
                             oy,
                             cam,
                             card,
-                            canvas_bg,
                             card.focus_ring,
                             ghost_outline,
                             card_shadow,
@@ -806,7 +804,6 @@ fn paint_card_chrome_and_base(
     oy: f32,
     cam: Camera,
     card: &PaintableCard,
-    canvas_bg: Hsla,
     highlight: Hsla,
     ghost_outline: Hsla,
     card_shadow: Hsla,
@@ -832,7 +829,7 @@ fn paint_card_chrome_and_base(
     };
     let is_peeking = card.play_visual == Some(NodePlayVisual::Peeking);
     if !is_rotated && !card.baked.suppress_box_chrome {
-        let mut shadows = Vec::with_capacity(4);
+        let mut shadows = Vec::with_capacity(2);
         if card.dragging {
             shadows.push(BoxShadow {
                 color: card_shadow.opacity(1.6),
@@ -856,24 +853,26 @@ fn paint_card_chrome_and_base(
                 inset: false,
             });
         }
-        if hl > 0.01 {
-            shadows.push(BoxShadow {
-                color: highlight.opacity(hl),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(5.0 * s),
-                inset: false,
-            });
-            shadows.push(BoxShadow {
-                color: canvas_bg.opacity((hl * 2.5).clamp(0.0, 1.0)),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(3.0 * s),
-                inset: false,
-            });
-        }
         if !shadows.is_empty() {
             window.paint_drop_shadows(card_bounds, Corners::all(px(radius)), &shadows);
+        }
+        // Hollow bordered quad for the focus ring: GPUI splits hollow bordered quads into 4 thin
+        // border strips instead of shading the full card interior twice with `BoxShadow`.
+        if hl > 0.01 {
+            let outset = 5.0 * s;
+            let ring_w = (2.0 * s).max(1.25);
+            let ring_bounds = Bounds::new(
+                point(px(sx - outset), px(sy - outset)),
+                size(px(sw + outset * 2.0), px(sh + outset * 2.0)),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: ring_bounds,
+                corner_radii: Corners::all(px(radius + outset)),
+                background: gpui::transparent_black().into(),
+                border_widths: Edges::all(px(ring_w)),
+                border_color: highlight.opacity(hl),
+                border_style: BorderStyle::Solid,
+            });
         }
     } else if hl > 0.01 {
         paint_rotated_rounded_rect_stroke(

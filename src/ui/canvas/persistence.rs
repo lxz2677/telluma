@@ -13,6 +13,7 @@ impl CanvasView {
             self.store.finish_edit();
         }
         self._autosave_timer = None;
+        self.clear_high_zoom_jobs();
 
         if self.doc_session.should_discard_on_close() {
             if self.doc_session.written_to_disk {
@@ -70,6 +71,7 @@ impl CanvasView {
                 self.active_menu = None;
                 self.snap_guides.clear();
                 self._autosave_timer = None;
+                self.clear_high_zoom_jobs();
                 self.dirty_since = None;
                 self.assets.merge_from(&archive.assets);
                 self.sync_decoded_images(cx);
@@ -108,6 +110,7 @@ impl CanvasView {
     /// Mark this window's document as discarded so closing it won't flush deleted draft bytes back to disk.
     pub fn discard_without_saving(&mut self) {
         self._autosave_timer = None;
+        self.clear_high_zoom_jobs();
         self.dirty_since = None;
         self.doc_session.is_draft = true;
         self.doc_session.ever_modified = false;
@@ -232,11 +235,17 @@ impl CanvasView {
         self.order_drag = None;
         self.snap_guides.clear();
         self._autosave_timer = None;
+        self.clear_high_zoom_jobs();
         self.dirty_since = None;
 
         self.template = Template::resolve(board.template, self.ui_theme.mode);
         self.last_theme_mode = self.template.mode;
-        self.dot_tile = build_dot_grid_tile(self.template.dot_color);
+        let old_dot_tile = std::mem::replace(
+            &mut self.dot_tile,
+            build_dot_grid_tile(self.template.dot_color),
+        );
+        let _ = window.drop_image(old_dot_tile);
+        self.pending_gpu_prewarm.clear();
         self.store = BoardStore::new(board);
         self.assets = assets;
         for (_, decoded) in self.decoded_images.drain() {

@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, RenderImage, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
-    canvas, div, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, RenderImage, ScrollHandle, StyleRefinement, Subscription, Task,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::engine::{
@@ -73,6 +73,216 @@ pub struct PresenterBoardSnapshot {
     pub template: Template,
 }
 
+/// Isolated cached miniature canvas preview (`Current` or `Up Next`) for Full Presenter mode.
+/// Mounted via [`Entity::cached`] so 1-second stopwatch ticks and high-refresh auto-scroll frames
+/// replay the cached GPU scene via `window.reuse_paint` without rebuilding cards or Bezier edges.
+struct PresenterPreviewView {
+    snapshot: Arc<PresenterBoardSnapshot>,
+    player: PlayerState,
+    preview_size: Size2,
+    highlight_border: bool,
+    ui_theme: UiTheme,
+    label_cache: CardTextureCache,
+    label_cache_dirty: bool,
+}
+
+impl PresenterPreviewView {
+    fn new(
+        snapshot: Arc<PresenterBoardSnapshot>,
+        player: PlayerState,
+        highlight_border: bool,
+        ui_theme: UiTheme,
+    ) -> Self {
+        Self {
+            snapshot,
+            player,
+            preview_size: Size2::new(320.0, 180.0),
+            highlight_border,
+            ui_theme,
+            label_cache: CardTextureCache::new(),
+            label_cache_dirty: false,
+        }
+    }
+
+    fn sync(
+        &mut self,
+        snapshot: &Arc<PresenterBoardSnapshot>,
+        player: &PlayerState,
+        preview_size: Size2,
+        ui_theme: UiTheme,
+        cx: &mut Context<Self>,
+    ) {
+        let same_snap = Arc::ptr_eq(&self.snapshot, snapshot);
+        let same_player = self.player == *player;
+        let same_size = (self.preview_size.w - preview_size.w).abs() < 0.5
+            && (self.preview_size.h - preview_size.h).abs() < 0.5;
+        let same_theme = self.ui_theme == ui_theme;
+        if same_snap && same_player && same_size && same_theme {
+            return;
+        }
+        if !same_snap || !same_theme {
+            self.label_cache_dirty = true;
+        }
+        self.snapshot = snapshot.clone();
+        self.player = player.clone();
+        self.preview_size = preview_size;
+        self.ui_theme = ui_theme;
+        cx.notify();
+    }
+}
+
+impl gpui::Render for PresenterPreviewView {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if self.label_cache_dirty {
+            self.label_cache.clear(window);
+            self.label_cache_dirty = false;
+        }
+        render_live_preview_element(
+            &self.snapshot,
+            &self.player,
+            self.preview_size,
+            self.highlight_border,
+            self.ui_theme,
+            &mut self.label_cache,
+        )
+    }
+}
+
+/// Render a pixel-accurate miniature live Telluma canvas preview for `preview_player`.
+fn render_live_preview_element(
+    snap: &PresenterBoardSnapshot,
+    preview_player: &PlayerState,
+    preview_size: Size2,
+    highlight_border: bool,
+    ui: UiTheme,
+    label_cache: &mut CardTextureCache,
+) -> AnyElement {
+    let board = &snap.board;
+    let template = &snap.template;
+    let cam = preview_camera_for_player(board, &snap.node_rects, preview_player, preview_size);
+
+    // 1. Free elements (frames + foreground labels/ellipses) visible at this playback step.
+    let visible_frees: Vec<_> = board
+        .frees
+        .iter()
+        .filter(|f| preview_player.is_free_revealed(board, &snap.node_rects, f.id))
+        .map(|f| (f, 1.0_f32, false))
+        .collect();
+    let frames_layer = render_frames_layer(
+        &visible_frees,
+        None,
+        cam,
+        RasterTier::Standard,
+        template,
+        ui.accent,
+        label_cache,
+    );
+    let fg_frees_layer = render_fg_frees_layer(
+        &visible_frees,
+        cam,
+        RasterTier::Standard,
+        template,
+        ui.accent,
+        label_cache,
+    );
+
+    // 2. Cards painted directly from the shared Retina texture cache.
+    let mut paintable_cards = Vec::with_capacity(board.nodes.len());
+    for node in &board.nodes {
+        let visual = preview_player.node_visual(board, node.id);
+        if visual == NodePlayVisual::Hidden {
+            continue;
+        }
+        let Some(baked) = snap.baked_cards.get(&node.id).cloned() else {
+            continue;
+        };
+        let opacity = match visual {
+            NodePlayVisual::Ghost => 0.16,
+            _ => 1.0,
+        };
+        let highlight_strength = match visual {
+            NodePlayVisual::Current => 1.0,
+            NodePlayVisual::CurrentDimmed => 0.35,
+            _ => 0.0,
+        };
+        let image_overlay = match &node.content {
+            NodeContent::Image {
+                asset: Some(key), ..
+            } => snap.decoded_images.get(key).cloned(),
+            _ => None,
+        };
+        paintable_cards.push(PaintableCard {
+            world_x: node.x,
+            world_y: node.y,
+            opacity,
+            play_visual: Some(visual),
+            highlight_strength,
+            focus_ring: template.node_focus_ring(node),
+            selected: false,
+            dragging: false,
+            step_badge: None,
+            image_overlay,
+            baked,
+        });
+    }
+    let cards_layer = render_cards_layer(paintable_cards, cam, template, &ui);
+
+    // 3. Directed Bezier edges visible at this playback step.
+    let edge_specs: Vec<EdgeRenderSpec<'_>> = snap
+        .edge_geos
+        .iter()
+        .filter_map(|geo| {
+            let edge = board.edges.iter().find(|e| e.id == geo.edge_id)?;
+            let ev = preview_player.edge_visual(board, edge);
+            let (color, dashed, arrow_op, label_op) = match ev {
+                EdgePlayVisual::Hidden => return None,
+                EdgePlayVisual::PendingGhost => (template.edge_pending, true, 0.45, 0.25),
+                EdgePlayVisual::Revealed => (template.edge, false, 1.0, 1.0),
+                EdgePlayVisual::Highlighted => (template.highlight, false, 1.0, 1.0),
+            };
+            Some(EdgeRenderSpec {
+                geometry: geo,
+                label: edge.label.as_str(),
+                color,
+                stroke_width: EDGE_STROKE_WIDTH,
+                selected_glow: None,
+                dashed,
+                draw_progress: 1.0,
+                arrow_opacity: arrow_op,
+                label_opacity: label_op,
+            })
+        })
+        .collect();
+    let edges_layer = render_edges_layer(
+        &edge_specs,
+        cam,
+        RasterTier::Standard,
+        template,
+        label_cache,
+    );
+
+    let border_color = if highlight_border {
+        ui.accent.opacity(0.55)
+    } else {
+        ui.border
+    };
+
+    div()
+        .w(px(preview_size.w))
+        .h(px(preview_size.h))
+        .relative()
+        .overflow_hidden()
+        .rounded(px(9.0))
+        .bg(template.canvas_bg)
+        .border_1()
+        .border_color(border_color)
+        .child(frames_layer)
+        .child(edges_layer)
+        .child(cards_layer)
+        .child(fg_frees_layer)
+        .into_any_element()
+}
+
 /// Independent desktop Presenter window view.
 pub struct PresenterView {
     host_window: WindowHandle<CanvasView>,
@@ -98,8 +308,8 @@ pub struct PresenterView {
     auto_scroll_last_tick: Option<f64>,
     auto_scroll_delay_until: Option<f64>,
     auto_scroll_pending_check: bool,
-    label_cache: CardTextureCache,
-    label_cache_dirty: bool,
+    current_preview_view: Entity<PresenterPreviewView>,
+    next_preview_view: Entity<PresenterPreviewView>,
     focus_handle: FocusHandle,
     _timer_task: Task<()>,
     _settings_sub: Option<Subscription>,
@@ -149,7 +359,6 @@ impl PresenterView {
         let theme_sub = global_ui_theme(cx).map(|store| {
             cx.observe(&store, |this, store, cx| {
                 this.ui_theme = store.read(cx).theme();
-                this.label_cache_dirty = true;
                 cx.notify();
             })
         });
@@ -177,6 +386,17 @@ impl PresenterView {
             }
         });
 
+        let current_preview_view = {
+            let snap = snapshot.clone();
+            let p = player.clone();
+            cx.new(move |_| PresenterPreviewView::new(snap, p, true, ui_theme))
+        };
+        let next_preview_view = {
+            let snap = snapshot.clone();
+            let p = simulated_next_player(&snapshot.board, &player).unwrap_or_else(|| player.clone());
+            cx.new(move |_| PresenterPreviewView::new(snap, p, false, ui_theme))
+        };
+
         Self {
             host_window,
             snapshot,
@@ -201,8 +421,8 @@ impl PresenterView {
             auto_scroll_last_tick: None,
             auto_scroll_delay_until: None,
             auto_scroll_pending_check: false,
-            label_cache: CardTextureCache::new(),
-            label_cache_dirty: false,
+            current_preview_view,
+            next_preview_view,
             focus_handle,
             _timer_task: timer_task,
             _settings_sub: settings_sub,
@@ -223,7 +443,6 @@ impl PresenterView {
         self.player = player;
         if let Some(snap) = snapshot {
             self.snapshot = snap;
-            self.label_cache_dirty = true;
         }
         self.board_title = board_title;
         if step_changed {
@@ -318,11 +537,7 @@ impl PresenterView {
         }
         let compact = self.mode.is_compact();
         window.set_native_titlebar_visibility(false);
-        window.set_background_appearance(if compact {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         platform::configure_presenter_window(window, self.stealth, compact);
         let (w, h) = if compact {
             let (cw, ch) = global_settings(cx)
@@ -683,141 +898,6 @@ impl PresenterView {
         col.into_any_element()
     }
 
-    /// Render a pixel-accurate miniature live Telluma canvas preview for `preview_player`.
-    fn render_live_preview(
-        &mut self,
-        preview_player: &PlayerState,
-        preview_size: Size2,
-        highlight_border: bool,
-    ) -> AnyElement {
-        let snap = &self.snapshot;
-        let board = &snap.board;
-        let template = &snap.template;
-        let ui = self.ui_theme;
-        let cam = preview_camera_for_player(board, &snap.node_rects, preview_player, preview_size);
-
-        // 1. Free elements (frames + foreground labels/ellipses) visible at this playback step.
-        let visible_frees: Vec<_> = board
-            .frees
-            .iter()
-            .filter(|f| preview_player.is_free_revealed(board, &snap.node_rects, f.id))
-            .map(|f| (f, 1.0_f32, false))
-            .collect();
-        let frames_layer = render_frames_layer(
-            &visible_frees,
-            None,
-            cam,
-            RasterTier::Standard,
-            template,
-            ui.accent,
-            &mut self.label_cache,
-        );
-        let fg_frees_layer = render_fg_frees_layer(
-            &visible_frees,
-            cam,
-            RasterTier::Standard,
-            template,
-            ui.accent,
-            &mut self.label_cache,
-        );
-
-        // 2. Cards painted directly from the shared Retina texture cache.
-        let mut paintable_cards = Vec::with_capacity(board.nodes.len());
-        for node in &board.nodes {
-            let visual = preview_player.node_visual(board, node.id);
-            if visual == NodePlayVisual::Hidden {
-                continue;
-            }
-            let Some(baked) = snap.baked_cards.get(&node.id).cloned() else {
-                continue;
-            };
-            let opacity = match visual {
-                NodePlayVisual::Ghost => 0.16,
-                _ => 1.0,
-            };
-            let highlight_strength = match visual {
-                NodePlayVisual::Current => 1.0,
-                NodePlayVisual::CurrentDimmed => 0.35,
-                _ => 0.0,
-            };
-            let image_overlay = match &node.content {
-                NodeContent::Image {
-                    asset: Some(key), ..
-                } => snap.decoded_images.get(key).cloned(),
-                _ => None,
-            };
-            paintable_cards.push(PaintableCard {
-                world_x: node.x,
-                world_y: node.y,
-                opacity,
-                play_visual: Some(visual),
-                highlight_strength,
-                focus_ring: template.node_focus_ring(node),
-                selected: false,
-                dragging: false,
-                step_badge: None,
-                image_overlay,
-                baked,
-            });
-        }
-        let cards_layer = render_cards_layer(paintable_cards, cam, template, &ui);
-
-        // 3. Directed Bezier edges visible at this playback step.
-        let edge_specs: Vec<EdgeRenderSpec<'_>> = snap
-            .edge_geos
-            .iter()
-            .filter_map(|geo| {
-                let edge = board.edges.iter().find(|e| e.id == geo.edge_id)?;
-                let ev = preview_player.edge_visual(board, edge);
-                let (color, dashed, arrow_op, label_op) = match ev {
-                    EdgePlayVisual::Hidden => return None,
-                    EdgePlayVisual::PendingGhost => (template.edge_pending, true, 0.45, 0.25),
-                    EdgePlayVisual::Revealed => (template.edge, false, 1.0, 1.0),
-                    EdgePlayVisual::Highlighted => (template.highlight, false, 1.0, 1.0),
-                };
-                Some(EdgeRenderSpec {
-                    geometry: geo,
-                    label: edge.label.as_str(),
-                    color,
-                    stroke_width: EDGE_STROKE_WIDTH,
-                    selected_glow: None,
-                    dashed,
-                    draw_progress: 1.0,
-                    arrow_opacity: arrow_op,
-                    label_opacity: label_op,
-                })
-            })
-            .collect();
-        let edges_layer = render_edges_layer(
-            &edge_specs,
-            cam,
-            RasterTier::Standard,
-            template,
-            &mut self.label_cache,
-        );
-
-        let border_color = if highlight_border {
-            ui.accent.opacity(0.55)
-        } else {
-            ui.border
-        };
-
-        div()
-            .w(px(preview_size.w))
-            .h(px(preview_size.h))
-            .relative()
-            .overflow_hidden()
-            .rounded(px(9.0))
-            .bg(template.canvas_bg)
-            .border_1()
-            .border_color(border_color)
-            .child(frames_layer)
-            .child(edges_layer)
-            .child(cards_layer)
-            .child(fg_frees_layer)
-            .into_any_element()
-    }
-
     fn render_compact(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.ui_theme;
         let lang = self.lang;
@@ -876,7 +956,7 @@ impl PresenterView {
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .bg(ui.presenter_toolbar_glass_bg())
+                    .bg(ui.window_bg)
                     .border_b_1()
                     .border_color(ui.separator),
                 false,
@@ -1171,7 +1251,7 @@ impl PresenterView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(ui.presenter_glass_bg())
+            .bg(ui.panel)
             .border_1()
             .border_color(ui.border)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1249,16 +1329,32 @@ impl PresenterView {
             .max(140.0);
         let next_h = (next_w * (9.0 / 16.0)).round();
 
+        let cur_size = Size2::new(cur_w.round(), cur_h);
+        let snap_ref = self.snapshot.clone();
         let current_player = self.player.clone();
-        let current_preview = self.render_live_preview(
-            &current_player,
-            Size2::new(cur_w.round(), cur_h),
-            true,
-        );
+        self.current_preview_view.update(cx, |preview, cx| {
+            preview.sync(&snap_ref, &current_player, cur_size, ui, cx);
+        });
+        let current_preview = self
+            .current_preview_view
+            .clone()
+            .cached(StyleRefinement::default().w(px(cur_size.w)).h(px(cur_size.h)))
+            .into_any_element();
 
+        let next_size = Size2::new(next_w.round(), next_h);
         let next_player = simulated_next_player(&self.snapshot.board, &current_player);
         let next_preview: AnyElement = if let Some(np) = next_player {
-            let preview = self.render_live_preview(&np, Size2::new(next_w.round(), next_h), false);
+            self.next_preview_view.update(cx, |preview, cx| {
+                preview.sync(&snap_ref, &np, next_size, ui, cx);
+            });
+            let preview = self
+                .next_preview_view
+                .clone()
+                .cached(
+                    StyleRefinement::default()
+                        .w(px(next_size.w))
+                        .h(px(next_size.h)),
+                );
             div()
                 .id("presenter-next-preview-btn")
                 .cursor(CursorStyle::PointingHand)
@@ -1993,10 +2089,6 @@ impl Focusable for PresenterView {
 
 impl Render for PresenterView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.label_cache_dirty {
-            self.label_cache.clear(window);
-            self.label_cache_dirty = false;
-        }
         self.tick_auto_scroll(window);
         let body = match self.mode {
             PresenterLayoutMode::Compact => self.render_compact(cx),
@@ -2115,18 +2207,15 @@ pub fn open_presenter_window(
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: if mode.is_compact() {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            },
+            window_background: WindowBackgroundAppearance::Opaque,
             window_min_size: Some(size(
                 px(MIN_COMPACT_PRESENTER_WIDTH as f32),
                 px(MIN_COMPACT_PRESENTER_HEIGHT as f32),
             )),
             // Keep keyboard focus on the main playback window when opening so playback flow never
-            // hitches; clicking into PresenterView still drives playback smoothly at full FPS.
+            // hitches; keep full display refresh rate for smooth auto-scroll even while unfocused.
             focus: false,
+            inactive_frame_interval: None,
             ..Default::default()
         },
         move |window, cx| {

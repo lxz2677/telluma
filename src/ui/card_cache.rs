@@ -31,10 +31,13 @@ use crate::theme::Template;
 /// Standard Retina baking scale (1:1 crisp up to 100% zoom on 2x Retina displays).
 pub const STANDARD_RASTER_SCALE: f32 = 2.0;
 /// High-zoom Retina baking scale lazily used for visible cards above `HIGH_ZOOM_THRESHOLD`
-/// (supersampled crisp up to 200% zoom on 2x Retina displays).
-pub const HIGH_ZOOM_RASTER_SCALE: f32 = 4.0;
+/// (3.0x stays crisp up to the 1.6x playback framing cap while using 44% less VRAM & CPU than 4.0x).
+pub const HIGH_ZOOM_RASTER_SCALE: f32 = 3.0;
 /// Camera zoom above which visible cards lazily upgrade to [`HIGH_ZOOM_RASTER_SCALE`].
-pub const HIGH_ZOOM_THRESHOLD: f32 = 1.02;
+pub const HIGH_ZOOM_THRESHOLD: f32 = 1.15;
+/// Maximum number of `HighZoom` card textures retained simultaneously in RAM + GPU atlas.
+/// Older `HighZoom` entries are evicted cleanly back to their lightweight `Standard` (2x) cache.
+pub const MAX_HIGH_ZOOM_CARDS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RasterTier {
@@ -73,6 +76,42 @@ pub struct BakedCard {
     pub image_slot: Option<(Rect, f32)>,
     /// Single unified Retina texture of the complete card chrome & text.
     pub full: BakedSurface,
+}
+
+/// Self-contained rasterization job for baking a card's `HighZoom` surface on a background thread.
+pub struct CardBakeJob {
+    pub node_id: NodeId,
+    pub content_hash: u64,
+    world_w: f32,
+    world_h: f32,
+    rotation: f32,
+    corner_radius: f32,
+    suppress_box_chrome: bool,
+    live_image_slot: Option<(Rect, f32)>,
+    scale: f32,
+    ops: Vec<DrawOp>,
+}
+
+impl CardBakeJob {
+    /// Execute CoreText/CoreGraphics rasterization off the UI thread.
+    pub fn execute(self) -> Option<BakedCard> {
+        let full = rasterize_surface(
+            self.world_w,
+            self.world_h,
+            self.rotation,
+            self.scale,
+            &self.ops,
+        )?;
+        Some(BakedCard {
+            world_w: self.world_w,
+            world_h: self.world_h,
+            rotation: self.rotation,
+            corner_radius: self.corner_radius,
+            suppress_box_chrome: self.suppress_box_chrome,
+            image_slot: self.live_image_slot,
+            full,
+        })
+    }
 }
 
 struct CardPlan {
@@ -137,6 +176,8 @@ pub struct CardTextureCache {
     plan_hashes: HashMap<NodeId, u64>,
     plans: HashMap<NodeId, CardPlan>,
     cards: HashMap<(NodeId, RasterTier), BakedCard>,
+    /// Most-recently-used order for `HighZoom` card textures (newest at back) to bound VRAM/RAM.
+    high_zoom_lru: Vec<NodeId>,
     labels: HashMap<u64, RasterizedText>,
 }
 
@@ -168,10 +209,48 @@ impl CardTextureCache {
             .unwrap_or(&[])
     }
 
+    /// Whether a card texture for `(id, tier)` is already baked in cache (zero rasterization).
+    pub fn has_card(&self, id: NodeId, tier: RasterTier) -> bool {
+        self.cards.contains_key(&(id, tier))
+    }
+
+    /// Number of currently cached `HighZoom` card textures.
+    pub fn high_zoom_count(&self) -> usize {
+        self.high_zoom_lru.len()
+    }
+
+    fn touch_high_zoom(&mut self, id: NodeId) {
+        if let Some(pos) = self.high_zoom_lru.iter().position(|&nid| nid == id) {
+            self.high_zoom_lru.remove(pos);
+        }
+        self.high_zoom_lru.push(id);
+    }
+
+    /// Evict least-recently-used `HighZoom` cards beyond [`MAX_HIGH_ZOOM_CARDS`], returning the
+    /// evicted surfaces so the caller can release their GPU atlas slots via `window.drop_image`.
+    pub fn take_excess_high_zoom(&mut self) -> Vec<BakedCard> {
+        let mut evicted = Vec::new();
+        while self.high_zoom_lru.len() > MAX_HIGH_ZOOM_CARDS {
+            let old_id = self.high_zoom_lru.remove(0);
+            if let Some(card) = self.cards.remove(&(old_id, RasterTier::HighZoom)) {
+                evicted.push(card);
+            }
+        }
+        evicted
+    }
+
+    /// Release excess `HighZoom` card textures from both CPU RAM and GPUI's `MetalAtlas`.
+    pub fn prune_high_zoom(&mut self, window: &mut Window) {
+        for card in self.take_excess_high_zoom() {
+            drop_baked_card(card, window);
+        }
+    }
+
     /// Release all cached GPU textures from GPUI's `MetalAtlas`.
     pub fn clear(&mut self, window: &mut Window) {
         self.plan_hashes.clear();
         self.plans.clear();
+        self.high_zoom_lru.clear();
         for (_, card) in self.cards.drain() {
             drop_baked_card(card, window);
         }
@@ -202,6 +281,7 @@ impl CardTextureCache {
         for dead in dead_ids {
             self.plan_hashes.remove(&dead);
             self.plans.remove(&dead);
+            self.high_zoom_lru.retain(|&id| id != dead);
             for tier in [RasterTier::Standard, RasterTier::HighZoom] {
                 if let Some(card) = self.cards.remove(&(dead, tier)) {
                     drop_baked_card(card, window);
@@ -217,6 +297,7 @@ impl CardTextureCache {
             let needs_rebuild = self.plan_hashes.get(&node.id) != Some(&content_hash);
             if needs_rebuild {
                 self.plans.remove(&node.id);
+                self.high_zoom_lru.retain(|&id| id != node.id);
                 for tier in [RasterTier::Standard, RasterTier::HighZoom] {
                     if let Some(card) = self.cards.remove(&(node.id, tier)) {
                         drop_baked_card(card, window);
@@ -247,6 +328,83 @@ impl CardTextureCache {
             rects.insert(node.id, Rect::new(node.x, node.y, plan.world_w, plan.world_h));
         }
         rects
+    }
+
+    /// Look up an already-baked card surface without rasterizing, updating `HighZoom` LRU order.
+    pub fn get_cached_card(&mut self, id: NodeId, tier: RasterTier) -> Option<&BakedCard> {
+        let key = (id, tier);
+        if !self.cards.contains_key(&key) {
+            return None;
+        }
+        if tier == RasterTier::HighZoom {
+            self.touch_high_zoom(id);
+        }
+        self.cards.get(&key)
+    }
+
+    /// Build a thread-safe [`CardBakeJob`] to rasterize `node` at `HighZoom` off the main thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_high_zoom_job(
+        &mut self,
+        node: &Node,
+        template: &Template,
+        highlight_cache: &HashMap<NodeId, Vec<Vec<CodeSpan>>>,
+        image_dims: &HashMap<String, (u32, u32)>,
+        rotated_image: Option<&Arc<RenderImage>>,
+    ) -> Option<CardBakeJob> {
+        let lang = self.lang;
+        let content_hash = *self
+            .plan_hashes
+            .entry(node.id)
+            .or_insert_with(|| hash_node_visual_content(node, template, image_dims, lang));
+        self.ensure_plan(node, template, highlight_cache, image_dims);
+        let plan = self.plans.get(&node.id)?;
+        let (ops, live_image_slot) = if plan.rotation.abs() > 0.01
+            && let (Some((slot, slot_radius)), Some(img)) = (plan.image_slot, rotated_image)
+        {
+            let mut ops = plan.ops.clone();
+            ops.push(DrawOp::Image {
+                x: slot.x,
+                y: slot.y,
+                w: slot.w,
+                h: slot.h,
+                radius: slot_radius,
+                image: img.clone(),
+            });
+            (ops, None)
+        } else {
+            (plan.ops.clone(), plan.image_slot)
+        };
+        Some(CardBakeJob {
+            node_id: node.id,
+            content_hash,
+            world_w: plan.world_w,
+            world_h: plan.world_h,
+            rotation: plan.rotation,
+            corner_radius: plan.corner_radius,
+            suppress_box_chrome: plan.suppress_box_chrome,
+            live_image_slot,
+            scale: RasterTier::HighZoom.scale(),
+            ops,
+        })
+    }
+
+    /// Insert a background-baked `HighZoom` card if `node_id` still matches `content_hash`.
+    /// Returns `true` when inserted; returns `false` and discards stale work after edits/reloads.
+    pub fn insert_high_zoom_if_fresh(
+        &mut self,
+        node_id: NodeId,
+        content_hash: u64,
+        baked: BakedCard,
+    ) -> bool {
+        if self.plan_hashes.get(&node_id) != Some(&content_hash)
+            || self.cards.contains_key(&(node_id, RasterTier::HighZoom))
+        {
+            return false;
+        }
+        self.cards.insert((node_id, RasterTier::HighZoom), baked);
+        self.touch_high_zoom(node_id);
+        true
     }
 
     /// Look up or lazily bake a card's GPU surface at the requested [`RasterTier`].
@@ -312,6 +470,10 @@ impl CardTextureCache {
                     full,
                 },
             );
+        }
+
+        if tier == RasterTier::HighZoom && self.cards.contains_key(&key) {
+            self.touch_high_zoom(node.id);
         }
 
         self.cards.get(&key)
@@ -2778,5 +2940,99 @@ mod tests {
         assert!(text_ops[1].0.starts_with("重点 查看 指南"));
         assert!(text_ops[1].1.iter().any(|s| s.background.is_some()));
         assert!(text_ops[1].1.iter().any(|s| s.underline));
+    }
+
+    #[test]
+    fn high_zoom_lru_evicts_oldest_cards_while_keeping_standard_cache() {
+        let tpl = Template::beige();
+        let highlights = HashMap::new();
+        let image_dims = HashMap::new();
+        let mut cache = CardTextureCache::new();
+
+        let nodes: Vec<Node> = (0..(MAX_HIGH_ZOOM_CARDS + 3))
+            .map(|i| Node {
+                id: NodeId::new(),
+                x: (i as f32) * 320.0,
+                y: 0.0,
+                w: 280.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::default_slot(),
+                group_id: None,
+                content: NodeContent::Text {
+                    size: crate::model::TextSize::M,
+                    surface: CardSurface::Solid,
+                    align: TextAlign::Left,
+                    markdown: format!("Card {i}"),
+                },
+            })
+            .collect();
+
+        for node in &nodes {
+            assert!(
+                cache
+                    .get_or_bake_card(node, RasterTier::Standard, &tpl, &highlights, &image_dims, None)
+                    .is_some()
+            );
+            assert!(
+                cache
+                    .get_or_bake_card(node, RasterTier::HighZoom, &tpl, &highlights, &image_dims, None)
+                    .is_some()
+            );
+        }
+
+        // Re-touching the very first node promotes it to MRU so it survives eviction.
+        let _ = cache.get_or_bake_card(
+            &nodes[0],
+            RasterTier::HighZoom,
+            &tpl,
+            &highlights,
+            &image_dims,
+            None,
+        );
+        let evicted = cache.take_excess_high_zoom();
+        assert_eq!(evicted.len(), 3);
+        assert_eq!(cache.high_zoom_count(), MAX_HIGH_ZOOM_CARDS);
+        assert!(cache.has_card(nodes[0].id, RasterTier::HighZoom));
+        assert!(!cache.has_card(nodes[1].id, RasterTier::HighZoom));
+        assert!(!cache.has_card(nodes[2].id, RasterTier::HighZoom));
+        assert!(!cache.has_card(nodes[3].id, RasterTier::HighZoom));
+        // Standard (2x) textures remain cached for evicted nodes.
+        assert!(cache.has_card(nodes[1].id, RasterTier::Standard));
+    }
+
+    #[test]
+    fn background_high_zoom_job_inserts_fresh_and_rejects_stale_hash() {
+        let tpl = Template::beige();
+        let highlights = HashMap::new();
+        let image_dims = HashMap::new();
+        let mut cache = CardTextureCache::new();
+        let node = Node {
+            id: NodeId::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 320.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: crate::model::TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
+                markdown: "Async HighZoom card".into(),
+            },
+        };
+
+        let job = cache
+            .prepare_high_zoom_job(&node, &tpl, &highlights, &image_dims, None)
+            .expect("job should be prepared");
+        let hash = job.content_hash;
+        let baked = job.execute().expect("background rasterization should succeed");
+
+        assert!(cache.insert_high_zoom_if_fresh(node.id, hash, baked.clone()));
+        assert!(cache.get_cached_card(node.id, RasterTier::HighZoom).is_some());
+        // Stale hash (e.g. after content edit or theme change) must be discarded cleanly.
+        assert!(!cache.insert_high_zoom_if_fresh(node.id, hash.wrapping_add(1), baked));
     }
 }

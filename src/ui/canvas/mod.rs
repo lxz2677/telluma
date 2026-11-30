@@ -12,7 +12,7 @@ mod playback;
 mod render;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ use super::app_state::{
     ToggleShortcuts, current_lang, current_ui_theme, global_settings, global_ui_theme,
     open_settings_window, refresh_ui_theme, toggle_app_appearance,
 };
-use super::card_cache::{CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
+use super::card_cache::{CardBakeJob, CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::edit_chrome::{
     FloatingToolbarKind, MenuEntry, ToolbarCallbacks, render_empty_canvas_hint,
@@ -99,10 +99,11 @@ use super::thumbnail::render_board_thumbnail_png;
 
 /// Number of dots per side in the pre-baked Retina GPU tile (`12 × 12 = 144` dots per sprite).
 const TILE_DOT_COUNT: u32 = 12;
-/// Texture pixels per dot cell (`12 × 64 = 768 × 768` texture for sharp Retina rendering).
-const TILE_CELL_PX: u32 = 64;
-/// Above this screen-space dot spacing, draw crisp vector quads instead of upscaling the tile.
-const VECTOR_DOT_SPACING_THRESHOLD: f32 = 36.0;
+/// Texture pixels per dot cell (`12 × 96 = 1152 × 1152` texture: stays >= 1:1 Retina crisp up to
+/// the `1.6x` playback framing cap without falling back to 1,000+ per-frame vector quads).
+const TILE_CELL_PX: u32 = 96;
+/// Above this screen-space dot spacing (`~186%` edit zoom), draw crisp vector quads instead of upscaling the tile.
+const VECTOR_DOT_SPACING_THRESHOLD: f32 = 52.0;
 /// Bottom trigger zone height (px) that reveals the playback HUD when the pointer enters.
 const HUD_TRIGGER_BOTTOM_PX: f32 = 54.0;
 /// Duration (seconds) a lightweight bottom status toast stays visible.
@@ -452,6 +453,15 @@ pub struct CanvasView {
     presenter_window: Option<WindowHandle<PresenterView>>,
     /// Set when Light/Dark theme or language changes during playback so Presenter previews refresh.
     presenter_snapshot_dirty: bool,
+    /// Pending background `HighZoom` jobs for currently visible cards (not yet started).
+    high_zoom_queue: VecDeque<CardBakeJob>,
+    /// Node currently being rasterized on the background thread (at most one at a time).
+    high_zoom_active: Option<NodeId>,
+    /// Active single-stream background worker rasterizing `HighZoom` surfaces without blocking UI.
+    _high_zoom_worker: Option<Task<()>>,
+    /// One-shot batch of pre-baked `Standard` textures queued for GPU `MetalAtlas` upload on the
+    /// first painted frame of playback so mid-flight card reveals never stall on texture upload.
+    pending_gpu_prewarm: Vec<Arc<RenderImage>>,
 }
 
 impl CanvasView {
@@ -538,6 +548,10 @@ impl CanvasView {
             play: None,
             presenter_window: None,
             presenter_snapshot_dirty: false,
+            high_zoom_queue: VecDeque::new(),
+            high_zoom_active: None,
+            _high_zoom_worker: None,
+            pending_gpu_prewarm: Vec::new(),
         };
         if let Some(settings_store) = global_settings(cx) {
             let sub = cx.observe(&settings_store, |this, _, cx| {
@@ -570,7 +584,6 @@ impl CanvasView {
                 if mode_changed {
                     let tpl_id = this.store.board().template;
                     this.template = Template::resolve(tpl_id, next_ui.mode);
-                    this.dot_tile = build_dot_grid_tile(this.template.dot_color);
                 }
                 if let Some((field, _)) = &this.title_rename_field {
                     field.update(cx, |f, cx| {
@@ -771,6 +784,81 @@ impl CanvasView {
         self.camera.sample(self.now_secs())
     }
 
+    /// Cancel any queued background `HighZoom` jobs (used on content change, reload, or window close).
+    pub(super) fn clear_high_zoom_jobs(&mut self) {
+        self.high_zoom_queue.clear();
+        self.high_zoom_active = None;
+        self._high_zoom_worker = None;
+    }
+
+    /// Whether `node_id` is already queued or actively rasterizing on the background `HighZoom` worker.
+    pub(super) fn is_high_zoom_pending(&self, node_id: NodeId) -> bool {
+        self.high_zoom_active == Some(node_id)
+            || self.high_zoom_queue.iter().any(|job| job.node_id == node_id)
+    }
+
+    /// Reconcile the pending background `HighZoom` queue with the cards currently visible on screen,
+    /// dropping offscreen unstarted jobs so rapid pans/zooms never waste background CPU or LRU slots.
+    pub(super) fn sync_high_zoom_jobs(
+        &mut self,
+        visible_missing: &[NodeId],
+        new_jobs: Vec<CardBakeJob>,
+        cx: &mut Context<Self>,
+    ) {
+        self.high_zoom_queue
+            .retain(|job| visible_missing.contains(&job.node_id));
+        for job in new_jobs {
+            if !self.is_high_zoom_pending(job.node_id) {
+                self.high_zoom_queue.push_back(job);
+            }
+        }
+        if self._high_zoom_worker.is_some() || self.high_zoom_queue.is_empty() {
+            return;
+        }
+        self._high_zoom_worker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next_job = this
+                    .update(cx, |view, _| {
+                        let job = view.high_zoom_queue.pop_front();
+                        view.high_zoom_active = job.as_ref().map(|j| j.node_id);
+                        job
+                    })
+                    .ok()
+                    .flatten();
+                let Some(job) = next_job else {
+                    let _ = this.update(cx, |view, _| {
+                        view.high_zoom_active = None;
+                        view._high_zoom_worker = None;
+                    });
+                    break;
+                };
+                let node_id = job.node_id;
+                let content_hash = job.content_hash;
+                let baked = cx
+                    .background_executor()
+                    .spawn(async move { job.execute() })
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.high_zoom_active == Some(node_id) {
+                            view.high_zoom_active = None;
+                        }
+                        if let Some(card) = baked
+                            && view
+                                .card_cache
+                                .insert_high_zoom_if_fresh(node_id, content_hash, card)
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn viewport_size2(window: &Window) -> Size2 {
         let vp = window.viewport_size();
         Size2::new(f32::from(vp.width), f32::from(vp.height))
@@ -790,15 +878,20 @@ impl CanvasView {
         let template_changed = self.template.id != desired_tpl_id;
         if template_changed {
             self.template = Template::resolve(desired_tpl_id, self.ui_theme.mode);
-            self.dot_tile = build_dot_grid_tile(self.template.dot_color);
         }
         let theme_changed = self.last_theme_mode != self.template.mode || template_changed;
         if theme_changed {
             self.last_theme_mode = self.template.mode;
+            let old_tile = std::mem::replace(
+                &mut self.dot_tile,
+                build_dot_grid_tile(self.template.dot_color),
+            );
+            let _ = window.drop_image(old_tile);
         }
         let decoded_new = self.sync_decoded_images(cx);
         let rev = self.store.revision();
         if self.caches_rev != rev || decoded_new || lang_changed || theme_changed {
+            self.clear_high_zoom_jobs();
             self.highlight_cache = build_highlight_cache(self.store.board());
             // Per-node content-hash sync: moving cards re-bakes 0 GPU textures!
             self.node_rects_cache = self.card_cache.sync_board(
@@ -1479,8 +1572,8 @@ fn build_dot_grid_tile(color: Hsla) -> Arc<RenderImage> {
     let mut pixels = vec![0u8; (dim * dim * 4) as usize];
 
     let cell_center = TILE_CELL_PX as f32 * 0.5;
-    let dot_radius = 3.0_f32;
-    let aa_width = 1.0_f32;
+    let dot_radius = 4.0_f32;
+    let aa_width = 1.25_f32;
 
     for cy in 0..TILE_CELL_PX {
         let dy = (cy as f32 + 0.5) - cell_center;
