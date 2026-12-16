@@ -4,6 +4,16 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.1.7] - 2026-12-16
+
+### 中文
+- Telluma 正式以 GNU GPL-3.0 协议开源，所有正式安装包与应用内签名自动更新均直接通过 GitHub Releases 分发
+- 优化软件更新体验：自动更新全面切换至 GitHub Releases 直连校验（Ed25519 + SHA-256），彻底移除公测前遗留的访问码配置，设置页与更新日志链接同步指向 GitHub Releases
+
+### English
+- Open-sourced Telluma under GNU GPL-3.0 (`GPL-3.0-or-later`), distributing all official installers and signed in-app updates directly via GitHub Releases
+- Streamlined Software Updates: switched automatic updates to fetch Ed25519 + SHA-256 verified releases directly from GitHub Releases, removed legacy pre-beta access-key handling, and updated Settings and changelog links to point to GitHub Releases
+
 ## [0.1.6] - 2026-11-30
 
 ### 中文
