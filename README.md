@@ -8,13 +8,13 @@ English | [简体中文](README_ZH.md)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-black.svg)](#download--install)
 
-Telluma is designed for technical creators, engineers, and educators who explain complex ideas on screen. Arrange your key points—text cards, images, code blocks, sticky notes, and widgets—on an infinite canvas, connect them with arrows, and step through them live with smooth 120 FPS camera motion that frames each idea as you speak.
+Telluma is designed for technical creators, engineers, and educators who explain complex ideas on screen. Arrange your key points—text cards, images, code blocks, sticky notes, and widgets—on an infinite canvas, connect them with arrows, and step through them live with silky-smooth GPU-accelerated camera motion that frames each idea as you speak.
 
 ---
 
 ## Features
 
-- **Unified Infinite Canvas & 120 FPS Playback**
+- **Unified Infinite Canvas & Smooth Playback**
   - Edit and present on the exact same canvas with Retina CoreText/CoreGraphics card rendering and GPU-accelerated camera zoom.
   - Step-by-step reveal, step revisits, chapter progress bar, hold-`F` overview peek & jump, and free pan/zoom during playback.
 - **Expressive Editing & Multi-Template Themes**

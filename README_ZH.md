@@ -8,13 +8,13 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-black.svg)](#下载与安装)
 
-Telluma 面向科技/AI 视频创作者、工程师与讲师，核心理念是「把一件事讲清楚」：把文字卡片、图片、代码块、便签与小组件摆在无限画布上并用箭头连接，录屏或演讲时按键逐个揭示，镜头以 120 FPS 丝滑飞向当前要点。
+Telluma 面向科技/AI 视频创作者、工程师与讲师，核心理念是「把一件事讲清楚」：把文字卡片、图片、代码块、便签与小组件摆在无限画布上并用箭头连接，录屏或演讲时按键逐个揭示，镜头丝滑飞向当前要点。
 
 ---
 
 ## 核心特性
 
-- **编辑与播放合一的 120 FPS 无限画布**
+- **编辑与播放合一的流畅无限画布**
   - 基于 macOS CoreText/CoreGraphics Retina 离屏烘焙与 GPU 硬件缩放，所见即所得。
   - 支持逐步揭示、步骤复访、顶部章节进度条、短按/长按 `F` 全景浏览与跳转，以及播放态自由缩放漫游。
 - **高表达力编辑与多套同构主题**
