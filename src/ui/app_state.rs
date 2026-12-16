@@ -623,9 +623,9 @@ pub fn init_updater(cx: &mut App) -> Entity<UpdateStore> {
     entity
 }
 
-/// Check `telluma.app/api/updates` for a newer signed release on a background thread.
+/// Check GitHub Releases for a newer signed release on a background thread.
 ///
-/// When `silent` is `true`, network/auth errors quietly fall back to `Idle` so startup never
+/// When `silent` is `true`, network errors quietly fall back to `Idle` so startup never
 /// interrupts offline work.
 pub fn trigger_update_check(silent: bool, cx: &mut App) {
     let Some(store) = global_updater(cx) else {
@@ -639,15 +639,11 @@ pub fn trigger_update_check(silent: bool, cx: &mut App) {
         _ => {}
     }
 
-    let access_key = global_settings(cx)
-        .map(|s| s.read(cx).settings().updates.access_key.trim().to_string())
-        .unwrap_or_default();
-
     if !silent {
         store.update(cx, |s, cx| s.set_state(UpdateUiState::Checking, cx));
     }
 
-    let cfg = UpdateClientConfig::from_runtime(access_key);
+    let cfg = UpdateClientConfig::from_runtime();
     let (tx, rx) = async_channel::bounded::<Result<UpdateCheckOutcome, UpdateError>>(1);
     std::thread::spawn(move || {
         let res = check_for_update(&cfg);
@@ -755,10 +751,6 @@ fn trigger_update_download_internal(silent: bool, cx: &mut App) {
         InstallTarget::MacAppBundle(_) | InstallTarget::DevelopmentBuild => {}
     }
 
-    let access_key = global_settings(cx)
-        .map(|s| s.read(cx).settings().updates.access_key.trim().to_string())
-        .unwrap_or_default();
-
     let total_bytes = available.artifact.size.max(1);
     store.update(cx, |s, cx| {
         s.set_state(
@@ -771,7 +763,7 @@ fn trigger_update_download_internal(silent: bool, cx: &mut App) {
         );
     });
 
-    let cfg = UpdateClientConfig::from_runtime(access_key);
+    let cfg = UpdateClientConfig::from_runtime();
     let staging_parent = updates_staging_base_dir();
     let (tx, rx) = async_channel::unbounded::<DownloadEvent>();
     let available_bg = available.clone();

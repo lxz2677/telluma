@@ -594,7 +594,7 @@ mod tests {
         if !has_native_text_metrics() {
             return;
         }
-        let text = "教程：x.\u{2060}com/\u{2060}RayAlwaysDay1\u{2060}\u{202F}\u{2060}↗";
+        let text = "教程：x.\u{2060}com/\u{2060}telluma_app\u{2060}\u{202F}\u{2060}↗";
         let pill_start = "教程：".len();
         let arrow_start = text.find('↗').unwrap();
         let arrow_end = arrow_start + '↗'.len_utf8();

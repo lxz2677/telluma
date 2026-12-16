@@ -1101,9 +1101,9 @@ mod tests {
     fn shortens_bare_urls_cleanly_for_pill_display() {
         assert_eq!(
             format_bare_url_display(
-                "https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20"
+                "https://x.com/telluma_app/status/1234567890123456789?s=20"
             ),
-            "x.com/RayAlwaysDay1"
+            "x.com/telluma_app"
         );
         assert_eq!(
             format_bare_url_display("https://github.com/zed-industries/zed/pull/12345"),
@@ -1151,16 +1151,16 @@ mod tests {
 
     #[test]
     fn formats_markdown_link_paste_on_selected_text_safely() {
-        let line = "- 自己打单教程";
+        let line = "- 示例教程";
         // Selecting label text inside a bullet wraps cleanly.
         assert_eq!(
-            format_markdown_link_paste(line, 2..line.len(), "https://x.com/RayAlwaysDay1/status/1"),
-            Some("[自己打单教程](https://x.com/RayAlwaysDay1/status/1)".into())
+            format_markdown_link_paste(line, 2..line.len(), "https://x.com/telluma_app/status/1"),
+            Some("[示例教程](https://x.com/telluma_app/status/1)".into())
         );
         // Double-clicking the whole bullet line preserves the `- ` marker outside `[...]`.
         assert_eq!(
             format_markdown_link_paste(line, 0..line.len(), " https://x.com/a "),
-            Some("- [自己打单教程](https://x.com/a)".into())
+            Some("- [示例教程](https://x.com/a)".into())
         );
         // Preserves surrounding whitespace.
         let para = "详见 教程 说明";

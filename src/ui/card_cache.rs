@@ -2865,20 +2865,20 @@ mod tests {
         let tpl = Template::beige();
         let lavender = tpl.card_style(&StyleId::lavender());
         let (plain, spans, links) = build_inline_spans(
-            "自己打单教程：https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20 与 [官网](https://telluma.app)",
+            "演示教程：https://x.com/tellumaapp/status/1234567890123456789?s=20 与 [官网](https://telluma.app)",
             hsla_to_rgba(lavender.body),
             hsla_to_rgba(lavender.link),
             InlineCodeTone::from_style(lavender),
             &tpl,
         );
 
-        assert!(plain.contains("x.\u{2060}com/\u{2060}RayAlwaysDay1"));
-        assert!(!plain.contains("2105476872884924483"));
+        assert!(plain.contains("x.\u{2060}com/\u{2060}tellumaapp"));
+        assert!(!plain.contains("1234567890123456789"));
         assert!(plain.contains("官网\u{2060}\u{200A}↗"));
         assert_eq!(links.len(), 2);
         assert_eq!(
             links[0].1,
-            "https://x.com/RayAlwaysDay1/status/2105476872884924483?a=47AEMtbxmNckZNVmcus&s=20"
+            "https://x.com/tellumaapp/status/1234567890123456789?s=20"
         );
         assert_eq!(links[1].1, "https://telluma.app");
 
@@ -2914,7 +2914,7 @@ mod tests {
                 size: crate::model::TextSize::M,
                 surface: CardSurface::Solid,
                 align: TextAlign::Left,
-                markdown: "# 私信 `@Equifax` 解封三步走\n## ==重点== 查看 [指南](https://telluma.app)"
+                markdown: "# 使用 `@telluma` 快速上手\n## ==重点== 查看 [指南](https://telluma.app)"
                     .into(),
             },
         };
@@ -2933,10 +2933,10 @@ mod tests {
             })
             .collect();
         assert_eq!(text_ops.len(), 2);
-        assert_eq!(text_ops[0].0, "私信 @Equifax 解封三步走");
+        assert_eq!(text_ops[0].0, "使用 @telluma 快速上手");
         assert_eq!(text_ops[0].1.len(), 1);
         assert!(text_ops[0].1[0].background.is_some());
-        assert_eq!(&text_ops[0].0[text_ops[0].1[0].byte_range.clone()], "@Equifax");
+        assert_eq!(&text_ops[0].0[text_ops[0].1[0].byte_range.clone()], "@telluma");
         assert!(text_ops[1].0.starts_with("重点 查看 指南"));
         assert!(text_ops[1].1.iter().any(|s| s.background.is_some()));
         assert!(text_ops[1].1.iter().any(|s| s.underline));

@@ -1743,7 +1743,7 @@ mod tests {
             rotation: 0.0,
             group_id: None,
             content: NodeContent::Text {
-                markdown: "# 私信 `@Equifax` ==解封==\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
+                markdown: "# 使用 `@telluma` ==重点==\n## H2\n### 三级标题\n- 一级项\n  - 二级项\n1. 有序一\n  1. 有序二"
                     .into(),
                 size: TextSize::M,
                 surface: crate::model::CardSurface::Solid,
@@ -1754,7 +1754,7 @@ mod tests {
         board.nodes.push(node);
         board.steps.push(vec![id]);
         let html = export_board_to_html(&board, &AssetStore::new(), &HtmlExportOptions::default());
-        assert!(html.contains(r#"<div class=\"md-h1 md-first\">私信 <code class=\"md-code\">@Equifax<\/code> <mark class=\"md-mark\">解封<\/mark><\/div>"#));
+        assert!(html.contains(r#"<div class=\"md-h1 md-first\">使用 <code class=\"md-code\">@telluma<\/code> <mark class=\"md-mark\">重点<\/mark><\/div>"#));
         assert!(html.contains(r#"<div class=\"md-h3\">三级标题<\/div>"#));
         assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-bullet\">◦<\/span><span class=\"md-li-body\">二级项<\/span><\/div>"#));
         assert!(html.contains(r#"<div class=\"md-li md-li-sub md-list-cont\"><span class=\"md-num\">1<\/span><span class=\"md-li-body\">有序二<\/span><\/div>"#));
