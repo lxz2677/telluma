@@ -311,9 +311,6 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 /// Local software-update preferences persisted in `settings.json` (never stored in `.telluma` boards).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSettings {
-    /// Optional access/license key sent via `Authorization: Bearer <key>` when checking or downloading updates.
-    #[serde(default)]
-    pub access_key: String,
     /// Silently check for updates in the background on launch (at most once every 12 hours).
     #[serde(default = "default_true")]
     pub auto_check: bool,
@@ -328,7 +325,6 @@ pub struct UpdateSettings {
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
-            access_key: String::new(),
             auto_check: true,
             last_checked_epoch_secs: 0,
             last_seen_version: String::new(),
@@ -870,5 +866,16 @@ mod tests {
         let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded.playback.clamped_compact_presenter_size(), (720.0, 240.0));
         assert_eq!(decoded.playback.clamped_presenter_scroll_speed(), 75);
+    }
+
+    #[test]
+    fn update_settings_ignores_legacy_access_key_field() {
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"version":1,"updates":{"access_key":"TLM-OLD","auto_check":false,"last_checked_epoch_secs":42,"last_seen_version":"0.1.6"}}"#,
+        )
+        .expect("legacy settings with access_key should still deserialize");
+        assert!(!legacy.updates.auto_check);
+        assert_eq!(legacy.updates.last_checked_epoch_secs, 42);
+        assert_eq!(legacy.updates.last_seen_version, "0.1.6");
     }
 }

@@ -6,8 +6,8 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      skip_r2_upload:
-        description: 'Skip uploading artifacts to Cloudflare R2 (dry-run / GitHub archive only)'
+      dry_run:
+        description: 'Build, test, and sign artifacts without publishing a GitHub Release'
         required: false
         default: false
         type: boolean
@@ -67,59 +67,56 @@ jobs:
           chmod +x scripts/package-macos.sh
           ./scripts/package-macos.sh
 
-      - name: Upload artifacts atomically to private Cloudflare R2
-        if: ${{ inputs.skip_r2_upload != true }}
+      - name: Generate bilingual GitHub Release notes
         env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
+          VERSION: ${{ steps.meta.outputs.version }}
+          NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE || '' }}
         run: |
-          for var in R2_ACCOUNT_ID R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
-            if [[ -z "${!var}" ]]; then
-              echo "::error::Missing required R2 secret: ${var}"
-              exit 1
-            fi
-          done
+          python3 - <<'PY'
+          import json, os, pathlib
 
-          VERSION="${{ steps.meta.outputs.version }}"
-          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-          DMG_FILE="Telluma-${VERSION}-arm64.dmg"
-          ZIP_FILE="Telluma-${VERSION}-arm64.zip"
+          version = os.environ["VERSION"]
+          notarized = bool(os.environ.get("NOTARY_PROFILE", "").strip())
+          manifest = json.loads(pathlib.Path("dist/latest.json").read_text(encoding="utf-8"))
+          notes_en = manifest.get("notes_en", "").strip()
+          notes_zh = manifest.get("notes_zh", "").strip()
 
-          # Upload binaries and checksums FIRST so clients never observe a latest.json pointing to 404.
-          aws s3 cp "dist/${DMG_FILE}" "s3://${R2_BUCKET}/${DMG_FILE}" \
-            --endpoint-url "${ENDPOINT}" \
-            --content-type "application/octet-stream" \
-            --cache-control "private, max-age=31536000, immutable"
+          lines = []
+          if notes_en:
+              lines.append("## What's New")
+              lines.append(notes_en)
+              lines.append("")
+          if notes_zh:
+              lines.append("## 更新内容")
+              lines.append(notes_zh)
+              lines.append("")
 
-          aws s3 cp "dist/${ZIP_FILE}" "s3://${R2_BUCKET}/${ZIP_FILE}" \
-            --endpoint-url "${ENDPOINT}" \
-            --content-type "application/octet-stream" \
-            --cache-control "private, max-age=31536000, immutable"
+          lines.append("## Installation (macOS Apple Silicon)")
+          lines.append(f"1. Download **`Telluma-{version}-arm64.dmg`** below and drag **Telluma.app** into **Applications**.")
+          if not notarized:
+              lines.append(
+                  "2. This build is currently ad-hoc signed. If macOS Gatekeeper warns on first launch, run once in Terminal:\n"
+                  "   ```bash\n"
+                  "   xattr -cr /Applications/Telluma.app\n"
+                  "   ```"
+              )
+          lines.append("")
+          lines.append(
+              "> Existing Telluma installations also receive signed in-app updates automatically via `latest.json` (verified with Ed25519 + SHA-256)."
+          )
 
-          aws s3 cp "dist/SHA256SUMS.txt" "s3://${R2_BUCKET}/SHA256SUMS-${VERSION}.txt" \
-            --endpoint-url "${ENDPOINT}" \
-            --content-type "text/plain; charset=utf-8" \
-            --cache-control "private, no-store"
+          pathlib.Path("dist/release-notes.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          PY
 
-          # Atomically publish latest.json LAST.
-          aws s3 cp "dist/latest.json" "s3://${R2_BUCKET}/latest.json" \
-            --endpoint-url "${ENDPOINT}" \
-            --content-type "application/json; charset=utf-8" \
-            --cache-control "private, no-store"
-
-          echo "Published Telluma v${VERSION} to R2 bucket ${R2_BUCKET}."
-
-      - name: Archive release artifacts to private GitHub Release
+      - name: Publish GitHub Release
+        if: ${{ inputs.dry_run != true }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Telluma v${{ steps.meta.outputs.version }}
           draft: false
           prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
-          generate_release_notes: true
+          body_path: dist/release-notes.md
           files: |
             dist/Telluma-${{ steps.meta.outputs.version }}-arm64.dmg
             dist/Telluma-${{ steps.meta.outputs.version }}-arm64.zip

@@ -137,27 +137,6 @@ impl Lang {
         }
     }
 
-    pub const fn update_access_key_label(self) -> &'static str {
-        match self {
-            Self::Zh => "访问码",
-            Self::En => "Access Key",
-        }
-    }
-
-    pub const fn update_access_key_placeholder(self) -> &'static str {
-        match self {
-            Self::Zh => "输入访问码或授权码（受限阶段必填）",
-            Self::En => "Enter your access or license key",
-        }
-    }
-
-    pub const fn update_access_key_desc(self) -> &'static str {
-        match self {
-            Self::Zh => "仅保存在本机，用于从 telluma.app 获取签名更新包，不会写入画布文件。",
-            Self::En => "Stored locally only to authenticate signed updates from telluma.app. Never saved into boards.",
-        }
-    }
-
     pub const fn update_auto_check_title(self) -> &'static str {
         match self {
             Self::Zh => "自动更新",
@@ -195,8 +174,8 @@ impl Lang {
 
     pub const fn update_btn_portal(self) -> &'static str {
         match self {
-            Self::Zh => "官网下载页 ↗",
-            Self::En => "Download Page ↗",
+            Self::Zh => "GitHub 发布页 ↗",
+            Self::En => "GitHub Releases ↗",
         }
     }
 
@@ -237,8 +216,8 @@ impl Lang {
 
     pub const fn changelog_web_link(self) -> &'static str {
         match self {
-            Self::Zh => "官网更新日志 ↗",
-            Self::En => "Full Changelog ↗",
+            Self::Zh => "GitHub Releases ↗",
+            Self::En => "GitHub Releases ↗",
         }
     }
 
@@ -307,8 +286,8 @@ impl Lang {
 
     pub const fn update_err_not_writable(self) -> &'static str {
         match self {
-            Self::Zh => "当前应用目录无写入权限，无法原地替换。请前往官网下载页手动下载安装新版。",
-            Self::En => "The current application folder is not writable. Please install the update manually from telluma.app/download.",
+            Self::Zh => "当前应用目录无写入权限，无法原地替换。请前往 GitHub Releases 手动下载安装新版。",
+            Self::En => "The current application folder is not writable. Please install the update manually from GitHub Releases.",
         }
     }
 

@@ -4,7 +4,7 @@
 //! - Semantic version parsing & comparison (`SemVer`)
 //! - Release manifest (`latest.json`) schema & strict filename validation
 //! - Ed25519 canonical signature generation & verification + SHA-256 streaming digest
-//! - HTTPS manifest fetch & archive download via `ureq` (with optional `Authorization: Bearer <key>`)
+//! - HTTPS manifest fetch & archive download via `ureq` (GitHub Releases)
 //! - Cross-platform safe `.zip` extraction (zip-slip defense + Unix executable bit preservation)
 //! - Install-target eligibility inspection (macOS `.app` bundle vs read-only DMG vs dev build)
 //! - `CHANGELOG.md` bilingual release-notes extractor (shared with `examples/release_sign.rs`)
@@ -25,28 +25,44 @@ use uuid::Uuid;
 use crate::engine::storage::{app_support_dir, decode_base64, encode_base64};
 use crate::i18n::Lang;
 
-/// Default update API base URL served by `telluma-web` (`GET /latest.json`, `GET /download/<file>`).
-pub const DEFAULT_UPDATE_BASE_URL: &str = "https://telluma.app/api/updates";
+/// Default GitHub Releases base URL (`GET /latest/download/latest.json`, `GET /download/v<ver>/<file>`).
+pub const DEFAULT_UPDATE_BASE_URL: &str = "https://github.com/lxz2677/telluma/releases";
 
-/// Public web download page URL opened as manual fallback or for first-time installs.
-pub const DEFAULT_DOWNLOAD_PAGE_URL: &str = "https://telluma.app/download";
+/// Public GitHub Releases download page URL opened as manual fallback or for first-time installs.
+pub const DEFAULT_DOWNLOAD_PAGE_URL: &str = "https://github.com/lxz2677/telluma/releases/latest";
 
 /// Direct user support & feedback email address.
 pub const DEFAULT_SUPPORT_EMAIL: &str = "support@telluma.app";
 
-/// Public web changelog page URLs.
-pub const DEFAULT_CHANGELOG_PAGE_URL_EN: &str = "https://telluma.app/changelog";
-pub const DEFAULT_CHANGELOG_PAGE_URL_ZH: &str = "https://telluma.app/zh/changelog";
+/// Public changelog / releases page URLs.
+pub const DEFAULT_CHANGELOG_PAGE_URL_EN: &str = "https://github.com/lxz2677/telluma/releases";
+pub const DEFAULT_CHANGELOG_PAGE_URL_ZH: &str = "https://github.com/lxz2677/telluma/releases";
 
 /// Compile-time embedded `CHANGELOG.md` (single source of truth for offline in-app changelog).
 pub const EMBEDDED_CHANGELOG_MD: &str = include_str!("../../CHANGELOG.md");
 
-/// Localized public changelog URL on `telluma.app`.
+/// Public releases / changelog URL.
 pub fn changelog_page_url(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => DEFAULT_CHANGELOG_PAGE_URL_ZH,
         Lang::En => DEFAULT_CHANGELOG_PAGE_URL_EN,
     }
+}
+
+/// Build the `latest.json` manifest URL under a GitHub Releases-compatible `base_url`.
+pub fn manifest_url(base_url: &str) -> String {
+    format!(
+        "{}/latest/download/latest.json",
+        base_url.trim_end_matches('/')
+    )
+}
+
+/// Build a version-pinned release artifact download URL under a GitHub Releases-compatible `base_url`.
+pub fn artifact_download_url(base_url: &str, version: &SemVer, filename: &str) -> String {
+    format!(
+        "{}/download/v{version}/{filename}",
+        base_url.trim_end_matches('/')
+    )
 }
 
 /// Build a `mailto:` URL pre-filled with the current Telluma version for bug reports / feedback.
@@ -236,7 +252,7 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Top-level `latest.json` release manifest served by `updates.telluma.app`.
+/// Top-level `latest.json` release manifest attached to GitHub Releases.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {
     #[serde(default = "default_manifest_schema")]
@@ -277,9 +293,9 @@ impl UpdateManifest {
 /// One platform-specific signed update artifact inside `latest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformReleaseArtifact {
-    /// Auto-update archive filename in R2 (e.g. `Telluma-0.1.1-arm64.zip`).
+    /// Auto-update archive filename in GitHub Releases (e.g. `Telluma-0.1.7-arm64.zip`).
     pub archive: String,
-    /// Optional first-time installer filename in R2 (e.g. `Telluma-0.1.1-arm64.dmg`).
+    /// Optional first-time installer filename in GitHub Releases (e.g. `Telluma-0.1.7-arm64.dmg`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installer: Option<String>,
     /// Optional installer byte length for web download button display.
@@ -348,21 +364,16 @@ pub struct StagedUpdate {
 #[derive(Debug, Clone)]
 pub struct UpdateClientConfig {
     pub base_url: String,
-    /// Optional access/license key. When non-empty, sent via `Authorization: Bearer <key>`.
-    /// When empty, requests are sent unauthenticated so the server can enforce access control
-    /// during invite-only periods and later allow public updates with zero client changes.
-    pub access_key: String,
     pub public_key_b64: String,
     pub platform_key: String,
     pub current_version: SemVer,
 }
 
 impl UpdateClientConfig {
-    /// Build a live client config from the persisted user `access_key` and compiled defaults.
-    pub fn from_runtime(access_key: impl Into<String>) -> Self {
+    /// Build a live client config from compiled defaults and optional env overrides.
+    pub fn from_runtime() -> Self {
         Self {
             base_url: configured_update_base_url(),
-            access_key: access_key.into().trim().to_string(),
             public_key_b64: configured_update_public_key_b64(),
             platform_key: current_platform_key().to_string(),
             current_version: current_app_version(),
@@ -387,7 +398,6 @@ pub enum InstallTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateError {
     SigningKeyNotConfigured,
-    Unauthorized { had_key: bool },
     NoReleasePublished,
     UnsupportedPlatform(String),
     InvalidVersion(String),
@@ -413,21 +423,7 @@ impl UpdateError {
                 "This build has no release signing public key configured yet.".into()
             }
 
-            (Self::Unauthorized { had_key: false }, Lang::Zh) => {
-                "当前版本需要有效访问码才能获取更新，请在上方输入访问码。".into()
-            }
-            (Self::Unauthorized { had_key: false }, Lang::En) => {
-                "An access key is currently required for updates. Enter your key above.".into()
-            }
-
-            (Self::Unauthorized { had_key: true }, Lang::Zh) => {
-                "访问码无效或已停用，请核对后重试。".into()
-            }
-            (Self::Unauthorized { had_key: true }, Lang::En) => {
-                "Access key is invalid or has been revoked. Please check and try again.".into()
-            }
-
-            (Self::NoReleasePublished, Lang::Zh) => "服务端尚未发布更新清单，请稍后再试。".into(),
+            (Self::NoReleasePublished, Lang::Zh) => "尚未发布更新清单，请稍后再试。".into(),
             (Self::NoReleasePublished, Lang::En) => "No release manifest is published yet.".into(),
 
             (Self::UnsupportedPlatform(p), Lang::Zh) => format!("当前平台暂不支持自动更新（{p}）。"),
@@ -997,28 +993,21 @@ pub fn check_for_update(cfg: &UpdateClientConfig) -> Result<UpdateCheckOutcome, 
     // Fail fast if this build has no valid signing public key embedded.
     parse_verifying_key(&cfg.public_key_b64)?;
 
-    let access_key = cfg.access_key.trim();
-    let had_key = !access_key.is_empty();
-    let url = format!("{}/latest.json", cfg.base_url.trim_end_matches('/'));
+    let url = manifest_url(&cfg.base_url);
     let agent = build_http_agent(Duration::from_secs(20));
-    let mut req = agent
+    let mut resp = agent
         .get(&url)
         .header(
             "User-Agent",
             &user_agent_header(&cfg.current_version, &cfg.platform_key),
         )
-        .header("Accept", "application/json");
-    if had_key {
-        req = req.header("Authorization", &format!("Bearer {access_key}"));
-    }
-    let mut resp = req
+        .header("Accept", "application/json")
         .call()
         .map_err(|e| UpdateError::Network(e.to_string()))?;
 
     let status = resp.status().as_u16();
     match status {
         200 => {}
-        401 | 403 => return Err(UpdateError::Unauthorized { had_key }),
         404 => return Err(UpdateError::NoReleasePublished),
         other => return Err(UpdateError::HttpStatus(other)),
     }
@@ -1091,8 +1080,6 @@ pub fn download_and_stage_update(
     staging_parent: &Path,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<StagedUpdate, UpdateError> {
-    let access_key = cfg.access_key.trim();
-    let had_key = !access_key.is_empty();
     if !is_safe_release_filename(&available.artifact.archive) {
         return Err(UpdateError::InvalidFilename(
             available.artifact.archive.clone(),
@@ -1120,27 +1107,24 @@ pub fn download_and_stage_update(
 
     let result = (|| -> Result<StagedUpdate, UpdateError> {
         let zip_path = staging_root.join(&available.artifact.archive);
-        let url = format!(
-            "{}/download/{}",
-            cfg.base_url.trim_end_matches('/'),
-            available.artifact.archive
+        let url = artifact_download_url(
+            &cfg.base_url,
+            &available.version,
+            &available.artifact.archive,
         );
         let agent = build_http_agent(Duration::from_secs(60));
-        let mut req = agent.get(&url).header(
-            "User-Agent",
-            &user_agent_header(&cfg.current_version, &cfg.platform_key),
-        );
-        if had_key {
-            req = req.header("Authorization", &format!("Bearer {access_key}"));
-        }
-        let resp = req
+        let resp = agent
+            .get(&url)
+            .header(
+                "User-Agent",
+                &user_agent_header(&cfg.current_version, &cfg.platform_key),
+            )
             .call()
             .map_err(|e| UpdateError::Network(e.to_string()))?;
 
         let status = resp.status().as_u16();
         match status {
             200 => {}
-            401 | 403 => return Err(UpdateError::Unauthorized { had_key }),
             404 => return Err(UpdateError::NoReleasePublished),
             other => return Err(UpdateError::HttpStatus(other)),
         }
@@ -1344,6 +1328,23 @@ mod tests {
         let url = support_mailto_url();
         assert!(url.starts_with("mailto:support@telluma.app?subject=Telluma%20v"));
         assert!(url.contains(current_app_version_str()));
+    }
+
+    #[test]
+    fn github_releases_urls_pin_latest_manifest_and_versioned_artifacts() {
+        assert_eq!(
+            manifest_url(DEFAULT_UPDATE_BASE_URL),
+            "https://github.com/lxz2677/telluma/releases/latest/download/latest.json"
+        );
+        assert_eq!(
+            manifest_url("https://github.com/lxz2677/telluma/releases/"),
+            "https://github.com/lxz2677/telluma/releases/latest/download/latest.json"
+        );
+        let v = SemVer::parse("0.1.7").unwrap();
+        assert_eq!(
+            artifact_download_url(DEFAULT_UPDATE_BASE_URL, &v, "Telluma-0.1.7-arm64.zip"),
+            "https://github.com/lxz2677/telluma/releases/download/v0.1.7/Telluma-0.1.7-arm64.zip"
+        );
     }
 
     #[test]
@@ -1634,7 +1635,6 @@ mod tests {
 
         let cfg = UpdateClientConfig {
             base_url: DEFAULT_UPDATE_BASE_URL.into(),
-            access_key: "TLM-TEST".into(),
             public_key_b64: pub_b64,
             platform_key: "macos-aarch64".into(),
             current_version: SemVer::parse("0.1.0").unwrap(),
@@ -1739,50 +1739,33 @@ mod tests {
         })
         .unwrap();
 
-        // Tiny local HTTP mock server verifying Bearer token auth (handles 3 requests).
+        // Tiny local HTTP mock server mimicking GitHub Releases routes (handles 2 requests).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let expected_key = "TLM-TEST-SECRET";
         let manifest_clone = manifest_json.clone();
         let zip_clone = zip_bytes.clone();
         let server = thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
                 let _ = reader.read_line(&mut req_line);
-                let mut auth_header = String::new();
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':')
-                        && k.trim().eq_ignore_ascii_case("authorization")
-                    {
-                        auth_header = v.trim().to_string();
-                    }
                 }
-                if auth_header != format!("Bearer {expected_key}") {
-                    let body = r#"{"error":"invalid_beta_key"}"#;
-                    let resp = format!(
-                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                    continue;
-                }
-                if req_line.starts_with("GET /latest.json ") {
+                if req_line.starts_with("GET /latest/download/latest.json ") {
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         manifest_clone.len(),
                         manifest_clone
                     );
                     let _ = stream.write_all(resp.as_bytes());
-                } else if req_line.starts_with("GET /download/Telluma-0.2.0-arm64.zip ") {
+                } else if req_line.starts_with("GET /download/v0.2.0/Telluma-0.2.0-arm64.zip ") {
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         zip_clone.len()
@@ -1795,23 +1778,9 @@ mod tests {
 
         let base_url = format!("http://{addr}");
 
-        // 1. Wrong access key is rejected with Unauthorized.
-        let bad_cfg = UpdateClientConfig {
-            base_url: base_url.clone(),
-            access_key: "WRONG-KEY".into(),
-            public_key_b64: pub_b64.clone(),
-            platform_key: "macos-aarch64".into(),
-            current_version: SemVer::parse("0.1.0").unwrap(),
-        };
-        assert_eq!(
-            check_for_update(&bad_cfg),
-            Err(UpdateError::Unauthorized { had_key: true })
-        );
-
-        // 2. Valid access key discovers v0.2.0.
+        // 1. Check discovers v0.2.0 and verifies Ed25519 signature.
         let ok_cfg = UpdateClientConfig {
             base_url,
-            access_key: expected_key.into(),
             public_key_b64: pub_b64,
             platform_key: "macos-aarch64".into(),
             current_version: SemVer::parse("0.1.0").unwrap(),
@@ -1822,7 +1791,7 @@ mod tests {
         };
         assert_eq!(available.version.to_string(), "0.2.0");
 
-        // 3. Download, verify SHA-256 + Ed25519, and extract Telluma.app cleanly.
+        // 2. Download, verify SHA-256 + Ed25519, and extract Telluma.app cleanly.
         let staging_parent = tmp.join("staging-base");
         let mut progress_hits = 0usize;
         let staged = download_and_stage_update(&ok_cfg, &available, &staging_parent, |_, _| {

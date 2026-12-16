@@ -2,6 +2,10 @@
 name = "telluma"
 version = "0.1.6"
 edition = "2024"
+description = "An infinite canvas presentation & storytelling app for macOS built with Rust and GPUI."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/lxz2677/telluma"
+readme = "README.md"
 
 [[bin]]
 name = "Telluma"
