@@ -27,6 +27,7 @@ pub use settings::{
 };
 pub use types::{
     AppearancePreference, BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame, ShapeKind,
-    Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode, extract_first_number,
-    format_bar_lines, format_bar_number, next_micro_tilt, parse_bar_lines, stat_value_font_size,
+    Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode, VideoFrame, VideoPlayback,
+    extract_first_number, format_bar_lines, format_bar_number, next_micro_tilt, parse_bar_lines,
+    stat_value_font_size,
 };

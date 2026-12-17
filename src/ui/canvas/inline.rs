@@ -85,6 +85,7 @@ impl CanvasView {
             return;
         }
         self.commit_title_rename(window, cx);
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.commit_order_edit(window, cx);
         self.active_menu = None;
@@ -264,6 +265,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         self.search = None;
@@ -628,6 +630,62 @@ impl CanvasView {
                     focus,
                 )
             }
+            NodeContent::Video {
+                asset,
+                frame,
+                markdown,
+                ..
+            } => {
+                if *frame == VideoFrame::Seamless {
+                    self.store.cancel_edit();
+                    if asset.is_none() {
+                        self.pick_video_for_node(nid, window, cx);
+                    } else {
+                        self.toggle_edit_video_preview(nid, cx);
+                    }
+                    return;
+                }
+                let Some((inner_w_world, md_theme)) =
+                    markdown_card_metrics(&node, s, &self.template)
+                else {
+                    self.store.cancel_edit();
+                    return;
+                };
+                let style = self.template.card_style(&node.style);
+                let is_dark = style.bg.l < 0.35 || style.id.as_str() == StyleId::ACCENT_ID;
+                let lang = current_lang(cx);
+                let md_field = cx.new(|cx| {
+                    TextField::new(
+                        markdown.clone(),
+                        make_inline_field_config(
+                            lang.placeholder_video_caption(),
+                            true,
+                            EnterMode::Newline,
+                            None,
+                            sans,
+                            md_theme.body_size_px,
+                            FontWeight::MEDIUM,
+                            md_theme.body_line_height,
+                            md_theme.body_color,
+                            is_dark,
+                            accent,
+                            Some(inner_w_world * s),
+                            Some(md_theme),
+                        ),
+                        cx,
+                    )
+                });
+                let sub = self.subscribe_simple_field(&md_field, false, None, window, cx);
+                let focus = md_field.clone();
+                (
+                    InlineEditFields::MarkdownCard {
+                        node_id: nid,
+                        markdown: md_field,
+                    },
+                    vec![sub],
+                    focus,
+                )
+            }
         };
 
         let fh = focus_target.read(cx).focus_handle(cx);
@@ -654,6 +712,7 @@ impl CanvasView {
         ) {
             return;
         }
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         self.search = None;
@@ -753,6 +812,7 @@ impl CanvasView {
         let Some(edge) = self.store.board().edge(eid).cloned() else {
             return;
         };
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         self.search = None;

@@ -462,10 +462,17 @@ fn build_snapshot_ops(
         };
         let mut plan = plan_card_ops(node, template, code_lines.as_deref(), image_dims, Lang::Zh);
 
-        // Embed real user photo bytes for `Image` cards so screenshots/Polaroids appear genuinely!
-        if let NodeContent::Image {
-            asset: Some(key), ..
-        } = &node.content
+        // Embed real user photo bytes for `Image` cards and poster PNG bytes for `Video` cards.
+        let media_asset_key = match &node.content {
+            NodeContent::Image {
+                asset: Some(key), ..
+            }
+            | NodeContent::Video {
+                poster: Some(key), ..
+            } => Some(key.as_str()),
+            _ => None,
+        };
+        if let Some(key) = media_asset_key
             && let (Some((slot, slot_r)), Some(raw)) = (plan.image_slot, assets.get(key))
         {
             plan.ops.push(DrawOp::EncodedImage {
@@ -766,5 +773,76 @@ mod tests {
         let png = render_board_thumbnail_png(&board, &rects, &edges, &assets, &Template::beige())
             .expect("HD Retina PNG cover");
         assert_eq!(sniff_image_dimensions(&png), Some((1200, 750)));
+    }
+
+    #[test]
+    fn thumbnail_renders_video_poster_for_seamless_and_window_frames() {
+        use image::{ImageFormat, Rgba as Px, RgbaImage};
+        use std::io::Cursor;
+
+        let mut poster_img = RgbaImage::from_pixel(320, 180, Px([32, 140, 220, 255]));
+        poster_img.put_pixel(10, 10, Px([240, 80, 40, 255]));
+        let mut poster_png = Vec::new();
+        poster_img
+            .write_to(&mut Cursor::new(&mut poster_png), ImageFormat::Png)
+            .unwrap();
+
+        let mut assets = AssetStore::new();
+        let poster_key = assets.insert_bytes(poster_png, "png");
+        let video_key = assets.insert_bytes(vec![0u8; 32], "mp4");
+
+        let mut board = Board::empty(TemplateId::Beige);
+        let n1 = NodeId::from_u128(101);
+        let n2 = NodeId::from_u128(102);
+        board.nodes.push(Node {
+            id: n1,
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(video_key.clone()),
+                poster: Some(poster_key.clone()),
+                duration_ms: 6_000,
+                frame: crate::model::VideoFrame::Seamless,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+        });
+        board.nodes.push(Node {
+            id: n2,
+            x: 620.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: -2.5,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(video_key),
+                poster: Some(poster_key),
+                duration_ms: 8_500,
+                frame: crate::model::VideoFrame::Window,
+                playback: crate::model::VideoPlayback::Loop,
+                muted: false,
+                markdown: "# Screen Demo".into(),
+            },
+        });
+        board.steps = vec![vec![n1], vec![n2]];
+
+        let preview = render_board_preview_png(
+            &board,
+            &assets,
+            &Template::beige(),
+            PreviewMode::Overview,
+            1280,
+        )
+        .expect("video overview preview");
+        assert!(preview.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(preview.width, 1280);
     }
 }

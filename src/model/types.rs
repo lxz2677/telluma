@@ -177,7 +177,7 @@ pub enum CardSurface {
     Outline,
     /// Frameless bare typography floating directly on the canvas (no card box, no focus ring).
     Plain,
-    /// Soft tinted callout strip with a 4px left accent bar for takeaways and conclusions.
+    /// Soft matte tinted highlight card for takeaways and conclusions (no border or focus ring).
     Callout,
 }
 
@@ -200,7 +200,7 @@ impl CardSurface {
         match self {
             Self::Solid | Self::Outline => (preset_pad, preset_pad, preset_pad),
             Self::Plain => (8.0, 8.0, 6.0),
-            Self::Callout => (preset_pad + 6.0, preset_pad, (preset_pad * 0.72).max(16.0)),
+            Self::Callout => (preset_pad, preset_pad, (preset_pad * 0.78).max(18.0)),
         }
     }
 }
@@ -282,6 +282,106 @@ impl ImageFrame {
                 6.0,
                 2.0,
             ),
+        }
+    }
+}
+
+/// Visual frame style for video cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoFrame {
+    /// Borderless canvas fusion — zero card box, zero shadow, zero focus ring (default).
+    #[default]
+    Seamless,
+    /// Standard rounded card box with optional Markdown caption below.
+    Card,
+    /// macOS 3-dot window header frame, ideal for screen recordings.
+    Window,
+}
+
+impl VideoFrame {
+    /// Height of the macOS-style minimal window title bar in world pixels.
+    pub const WINDOW_HEADER_H: f32 = ImageFrame::WINDOW_HEADER_H;
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Seamless)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Seamless => "seamless",
+            Self::Card => "card",
+            Self::Window => "window",
+        }
+    }
+
+    /// Cycle frame style: `Seamless -> Card -> Window -> Seamless`.
+    pub const fn next_cycle(self) -> Self {
+        match self {
+            Self::Seamless => Self::Card,
+            Self::Card => Self::Window,
+            Self::Window => Self::Seamless,
+        }
+    }
+
+    /// Resolve `(pad_x, top_offset, bottom_pad, outer_radius, video_radius)` in world pixels
+    /// given the template's base `image_metrics.padding`, `style.radius`, and `image_metrics.image_radius`,
+    /// plus whether a Markdown caption is present (only rendered in `Card` / `Window` frames).
+    pub fn geometry(
+        self,
+        base_pad: f32,
+        base_outer_radius: f32,
+        base_media_radius: f32,
+        has_caption: bool,
+    ) -> (f32, f32, f32, f32, f32) {
+        match self {
+            Self::Seamless => (0.0, 0.0, 0.0, 0.0, 0.0),
+            Self::Card => (
+                base_pad,
+                base_pad,
+                base_pad,
+                base_outer_radius,
+                base_media_radius,
+            ),
+            Self::Window => (
+                10.0,
+                Self::WINDOW_HEADER_H + 10.0,
+                if has_caption { 14.0 } else { 10.0 },
+                base_outer_radius.min(12.0),
+                6.0,
+            ),
+        }
+    }
+}
+
+/// Playback behavior for video cards when revealed in play mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoPlayback {
+    /// Plays once from frame 0 and holds on the final frame (default).
+    #[default]
+    Hold,
+    /// Seamless loop while step is active.
+    Loop,
+}
+
+impl VideoPlayback {
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Hold)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Loop => "loop",
+        }
+    }
+
+    /// Toggle between `Hold` and `Loop`.
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Hold => Self::Loop,
+            Self::Loop => Self::Hold,
         }
     }
 }
@@ -532,5 +632,51 @@ mod tests {
         let formatted = format_bar_lines(&items);
         let reparsed = parse_bar_lines(&formatted);
         assert_eq!(reparsed, items);
+    }
+
+    #[test]
+    fn video_frame_and_playback_helpers_and_serde() {
+        assert_eq!(VideoFrame::default(), VideoFrame::Seamless);
+        assert!(VideoFrame::Seamless.is_default());
+        assert!(!VideoFrame::Card.is_default());
+        assert!(!VideoFrame::Window.is_default());
+        assert_eq!(VideoFrame::Seamless.as_str(), "seamless");
+        assert_eq!(VideoFrame::Card.as_str(), "card");
+        assert_eq!(VideoFrame::Window.as_str(), "window");
+        assert_eq!(VideoFrame::Seamless.next_cycle(), VideoFrame::Card);
+        assert_eq!(VideoFrame::Card.next_cycle(), VideoFrame::Window);
+        assert_eq!(VideoFrame::Window.next_cycle(), VideoFrame::Seamless);
+
+        assert_eq!(VideoFrame::Seamless.geometry(14.0, 14.0, 10.0, true), (0.0, 0.0, 0.0, 0.0, 0.0));
+        assert_eq!(VideoFrame::Card.geometry(14.0, 14.0, 10.0, false), (14.0, 14.0, 14.0, 14.0, 10.0));
+        assert_eq!(
+            VideoFrame::Window.geometry(14.0, 16.0, 10.0, true),
+            (10.0, VideoFrame::WINDOW_HEADER_H + 10.0, 14.0, 12.0, 6.0)
+        );
+
+        assert_eq!(VideoPlayback::default(), VideoPlayback::Hold);
+        assert!(VideoPlayback::Hold.is_default());
+        assert!(!VideoPlayback::Loop.is_default());
+        assert_eq!(VideoPlayback::Hold.as_str(), "hold");
+        assert_eq!(VideoPlayback::Loop.as_str(), "loop");
+        assert_eq!(VideoPlayback::Hold.toggle(), VideoPlayback::Loop);
+        assert_eq!(VideoPlayback::Loop.toggle(), VideoPlayback::Hold);
+
+        assert_eq!(
+            serde_json::to_string(&VideoFrame::Window).unwrap(),
+            "\"window\""
+        );
+        assert_eq!(
+            serde_json::from_str::<VideoFrame>("\"seamless\"").unwrap(),
+            VideoFrame::Seamless
+        );
+        assert_eq!(
+            serde_json::to_string(&VideoPlayback::Loop).unwrap(),
+            "\"loop\""
+        );
+        assert_eq!(
+            serde_json::from_str::<VideoPlayback>("\"hold\"").unwrap(),
+            VideoPlayback::Hold
+        );
     }
 }

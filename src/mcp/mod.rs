@@ -40,16 +40,15 @@ use crate::engine::{
     AssetStore, HtmlExportOptions, LayoutAnchors, LayoutMode, Rect, StepArrange, StepDirection,
     StepLayoutSpec, apply_layout, compute_edges, default_node_width_with_image,
     display_name_from_path, drafts_dir, encode_base64, ensure_html_extension,
-    ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps, load_archive,
-    min_node_height_floor, save_archive, settings_file_path, sniff_image_dimensions,
-    write_board_html,
+    ensure_telluma_extension, estimate_node_height, infer_existing_frame_wraps,
+    is_supported_video_path, load_archive, min_node_height_floor, recommended_video_card_width,
+    save_archive, settings_file_path, sniff_image_dimensions, write_board_html,
 };
 use crate::model::{
     AppSettings, BOARD_VERSION, BarItem, Board, CanvasSignature, CardSurface, Chapter, ChapterId,
-    CodeLang,
-    Edge, EdgeId, FreeContent, FreeElement, FreeId, ImageFrame, MarkdownBlock, Node, NodeContent,
-    NodeId, ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode,
-    parse_card_markdown,
+    CodeLang, Edge, EdgeId, FreeContent, FreeElement, FreeId, ImageFrame, MarkdownBlock, Node,
+    NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode,
+    VideoFrame, VideoPlayback, parse_card_markdown,
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
@@ -1062,5 +1061,443 @@ mod tests {
             assert!(prompt.contains("npx skills add lxz2677/telluma-skills -g"));
             assert!(prompt.len() < 1000, "bootstrap prompt should stay concise");
         }
+    }
+
+    #[test]
+    fn mcp_list_templates_exposes_exact_design_tokens_and_video_capabilities() {
+        let caps = call_tool_json("list_templates", json!({}));
+
+        // Video capabilities exposed top-level and inside node_kinds
+        let node_kinds = caps["node_kinds"].as_array().unwrap();
+        assert!(
+            node_kinds.iter().any(|k| k["kind"] == "video"),
+            "node_kinds must expose video"
+        );
+        assert_eq!(caps["video_frames"], json!(["seamless", "card", "window"]));
+        assert_eq!(caps["video_playbacks"], json!(["hold", "loop"]));
+
+        // Exact design tokens for every built-in template (Light & Dark)
+        let templates = caps["templates"].as_array().unwrap();
+        assert_eq!(templates.len(), 3);
+
+        let beige = templates.iter().find(|t| t["id"] == "beige").unwrap();
+        let beige_light = &beige["themes"]["light"];
+        let beige_dark = &beige["themes"]["dark"];
+        assert_eq!(beige_light["canvas_bg"], "#FAF9F5");
+        assert_eq!(beige_light["highlight"], "#CC785C");
+        assert_eq!(beige_light["edge"], "#CC785C");
+        assert!(
+            beige_light["dot_color"]
+                .as_str()
+                .unwrap()
+                .starts_with("rgba(")
+        );
+        let beige_light_styles = beige_light["card_styles"].as_array().unwrap();
+        assert_eq!(beige_light_styles.len(), 9);
+        let beige_accent = beige_light_styles
+            .iter()
+            .find(|s| s["id"] == "accent")
+            .unwrap();
+        assert_eq!(beige_accent["bg"], "#B85C3F");
+        assert_eq!(beige_accent["focus_ring"], "#B85C3F");
+        assert_eq!(beige_accent["radius"], 16.0);
+        let beige_default = beige_light_styles
+            .iter()
+            .find(|s| s["id"] == "default")
+            .unwrap();
+        assert_eq!(beige_default["border"], "#E6DFD8");
+        assert_eq!(beige_light["code_theme"]["outer_bg"], "#181715");
+        assert_eq!(beige_light["code_theme"]["code_bg"], "#1F1E1B");
+        assert_eq!(beige_light["code_theme"]["keyword"], "#E8A55A");
+        assert_eq!(beige_light["code_theme"]["string"], "#5DB8A6");
+        assert_eq!(beige_light["code_theme"]["function"], "#E8B4A0");
+        assert_eq!(beige_light["code_theme"]["property"], "#9BC4E2");
+        assert_eq!(beige_light["code_theme"]["number"], "#E08E79");
+
+        // Dark variant & other built-in templates dynamically match Template::resolve
+        assert_eq!(beige_dark["canvas_bg"], "#171614");
+        for id in TemplateId::ALL {
+            let tpl_json = templates.iter().find(|t| t["id"] == id.as_str()).unwrap();
+            for (mode_key, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                let expected = Template::resolve(id, mode);
+                let theme_obj = &tpl_json["themes"][mode_key];
+                assert_eq!(theme_obj["canvas_bg"], hsla_to_css(expected.canvas_bg));
+                assert_eq!(theme_obj["dot_color"], hsla_to_css(expected.dot_color));
+                assert_eq!(theme_obj["highlight"], hsla_to_css(expected.highlight));
+                assert_eq!(theme_obj["edge"], hsla_to_css(expected.edge));
+                assert_eq!(theme_obj["card_styles"].as_array().unwrap().len(), 9);
+                assert_eq!(
+                    theme_obj["code_theme"]["outer_bg"],
+                    hsla_to_css(expected.code_theme.outer_bg)
+                );
+            }
+        }
+
+        // tools/list schema exposes video kind and video fields
+        let list = call_mcp("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let create_schema = tools.iter().find(|t| t["name"] == "create_board").unwrap();
+        let node_props = &create_schema["inputSchema"]["properties"]["nodes"]["items"]["properties"];
+        assert!(
+            node_props["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "video")
+        );
+        assert!(node_props["video_path"].is_object());
+        assert_eq!(node_props["playback"]["enum"], json!(["hold", "loop"]));
+        assert_eq!(node_props["muted"]["type"], "boolean");
+    }
+
+    #[test]
+    fn mcp_video_validation_and_placeholder_lifecycle() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-vid-val-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("video-val.telluma");
+
+        // 1. Missing video file fails cleanly
+        let bad_missing = call_mcp(
+            "tools/call",
+            json!({
+                "name": "create_board",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "nodes": [{ "key": "v", "kind": "video", "video_path": tmp_dir.join("nope.mp4").to_string_lossy() }]
+                }
+            }),
+        );
+        assert_eq!(bad_missing["result"]["isError"], true);
+
+        // 2. Unsupported extension fails cleanly
+        let bad_ext_file = tmp_dir.join("clip.avi");
+        fs::write(&bad_ext_file, b"not a video").unwrap();
+        let bad_ext = call_mcp(
+            "tools/call",
+            json!({
+                "name": "create_board",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "nodes": [{ "key": "v", "kind": "video", "video_path": bad_ext_file.to_string_lossy() }]
+                }
+            }),
+        );
+        assert_eq!(bad_ext["result"]["isError"], true);
+
+        // 3. Invalid frame for video fails cleanly
+        let bad_frame = call_mcp(
+            "tools/call",
+            json!({
+                "name": "create_board",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "nodes": [{ "key": "v", "kind": "video", "frame": "polaroid" }]
+                }
+            }),
+        );
+        assert_eq!(bad_frame["result"]["isError"], true);
+
+        // 4. Placeholder video node creates, inspects, and updates cleanly
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "nodes": [
+                    { "key": "t", "kind": "text", "markdown": "# Intro" },
+                    { "key": "v", "kind": "video" }
+                ]
+            }),
+        );
+        let text_id = created["key_to_id"]["t"].as_str().unwrap().to_string();
+        let vid_id = created["key_to_id"]["v"].as_str().unwrap().to_string();
+
+        let inspected = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        let v_node = &inspected["nodes"][1];
+        assert_eq!(v_node["kind"], "video");
+        assert_eq!(v_node["frame"], "seamless");
+        assert_eq!(v_node["playback"], "hold");
+        assert_eq!(v_node["muted"], true);
+        assert_eq!(v_node["duration_ms"], 0);
+        assert_eq!(v_node["has_asset"], false);
+        assert_eq!(v_node["has_poster"], false);
+        assert_eq!(v_node["w"], 560.0);
+        let seamless_h = v_node["h"].as_f64().unwrap();
+        assert!(seamless_h >= 300.0);
+
+        // Passing video_path on a non-video node fails cleanly
+        let bad_non_video = call_mcp(
+            "tools/call",
+            json!({
+                "name": "edit_board",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "update_nodes": [{ "id": text_id, "playback": "loop" }]
+                }
+            }),
+        );
+        assert_eq!(bad_non_video["result"]["isError"], true);
+
+        // Switching frame to window + caption increases measured height
+        let _ = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "update_nodes": [{
+                    "id": vid_id,
+                    "frame": "window",
+                    "playback": "loop",
+                    "muted": false,
+                    "markdown": "# 动态演示\n窗口标题栏与底部说明"
+                }]
+            }),
+        );
+        let full = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        let v_after = &full["nodes"][1];
+        assert_eq!(v_after["frame"], "window");
+        assert_eq!(v_after["playback"], "loop");
+        assert_eq!(v_after["muted"], false);
+        assert_eq!(v_after["markdown"], "# 动态演示\n窗口标题栏与底部说明");
+        assert!(
+            v_after["h"].as_f64().unwrap() > seamless_h + 40.0,
+            "window header + caption must increase measured video card height"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_video_end_to_end_with_real_remotion_mp4() {
+        let mp4_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/guide/attention-zh.mp4");
+        assert!(
+            mp4_path.is_file(),
+            "bundled guide video fixture must exist: {}",
+            mp4_path.display()
+        );
+
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-vid-e2e-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("remotion-video.telluma");
+
+        // 1. create_board with real Remotion MP4 (omitting w so recommended_video_card_width runs)
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "template": "beige",
+                "layout": "story_map",
+                "nodes": [
+                    {
+                        "key": "intro",
+                        "kind": "text",
+                        "size": "l",
+                        "style": "soft",
+                        "markdown": "# Transformer 注意力机制\n动态原理演示"
+                    },
+                    {
+                        "key": "anim",
+                        "kind": "video",
+                        "video_path": mp4_path.to_string_lossy(),
+                        "frame": "seamless",
+                        "playback": "hold",
+                        "muted": true
+                    },
+                    {
+                        "key": "takeaway",
+                        "kind": "text",
+                        "surface": "callout",
+                        "style": "accent",
+                        "markdown": "# 核心直觉\n每个 Token 按相关性动态加权聚合上下文"
+                    }
+                ],
+                "edges": [
+                    { "from": "intro", "to": "anim", "label": "演进" },
+                    { "from": "anim", "to": "takeaway", "label": "结论" }
+                ],
+                "steps": [["intro"], ["anim"], ["takeaway"]]
+            }),
+        );
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["node_count"], 3);
+        let anim_id = created["key_to_id"]["anim"].as_str().unwrap().to_string();
+
+        // 2. inspect_board (compact + full)
+        let compact = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy() }),
+        );
+        let c_nodes = compact["nodes"].as_array().unwrap();
+        let c_anim = &c_nodes[1];
+        assert_eq!(c_anim["kind"], "video");
+        assert_eq!(c_anim["frame"], "seamless");
+        assert_eq!(c_anim["playback"], "hold");
+        assert_eq!(c_anim["muted"], true);
+        assert!(c_anim["duration_ms"].as_u64().unwrap() > 500);
+        assert_eq!(c_anim["has_asset"], true);
+        assert_eq!(c_anim["has_poster"], true);
+        assert!(c_anim.get("markdown").is_none());
+        let anim_w = c_anim["w"].as_f64().unwrap();
+        let anim_h_seamless = c_anim["h"].as_f64().unwrap();
+        assert_eq!(anim_w, 560.0);
+        assert!(anim_h_seamless > 200.0 && anim_h_seamless < 500.0);
+
+        // Verify zero overlap across all nodes
+        let rects: Vec<Rect> = c_nodes
+            .iter()
+            .map(|n| {
+                Rect::new(
+                    n["x"].as_f64().unwrap() as f32,
+                    n["y"].as_f64().unwrap() as f32,
+                    n["w"].as_f64().unwrap() as f32,
+                    n["h"].as_f64().unwrap() as f32,
+                )
+            })
+            .collect();
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                assert!(
+                    !rects[i].intersects(rects[j]),
+                    "story_map placed overlapping nodes: {:?} vs {:?}",
+                    rects[i],
+                    rects[j]
+                );
+            }
+        }
+
+        // 3. edit_board: update frame/playback/caption/rotation + add second card with same MP4 (SHA-256 dedup) + relayout
+        let edited = call_tool_json(
+            "edit_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "update_nodes": [{
+                    "id": anim_id,
+                    "frame": "window",
+                    "playback": "loop",
+                    "muted": false,
+                    "rotation": -1.5,
+                    "markdown": "# Attention 权重弧线\n95% 末帧即完整终态"
+                }],
+                "add_nodes": [{
+                    "key": "anim_copy",
+                    "kind": "video",
+                    "video_path": mp4_path.to_string_lossy(),
+                    "frame": "card",
+                    "markdown": "# 卡片外框模式"
+                }],
+                "relayout": "chapter_map"
+            }),
+        );
+        assert_eq!(edited["node_count"], 4);
+
+        let full = call_tool_json(
+            "inspect_board",
+            json!({ "path": board_path.to_string_lossy(), "include_full_content": true }),
+        );
+        let f_nodes = full["nodes"].as_array().unwrap();
+        let f_anim = &f_nodes[1];
+        let f_copy = &f_nodes[3];
+        assert_eq!(f_anim["frame"], "window");
+        assert_eq!(f_anim["playback"], "loop");
+        assert_eq!(f_anim["muted"], false);
+        assert_eq!(f_anim["rotation"], -1.5);
+        assert_eq!(f_anim["markdown"], "# Attention 权重弧线\n95% 末帧即完整终态");
+        assert!(f_anim["asset"].as_str().unwrap().starts_with("assets/"));
+        assert!(f_anim["poster"].as_str().unwrap().starts_with("assets/"));
+        // SHA-256 deduplication ensures both video nodes share the exact same asset & poster keys
+        assert_eq!(f_anim["asset"], f_copy["asset"]);
+        assert_eq!(f_anim["poster"], f_copy["poster"]);
+        assert!(
+            f_anim["h"].as_f64().unwrap() > anim_h_seamless + 40.0,
+            "window frame + caption must enlarge measured height"
+        );
+
+        // Zero overlap after chapter_map relayout
+        let rects_after: Vec<Rect> = f_nodes
+            .iter()
+            .map(|n| {
+                Rect::new(
+                    n["x"].as_f64().unwrap() as f32,
+                    n["y"].as_f64().unwrap() as f32,
+                    n["w"].as_f64().unwrap() as f32,
+                    n["h"].as_f64().unwrap() as f32,
+                )
+            })
+            .collect();
+        for i in 0..rects_after.len() {
+            for j in (i + 1)..rects_after.len() {
+                assert!(
+                    !rects_after[i].intersects(rects_after[j]),
+                    "chapter_map placed overlapping nodes: {:?} vs {:?}",
+                    rects_after[i],
+                    rects_after[j]
+                );
+            }
+        }
+
+        // 4. render_preview: overview (light) and step (dark) both render crisp PNGs with posters
+        let ov_png_path = tmp_dir.join("preview-overview-light.png");
+        let ov = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "overview",
+                    "theme_mode": "light",
+                    "output_path": ov_png_path.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(ov["result"]["isError"], false);
+        assert_eq!(ov["result"]["content"][1]["mimeType"], "image/png");
+        assert_eq!(
+            sniff_image_dimensions(&fs::read(&ov_png_path).unwrap()),
+            Some((1280, 800))
+        );
+
+        let st_png_path = tmp_dir.join("preview-step1-dark.png");
+        let st = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "step",
+                    "step_index": 1,
+                    "theme_mode": "dark",
+                    "output_path": st_png_path.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(st["result"]["isError"], false);
+        assert_eq!(st["result"]["content"][1]["mimeType"], "image/png");
+        assert_eq!(
+            sniff_image_dimensions(&fs::read(&st_png_path).unwrap()),
+            Some((1280, 720))
+        );
+
+        // 5. export_html embeds MP4 + poster data URIs and video markup
+        let html_path = tmp_dir.join("remotion-video.html");
+        let exported = call_tool_json(
+            "export_html",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "output_path": html_path.to_string_lossy(),
+                "include_signature": false
+            }),
+        );
+        assert_eq!(exported["ok"], true);
+        let html = fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("<video"));
+        assert!(html.contains("data:video/mp4;base64,"));
+        assert!(html.contains("data:image/png;base64,"));
+        assert!(html.contains("Attention 权重弧线"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

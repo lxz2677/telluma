@@ -125,6 +125,7 @@ pub enum EditTool {
     Select,
     Text,
     Image,
+    Video,
     Code,
     Sticky,
     Stat,
@@ -141,9 +142,9 @@ impl EditTool {
         !matches!(self, Self::Select)
     }
 
-    /// Whether this tool is one of the compact atomic mini-cards tucked under `+`.
+    /// Whether this tool is one of the compact cards tucked under `+`.
     pub const fn is_widget_tool(self) -> bool {
-        matches!(self, Self::Stat | Self::Bar | Self::Stamp)
+        matches!(self, Self::Video | Self::Stat | Self::Bar | Self::Stamp)
     }
 }
 
@@ -1037,5 +1038,54 @@ mod tests {
             .collect();
         assert!(!node_ranks.is_empty());
         assert!(node_ranks.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn video_factory_and_path_detection_follow_spec() {
+        use std::path::Path;
+
+        assert!(is_supported_video_extension("mp4"));
+        assert!(is_supported_video_extension(".MOV"));
+        assert!(is_supported_video_extension("m4v"));
+        assert!(!is_supported_video_extension("webm"));
+        assert!(!is_supported_video_extension("png"));
+
+        assert!(is_supported_video_path(Path::new("/tmp/demo.mp4")));
+        assert!(is_supported_video_path(Path::new("/tmp/screen.MOV")));
+        assert!(is_supported_video_path(Path::new("/tmp/clip.m4v")));
+        assert!(!is_supported_video_path(Path::new("/tmp/photo.png")));
+        assert!(!is_supported_video_path(Path::new("/tmp/noext")));
+
+        let anchor = Point2::new(400.0, 300.0);
+        let node = default_video_node(anchor, true);
+        assert_eq!(node.w, 560.0);
+        assert_eq!(node.min_h, 0.0);
+        assert!(matches!(
+            node.content,
+            NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: crate::model::VideoFrame::Seamless,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                ref markdown,
+            } if markdown.is_empty()
+        ));
+
+        let via_tool = default_node_for_tool(EditTool::Video, anchor, false).unwrap();
+        assert_eq!(via_tool.w, 560.0);
+        assert!(matches!(via_tool.content, NodeContent::Video { .. }));
+        assert!(EditTool::Video.is_widget_tool());
+
+        assert_eq!(recommended_video_card_width(1920, 1080), 560.0);
+        assert_eq!(recommended_video_card_width(1080, 1080), 560.0);
+        assert_eq!(recommended_video_card_width(1080, 1920), 270.0);
+        assert_eq!(recommended_video_card_width(0, 0), 560.0);
+
+        assert_eq!(format_video_duration(0), "");
+        assert_eq!(format_video_duration(6_000), "6.0s");
+        assert_eq!(format_video_duration(12_460), "12.5s");
+        assert_eq!(format_video_duration(84_000), "1:24");
     }
 }

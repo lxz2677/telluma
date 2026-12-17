@@ -26,11 +26,13 @@ pub use editor::{
     SearchMatch, SearchTarget, Selectable, SnapGuide, SnapResult, active_port_source,
     aspect_fit_rect, classify_pasted_text, compute_align_deltas, compute_distribute_deltas,
     compute_resize_snap, compute_resized_rect, compute_snap, default_free_for_tool,
-    default_node_for_tool, expand_item_group, frame_title_pill_rect, hit_test, hit_test_edge,
-    hit_test_frame, hit_test_marquee, hit_test_port, hit_test_resize, is_supported_image_extension,
-    merge_additive_selection, node_port_world_pos, point_in_rotated_rect, port_diameter_screen_px,
-    port_hit_radius_screen_px, port_outset_screen_px, resize_edge_outward_screen_px,
-    rotated_rect_aabb, search_board, selection_shared_group,
+    default_node_for_tool, default_video_node, expand_item_group, format_video_duration,
+    frame_title_pill_rect, hit_test, hit_test_edge, hit_test_frame, hit_test_marquee,
+    hit_test_port, hit_test_resize, is_supported_image_extension, is_supported_video_extension,
+    is_supported_video_path, merge_additive_selection, node_port_world_pos, point_in_rotated_rect,
+    port_diameter_screen_px, port_hit_radius_screen_px, port_outset_screen_px,
+    recommended_video_card_width, resize_edge_outward_screen_px, rotated_rect_aabb, search_board,
+    selection_shared_group,
 };
 pub use export_html::{
     HtmlExportOptions, ensure_html_extension, export_board_to_html, suggested_html_filename,

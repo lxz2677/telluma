@@ -59,19 +59,22 @@ pub(super) fn build_tools_schema() -> Value {
     });
     let node_props = json!({
         "key": { "type": "string" },
-        "kind": { "type": "string", "enum": ["text", "sticky", "code", "image", "stat", "bar", "stamp"] },
+        "kind": { "type": "string", "enum": ["text", "sticky", "code", "image", "video", "stat", "bar", "stamp"] },
         "style": { "type": "string", "enum": style_enum, "description": "卡片样式槽位，可通过 list_templates 查看全部" },
         "size": { "type": "string", "enum": ["s", "m", "l"], "description": "仅 text 卡片有效" },
-        "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"], "description": "仅 text 卡片有效：solid（标准实底卡，默认）、outline（透明细线框）、plain（无框裸排大字，无播放框环）、callout（左竖线结论条）" },
+        "surface": { "type": "string", "enum": ["solid", "outline", "plain", "callout"], "description": "仅 text 卡片有效：solid（标准实底卡，默认）、outline（透明细线框）、plain（无框裸排大字，无播放框环）、callout（不透明哑光轻着色结论卡，无播放框环）" },
         "align": { "type": "string", "enum": ["left", "center"], "description": "仅 text 卡片有效：标题与段落水平对齐方式（默认 left，可选 center 居中大标题/金句）" },
-        "markdown": { "type": "string", "description": "text/sticky/image 卡片的 Markdown 正文" },
+        "markdown": { "type": "string", "description": "text/sticky/image/video 卡片的 Markdown 正文（video 仅在 frame 为 card/window 时渲染下方图注）" },
         "lang": { "type": "string", "enum": lang_enum, "description": "仅 code 卡片有效" },
         "code": { "type": "string", "description": "仅 code 卡片有效" },
         "title": { "type": "string", "description": "code 或 bar 卡片标题" },
         "file": { "type": "string", "description": "code 卡片文件名" },
         "line_numbers": { "type": "boolean", "description": "code 卡片是否显示行号" },
         "image_path": { "type": "string", "description": "仅 image 卡片有效：本地图片绝对路径，将自动内嵌进 .telluma" },
-        "frame": { "type": "string", "enum": ["none", "window", "polaroid"], "description": "仅 image 卡片有效：图片装饰外框（none 默认、window 极简 macOS 窗口顶栏、polaroid 拍立得相纸宽底边）" },
+        "video_path": { "type": "string", "description": "仅 video 卡片有效：本地视频绝对路径（.mp4 / .mov / .m4v），自动探测尺寸、时长与 95% 末帧封面 PNG 并内嵌进 .telluma" },
+        "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"], "description": "image 外框（none 默认 / window / polaroid）或 video 外框（seamless 无框融底默认 / card 圆角卡片 / window macOS 顶栏窗口）" },
+        "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效：播放模式（hold 播完定格末帧默认 / loop 停留期间无缝循环）" },
+        "muted": { "type": "boolean", "description": "仅 video 卡片有效：是否静音播放（默认 true）" },
         "label": { "type": "string", "description": "仅 stat 卡片有效：顶部指标眉标（如 渲染帧率）" },
         "value": { "type": "string", "description": "仅 stat 卡片有效：超大核心数字（如 120 FPS、99.8%、3.2x）" },
         "note": { "type": "string", "description": "仅 stat 卡片有效：底部可选简短补充说明" },
@@ -79,7 +82,7 @@ pub(super) fn build_tools_schema() -> Value {
         "text": { "type": "string", "description": "仅 stamp 卡片有效：印章贴纸短词（如 核心结论、VERIFIED）" },
         "x": { "type": "number", "description": "可选：手动 X 坐标" },
         "y": { "type": "number", "description": "可选：手动 Y 坐标" },
-        "w": { "type": "number", "description": "可选：自定义宽度（省略时按内容自动推荐）" },
+        "w": { "type": "number", "description": "可选：自定义宽度（省略时按内容或视频尺寸自动推荐）" },
         "min_h": { "type": "number" },
         "rotation": { "type": "number", "description": "可选旋转角度（便签默认 -1.8°，印章默认 -4°）" }
     });
@@ -97,7 +100,10 @@ pub(super) fn build_tools_schema() -> Value {
         "lang": { "type": "string", "enum": lang_enum },
         "line_numbers": { "type": "boolean" },
         "image_path": { "type": "string", "description": "仅 image 卡片有效：替换内嵌本地图片路径（传空字符串清空图片）" },
-        "frame": { "type": "string", "enum": ["none", "window", "polaroid"] },
+        "video_path": { "type": "string", "description": "仅 video 卡片有效：替换内嵌本地视频路径（.mp4/.mov/.m4v，传空字符串清空视频与封面）" },
+        "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"] },
+        "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效" },
+        "muted": { "type": "boolean", "description": "仅 video 卡片有效" },
         "label": { "type": "string", "description": "仅 stat 卡片有效" },
         "value": { "type": "string", "description": "仅 stat 卡片有效" },
         "note": { "type": "string", "description": "仅 stat 卡片有效" },
@@ -113,7 +119,7 @@ pub(super) fn build_tools_schema() -> Value {
     Value::Array(vec![
         json!({
             "name": "list_templates",
-            "description": "查询当前 Telluma 支持的所有模板、每个模板下的可用卡片配色槽位（含色值与适用语义）、卡片类型、代码语言、自由元素、自动布局模式与 Markdown 语法。创建画布前建议先调用一次。",
+            "description": "查询当前 Telluma 支持的所有模板及其浅/深色精确设计 Token（themes.light / themes.dark 含 canvas_bg、dot_color、highlight、edge、card_styles、code_theme，便于制作无缝融底的 Remotion/Manim 视频动效卡）、卡片类型（含 video、video_frames、video_playbacks）、代码语言、自由元素、自动布局模式与 Markdown 语法。创建画布或动效前建议先调用一次。",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

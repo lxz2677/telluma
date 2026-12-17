@@ -13,14 +13,24 @@ use crate::model::PlaybackProgressSnapshot;
 use crate::theme::{Template, UiTheme};
 
 use super::icons::{
-    icon_chapter_progress, icon_chevron_left, icon_chevron_right, icon_overview, icon_pencil,
-    icon_presenter,
+    icon_chapter_progress, icon_chevron_left, icon_chevron_right, icon_overview, icon_pause,
+    icon_pencil, icon_play, icon_presenter, icon_reset, icon_volume_off, icon_volume_on,
 };
 use super::tooltip::hover_tooltip;
 
 /// Maximum step count that displays individual progress dots in the bottom HUD before collapsing
 /// into a compact progress capsule (prevents overflow on long decks and narrow windows).
 pub const HUD_DOTS_MAX_STEPS: usize = 24;
+
+/// Optional active-step video controls appended to the bottom playback HUD only when the
+/// current step contains ≥1 video card (and playback is not in overview).
+pub struct PlayHudVideoState {
+    pub is_playing: bool,
+    pub is_muted: bool,
+    pub on_toggle_pause: Box<dyn Fn(&mut Window, &mut gpui::App)>,
+    pub on_replay: Box<dyn Fn(&mut Window, &mut gpui::App)>,
+    pub on_toggle_mute: Box<dyn Fn(&mut Window, &mut gpui::App)>,
+}
 
 /// Callbacks wired from [`super::CanvasView`] into the playback HUD controls.
 pub struct HudCallbacks {
@@ -48,6 +58,7 @@ pub fn render_play_hud(
     has_chapters: bool,
     progress_visible: bool,
     presenter_open: bool,
+    video_controls: Option<PlayHudVideoState>,
     zoom_percent: i32,
     opacity: f32,
     ui: &UiTheme,
@@ -310,7 +321,93 @@ pub fn render_play_hud(
                     on_exit(window, cx);
                 })
                 .child(icon_pencil(icon_size, ui.text)),
-        );
+        )
+        // Conditional active-step video controls (`Play/Pause (K) · Replay (R) · Mute/Unmute (M)`)
+        .when_some(video_controls, |el, vc| {
+            let PlayHudVideoState {
+                is_playing,
+                is_muted,
+                on_toggle_pause,
+                on_replay,
+                on_toggle_mute,
+            } = vc;
+            el.child(div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(ui.separator))
+                .child(
+                    div()
+                        .id("hud-video-play-pause")
+                        .w(px(btn_size))
+                        .h(px(btn_size))
+                        .rounded(px(btn_radius))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip(hover_tooltip(
+                            ui_lang.tip_hud_video_play_pause(is_playing),
+                            Some("K"),
+                            tip_ui,
+                        ))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_toggle_pause(window, cx);
+                        })
+                        .child(if is_playing {
+                            icon_pause(icon_size, ui.text)
+                        } else {
+                            icon_play(icon_size, ui.text)
+                        }),
+                )
+                .child(
+                    div()
+                        .id("hud-video-replay")
+                        .w(px(btn_size))
+                        .h(px(btn_size))
+                        .rounded(px(btn_radius))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip(hover_tooltip(
+                            ui_lang.tip_hud_video_replay(),
+                            Some("R"),
+                            tip_ui,
+                        ))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_replay(window, cx);
+                        })
+                        .child(icon_reset(icon_size, ui.text)),
+                )
+                .child(
+                    div()
+                        .id("hud-video-mute")
+                        .w(px(btn_size))
+                        .h(px(btn_size))
+                        .rounded(px(btn_radius))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(!is_muted, |b| b.bg(pressed_bg))
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip(hover_tooltip(
+                            ui_lang.tip_hud_video_mute(is_muted),
+                            Some("M"),
+                            tip_ui,
+                        ))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_toggle_mute(window, cx);
+                        })
+                        .child(if is_muted {
+                            icon_volume_off(icon_size, ui.text)
+                        } else {
+                            icon_volume_on(icon_size, ui.accent)
+                        }),
+                )
+        });
 
     let zoom_readout = div()
         .id("hud-zoom")

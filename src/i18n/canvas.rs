@@ -144,8 +144,8 @@ impl Lang {
 
     pub const fn sc_smart_paste(self) -> &'static str {
         match self {
-            Self::Zh => "智能粘贴（图片 / 代码 / 文本）",
-            Self::En => "Smart paste (image / code / text)",
+            Self::Zh => "智能粘贴（图片 / 视频 / 代码 / 文本）",
+            Self::En => "Smart paste (image / video / code / text)",
         }
     }
 
@@ -643,8 +643,69 @@ impl Lang {
 
     pub const fn toast_drop_image_formats(self) -> &'static str {
         match self {
-            Self::Zh => "请拖入 PNG / JPG / WebP / GIF / SVG 图片文件",
-            Self::En => "Drop a PNG, JPG, WebP, GIF, or SVG image",
+            Self::Zh => "请拖入图片（PNG / JPG / WebP / GIF / SVG）或视频（MP4 / MOV / M4V）",
+            Self::En => "Drop an image (PNG/JPG/WebP/GIF/SVG) or video (MP4/MOV/M4V)",
+        }
+    }
+
+    pub const fn toast_pasted_video(self) -> &'static str {
+        match self {
+            Self::Zh => "已粘贴视频",
+            Self::En => "Pasted video",
+        }
+    }
+
+    pub const fn toast_replaced_video(self) -> &'static str {
+        match self {
+            Self::Zh => "已替换视频",
+            Self::En => "Video replaced",
+        }
+    }
+
+    pub fn toast_imported_videos(self, count: usize) -> String {
+        match self {
+            Self::Zh => {
+                if count <= 1 {
+                    "已导入视频".to_string()
+                } else {
+                    format!("已导入 {count} 个视频")
+                }
+            }
+            Self::En => {
+                if count <= 1 {
+                    "Video imported".to_string()
+                } else {
+                    format!("Imported {count} videos")
+                }
+            }
+        }
+    }
+
+    pub const fn prompt_pick_video(self) -> &'static str {
+        match self {
+            Self::Zh => "选择视频",
+            Self::En => "Choose Video",
+        }
+    }
+
+    pub const fn toast_unsupported_video(self) -> &'static str {
+        match self {
+            Self::Zh => "不支持的视频格式（支持 MP4 / MOV / M4V）",
+            Self::En => "Unsupported video format (MP4, MOV, or M4V only)",
+        }
+    }
+
+    pub const fn toast_updated_video(self) -> &'static str {
+        match self {
+            Self::Zh => "已更新视频",
+            Self::En => "Video updated",
+        }
+    }
+
+    pub fn toast_read_video_failed(self, err: &str) -> String {
+        match self {
+            Self::Zh => format!("导入视频失败：{err}"),
+            Self::En => format!("Failed to import video: {err}"),
         }
     }
 
@@ -2187,6 +2248,13 @@ impl Lang {
         }
     }
 
+    pub const fn order_node_fallback_video(self) -> &'static str {
+        match self {
+            Self::Zh => "视频",
+            Self::En => "Video",
+        }
+    }
+
     pub const fn placeholder_stat_label(self) -> &'static str {
         match self {
             Self::Zh => "指标名称（如：渲染帧率）",
@@ -2226,6 +2294,116 @@ impl Lang {
         match self {
             Self::Zh => "印章短词（如：核心结论）",
             Self::En => "Short badge (e.g. VERIFIED)",
+        }
+    }
+
+    pub const fn widget_video_title(self) -> &'static str {
+        match self {
+            Self::Zh => "视频演示",
+            Self::En => "Video Clip",
+        }
+    }
+
+    pub const fn widget_video_desc(self) -> &'static str {
+        match self {
+            Self::Zh => "无框动效或录屏演示",
+            Self::En => "Seamless or framed clip",
+        }
+    }
+
+    pub const fn inline_video_placeholder(self) -> &'static str {
+        match self {
+            Self::Zh => "双击选择或拖入 .mp4 / .mov 视频",
+            Self::En => "Double-click or drop .mp4 / .mov video",
+        }
+    }
+
+    pub const fn placeholder_video_caption(self) -> &'static str {
+        match self {
+            Self::Zh => "输入视频说明（支持 Markdown）",
+            Self::En => "Add a video caption (Markdown)",
+        }
+    }
+
+    pub const fn ctx_replace_video(self) -> &'static str {
+        match self {
+            Self::Zh => "更换视频…",
+            Self::En => "Replace Video…",
+        }
+    }
+
+    pub const fn tip_pick_video(self) -> &'static str {
+        match self {
+            Self::Zh => "更换视频",
+            Self::En => "Replace Video",
+        }
+    }
+
+    pub const fn tip_video_frame(self, frame: crate::model::VideoFrame) -> &'static str {
+        match (self, frame) {
+            (Self::Zh, crate::model::VideoFrame::Seamless) => "边框：无缝融合（点击切换）",
+            (Self::Zh, crate::model::VideoFrame::Card) => "边框：圆角卡片（点击切换）",
+            (Self::Zh, crate::model::VideoFrame::Window) => "边框：窗口栏（点击切换）",
+            (Self::En, crate::model::VideoFrame::Seamless) => "Frame: Seamless (click to switch)",
+            (Self::En, crate::model::VideoFrame::Card) => "Frame: Card (click to switch)",
+            (Self::En, crate::model::VideoFrame::Window) => "Frame: Window (click to switch)",
+        }
+    }
+
+    pub const fn tip_video_playback(self, playback: crate::model::VideoPlayback) -> &'static str {
+        match (self, playback) {
+            (Self::Zh, crate::model::VideoPlayback::Hold) => "播完停末帧（点击切换循环）",
+            (Self::Zh, crate::model::VideoPlayback::Loop) => "循环播放（点击切换停末帧）",
+            (Self::En, crate::model::VideoPlayback::Hold) => "Play once & hold (click to loop)",
+            (Self::En, crate::model::VideoPlayback::Loop) => "Looping (click to hold last frame)",
+        }
+    }
+
+    pub const fn tip_video_mute(self, muted: bool) -> &'static str {
+        match (self, muted) {
+            (Self::Zh, true) => "已静音（点击开启声音）",
+            (Self::Zh, false) => "有声播放（点击静音）",
+            (Self::En, true) => "Muted (click to unmute)",
+            (Self::En, false) => "Sound on (click to mute)",
+        }
+    }
+
+    pub const fn tip_hud_video_play_pause(self, playing: bool) -> &'static str {
+        match (self, playing) {
+            (Self::Zh, true) => "暂停视频",
+            (Self::Zh, false) => "播放视频",
+            (Self::En, true) => "Pause Video",
+            (Self::En, false) => "Play Video",
+        }
+    }
+
+    pub const fn tip_hud_video_replay(self) -> &'static str {
+        match self {
+            Self::Zh => "重播视频",
+            Self::En => "Replay Video",
+        }
+    }
+
+    pub const fn tip_hud_video_mute(self, muted: bool) -> &'static str {
+        match (self, muted) {
+            (Self::Zh, true) => "取消静音",
+            (Self::Zh, false) => "静音",
+            (Self::En, true) => "Unmute",
+            (Self::En, false) => "Mute",
+        }
+    }
+
+    pub const fn sc_play_video_pause_replay(self) -> &'static str {
+        match self {
+            Self::Zh => "视频暂停 / 重播",
+            Self::En => "Pause / replay video",
+        }
+    }
+
+    pub const fn sc_play_video_mute(self) -> &'static str {
+        match self {
+            Self::Zh => "视频静音 / 取消静音",
+            Self::En => "Mute / unmute video",
         }
     }
 }

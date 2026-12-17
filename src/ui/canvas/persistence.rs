@@ -5,6 +5,8 @@ use super::*;
 impl CanvasView {
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
     pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_edit_video_preview();
+        self.stop_all_play_videos();
         platform::set_cursor_always_hidden(false);
         self.close_presenter_window(cx);
         self.commit_title_rename(window, cx);
@@ -68,9 +70,13 @@ impl CanvasView {
                 if self.play.is_some() {
                     self.exit_play_mode(window, cx);
                 }
+                self.stop_edit_video_preview();
                 self.active_menu = None;
                 self.snap_guides.clear();
+                self.save_generation.fetch_add(1, Ordering::SeqCst);
                 self._autosave_timer = None;
+                self._autosave_write_task = None;
+                self.autosave_in_flight = false;
                 self.clear_high_zoom_jobs();
                 self.dirty_since = None;
                 self.assets.merge_from(&archive.assets);
@@ -109,7 +115,10 @@ impl CanvasView {
 
     /// Mark this window's document as discarded so closing it won't flush deleted draft bytes back to disk.
     pub fn discard_without_saving(&mut self) {
+        self.save_generation.fetch_add(1, Ordering::SeqCst);
         self._autosave_timer = None;
+        self._autosave_write_task = None;
+        self.autosave_in_flight = false;
         self.clear_high_zoom_jobs();
         self.dirty_since = None;
         self.doc_session.is_draft = true;
@@ -142,21 +151,31 @@ impl CanvasView {
         rev: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), crate::engine::StorageError> {
-        // Always persist a canonical Light-mode archive thumbnail regardless of transient Dark editing mode.
-        let thumb_template = Template::resolve(self.store.board().template, ThemeMode::Light);
-        let thumb = render_board_thumbnail_png(
-            self.store.board(),
-            &self.node_rects_cache,
-            &self.edge_cache,
-            &self.assets,
-            &thumb_template,
-        );
-        save_archive(
-            &self.doc_session.path,
-            self.store.board(),
-            &self.assets,
-            thumb.as_deref(),
-        )?;
+        // Supersede any queued background autosave and serialize against an in-flight write so
+        // explicit `⌘S` / window-close saves are always synchronous, atomic, and newest on disk.
+        self.save_generation.fetch_add(1, Ordering::SeqCst);
+        self._autosave_timer = None;
+        self._autosave_write_task = None;
+        self.autosave_in_flight = false;
+
+        {
+            let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // Always persist a canonical Light-mode archive thumbnail regardless of transient Dark editing mode.
+            let thumb_template = Template::resolve(self.store.board().template, ThemeMode::Light);
+            let thumb = render_board_thumbnail_png(
+                self.store.board(),
+                &self.node_rects_cache,
+                &self.edge_cache,
+                &self.assets,
+                &thumb_template,
+            );
+            save_archive(
+                &self.doc_session.path,
+                self.store.board(),
+                &self.assets,
+                thumb.as_deref(),
+            )?;
+        }
         self.doc_session.mark_saved(rev);
         self.dirty_since = None;
         self.last_autosave_scheduled_rev = rev;
@@ -165,6 +184,9 @@ impl CanvasView {
     }
 
     pub(super) fn try_background_autosave(&mut self, rev: u64, cx: &mut Context<Self>) {
+        if self.autosave_in_flight {
+            return;
+        }
         let current_disk = read_disk_fingerprint(&self.doc_session.path);
         if self.doc_session.check_external_change(rev, current_disk)
             == ExternalChangeStatus::ConflictDirty
@@ -174,10 +196,68 @@ impl CanvasView {
             self.show_toast(current_lang(cx).toast_external_conflict(), cx);
             return;
         }
-        if let Err(err) = self.persist_to_current_path(rev, cx) {
-            let lang = current_lang(cx);
-            self.show_toast(lang.toast_autosave_failed(&err.to_string()), cx);
-        }
+
+        // Snapshot board & zero-copy `Arc<[u8]>` assets, then render thumbnail + write ZIP off-thread.
+        let path = self.doc_session.path.clone();
+        let board = self.store.board().clone();
+        let assets = self.assets.clone();
+        let node_rects = self.node_rects_cache.clone();
+        let edges = self.edge_cache.clone();
+        let save_lock = self.save_lock.clone();
+        let save_generation = self.save_generation.clone();
+        let expected_gen = save_generation.load(Ordering::SeqCst);
+
+        self.autosave_in_flight = true;
+        self.last_autosave_scheduled_rev = rev;
+
+        let path_for_write = path.clone();
+        self._autosave_write_task = Some(cx.spawn(async move |this, cx| {
+            let write_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if save_generation.load(Ordering::SeqCst) != expected_gen {
+                        return Ok(false);
+                    }
+                    let thumb_template = Template::resolve(board.template, ThemeMode::Light);
+                    let thumb = render_board_thumbnail_png(
+                        &board,
+                        &node_rects,
+                        &edges,
+                        &assets,
+                        &thumb_template,
+                    );
+                    save_archive(&path_for_write, &board, &assets, thumb.as_deref())?;
+                    Ok::<bool, crate::engine::StorageError>(true)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.autosave_in_flight = false;
+                view._autosave_write_task = None;
+                let still_current = view.save_generation.load(Ordering::SeqCst) == expected_gen
+                    && view.doc_session.path == path;
+                match write_res {
+                    Ok(true) if still_current => {
+                        view.doc_session.mark_saved(rev);
+                        if !view.doc_session.is_dirty(view.store.revision()) {
+                            view.dirty_since = None;
+                        }
+                        view.record_session_in_settings(cx);
+                    }
+                    Ok(_) => {}
+                    Err(err) if still_current => {
+                        let lang = current_lang(cx);
+                        view.show_toast(lang.toast_autosave_failed(&err.to_string()), cx);
+                    }
+                    Err(_) => {}
+                }
+                // If further edits arrived while this write was in flight, schedule the next save.
+                if view.doc_session.is_dirty(view.store.revision()) {
+                    view.sync_autosave(cx);
+                }
+            });
+        }));
     }
 
     /// Keep the 1s debounce / 10s max-latency autosave loop in sync with `BoardStore::revision()`.
@@ -189,6 +269,10 @@ impl CanvasView {
         self.doc_session.ever_modified = true;
         let now = Instant::now();
         let dirty_start = *self.dirty_since.get_or_insert(now);
+
+        if self.autosave_in_flight {
+            return;
+        }
 
         if now.duration_since(dirty_start).as_secs_f64() >= AUTOSAVE_MAX_DELAY_SECS {
             self._autosave_timer = None;
@@ -203,7 +287,7 @@ impl CanvasView {
                     .timer(Duration::from_secs_f64(AUTOSAVE_DEBOUNCE_SECS))
                     .await;
                 let _ = this.update(cx, |view, cx| {
-                    if view.store.is_editing_transaction() {
+                    if view.store.is_editing_transaction() || view.autosave_in_flight {
                         return;
                     }
                     let current_rev = view.store.revision();
@@ -227,6 +311,8 @@ impl CanvasView {
         if self.play.is_some() {
             self.exit_play_mode(window, cx);
         }
+        self.stop_edit_video_preview();
+        self.clear_video_temp_files();
         self.inline_edit = None;
         self.search = None;
         self.notes = None;
@@ -234,7 +320,10 @@ impl CanvasView {
         self.drag = None;
         self.order_drag = None;
         self.snap_guides.clear();
+        self.save_generation.fetch_add(1, Ordering::SeqCst);
         self._autosave_timer = None;
+        self._autosave_write_task = None;
+        self.autosave_in_flight = false;
         self.clear_high_zoom_jobs();
         self.dirty_since = None;
 
@@ -496,21 +585,29 @@ impl CanvasView {
                 let _ = this.update(cx, |view, cx| {
                     let lang = current_lang(cx);
                     let rev = view.store.revision();
-                    let thumb_template =
-                        Template::resolve(view.store.board().template, ThemeMode::Light);
-                    let thumb = render_board_thumbnail_png(
-                        view.store.board(),
-                        &view.node_rects_cache,
-                        &view.edge_cache,
-                        &view.assets,
-                        &thumb_template,
-                    );
-                    match save_archive(
-                        &target_path,
-                        view.store.board(),
-                        &view.assets,
-                        thumb.as_deref(),
-                    ) {
+                    view.save_generation.fetch_add(1, Ordering::SeqCst);
+                    view._autosave_timer = None;
+                    view._autosave_write_task = None;
+                    view.autosave_in_flight = false;
+                    let save_res = {
+                        let _guard = view.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let thumb_template =
+                            Template::resolve(view.store.board().template, ThemeMode::Light);
+                        let thumb = render_board_thumbnail_png(
+                            view.store.board(),
+                            &view.node_rects_cache,
+                            &view.edge_cache,
+                            &view.assets,
+                            &thumb_template,
+                        );
+                        save_archive(
+                            &target_path,
+                            view.store.board(),
+                            &view.assets,
+                            thumb.as_deref(),
+                        )
+                    };
+                    match save_res {
                         Ok(()) => {
                             if let Some(old_draft) =
                                 view.doc_session.switch_to_user_path(target_path, rev)
@@ -540,15 +637,23 @@ impl CanvasView {
         }));
     }
 
-    /// Lazily decode any referenced embedded image assets into GPU [`RenderImage`] textures.
-    /// Returns `true` if layout dimensions changed or a rotated image card needs its texture re-baked.
+    /// Lazily decode any referenced embedded image assets (including video poster PNGs) into GPU
+    /// [`RenderImage`] textures. Returns `true` if layout dimensions changed or a rotated media
+    /// card needs its texture re-baked.
     pub(super) fn sync_decoded_images(&mut self, cx: &App) -> bool {
         let mut needs_resync = false;
         let svg_renderer = cx.svg_renderer();
         for node in &self.store.board().nodes {
-            if let NodeContent::Image {
-                asset: Some(key), ..
-            } = &node.content
+            let media_key = match &node.content {
+                NodeContent::Image {
+                    asset: Some(key), ..
+                }
+                | NodeContent::Video {
+                    poster: Some(key), ..
+                } => Some(key),
+                _ => None,
+            };
+            if let Some(key) = media_key
                 && !self.decoded_images.contains_key(key)
                 && let Some(bytes) = self.assets.get(key)
             {
@@ -564,7 +669,12 @@ impl CanvasView {
                     let prev_dims = self.image_dims.insert(key.clone(), (w, h));
                     let rotated_uses_key = self.store.board().nodes.iter().any(|n| {
                         n.rotation.abs() > 0.01
-                            && matches!(&n.content, NodeContent::Image { asset: Some(k), .. } if k == key)
+                            && matches!(
+                                &n.content,
+                                NodeContent::Image { asset: Some(k), .. }
+                                | NodeContent::Video { poster: Some(k), .. }
+                                if k == key
+                            )
                     });
                     if prev_dims != Some((w, h)) || rotated_uses_key {
                         needs_resync = true;
@@ -697,20 +807,49 @@ impl CanvasView {
             }
         }
 
-        // 2. Copied local image file(s) from Finder.
+        // 2. Copied local image or video file(s) from Finder.
         for entry in item.entries() {
             if let ClipboardEntry::ExternalPaths(paths) = entry {
-                let imported = self.import_image_files(&paths.0, anchor_world, None, cx);
-                if imported > 0 {
+                let empty_video_target = self.editor.single_selected_node().filter(|&nid| {
+                    self.store.board().node(nid).is_some_and(|n| {
+                        matches!(n.content, NodeContent::Video { asset: None, .. })
+                    })
+                });
+                let imported_img = self.import_image_files(&paths.0, anchor_world, None, cx);
+                let queued_vid = self.import_video_files(
+                    &paths.0,
+                    anchor_world,
+                    empty_video_target,
+                    true,
+                    cx,
+                );
+                if imported_img > 0 || queued_vid > 0 {
                     return;
                 }
             }
         }
 
-        // 3. Smart text / code paste.
+        // 3. Smart text / local video path / code paste.
         if let Some(text) = item.text()
             && !text.trim().is_empty()
         {
+            if let Some(local_video) = parse_local_video_path(&text) {
+                let empty_video_target = self.editor.single_selected_node().filter(|&nid| {
+                    self.store.board().node(nid).is_some_and(|n| {
+                        matches!(n.content, NodeContent::Video { asset: None, .. })
+                    })
+                });
+                let queued_vid = self.import_video_files(
+                    &[local_video],
+                    anchor_world,
+                    empty_video_target,
+                    true,
+                    cx,
+                );
+                if queued_vid > 0 {
+                    return;
+                }
+            }
             let node = match classify_pasted_text(&text) {
                 PastedTextKind::Code { lang, code } => Node {
                     id: NodeId::new(),
@@ -879,6 +1018,184 @@ impl CanvasView {
         added_ids.len()
     }
 
+    /// Queue one or more local video files for off-thread reading + AVFoundation probing, then
+    /// commit them onto the board on the main thread without blocking the UI.
+    ///
+    /// Returns the number of supported existing video files queued.
+    pub(super) fn import_video_files(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        anchor_world: Point2,
+        target_video_node: Option<NodeId>,
+        from_paste: bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let video_paths: Vec<std::path::PathBuf> = paths
+            .iter()
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(is_supported_video_extension)
+            })
+            .cloned()
+            .collect();
+        let queued = video_paths.len();
+        if queued == 0 {
+            return 0;
+        }
+
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::with_capacity(video_paths.len());
+                    for path in video_paths {
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("mp4")
+                            .to_string();
+                        let res = std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                platform::probe_video_file(&path)
+                                    .map(|probed| (ext, bytes, probed))
+                            });
+                        out.push(res);
+                    }
+                    out
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                // Dropping or pasting a single video onto an existing (or empty selected) Video card replaces it.
+                if results.len() == 1
+                    && let Some(nid) = target_video_node
+                    && view
+                        .store
+                        .board()
+                        .node(nid)
+                        .is_some_and(|n| matches!(n.content, NodeContent::Video { .. }))
+                {
+                    let lang = current_lang(cx);
+                    match results.into_iter().next().unwrap() {
+                        Ok((ext, bytes, probed)) => {
+                            let video_key = view.assets.insert_bytes(bytes, &ext);
+                            let poster_key = view.assets.insert_bytes(probed.poster_png, "png");
+                            let was_empty = view.store.board().node(nid).is_some_and(|n| {
+                                matches!(n.content, NodeContent::Video { asset: None, .. })
+                            });
+                            let width_override = was_empty.then(|| {
+                                recommended_video_card_width(probed.width, probed.height)
+                            });
+                            if view
+                                .edit_video_preview
+                                .as_ref()
+                                .is_some_and(|v| v.node_id == nid)
+                            {
+                                view.stop_edit_video_preview();
+                            }
+                            view.store.set_video_media(
+                                nid,
+                                Some(video_key),
+                                Some(poster_key),
+                                probed.duration_ms,
+                                width_override,
+                            );
+                            view.sync_decoded_images(cx);
+                            view.editor.select_only(Selectable::Node(nid));
+                            view.show_toast(
+                                if from_paste {
+                                    lang.toast_pasted_video()
+                                } else {
+                                    lang.toast_replaced_video()
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            view.show_toast(lang.toast_read_video_failed(&err), cx);
+                        }
+                    }
+                    return;
+                }
+
+                let mut added_ids = Vec::new();
+                let mut last_error: Option<String> = None;
+                let batch = results.len() > 1;
+                if batch {
+                    view.store.begin_edit();
+                }
+                for (idx, item) in results.into_iter().enumerate() {
+                    let (ext, bytes, probed) = match item {
+                        Ok(ok) => ok,
+                        Err(err) => {
+                            last_error = Some(err);
+                            continue;
+                        }
+                    };
+                    let video_key = view.assets.insert_bytes(bytes, &ext);
+                    let poster_key = view.assets.insert_bytes(probed.poster_png, "png");
+                    let card_w = recommended_video_card_width(probed.width, probed.height);
+                    let card_h = if probed.width > 0 && probed.height > 0 {
+                        (card_w * (probed.height as f32 / probed.width as f32)).clamp(120.0, 960.0)
+                    } else {
+                        315.0
+                    };
+                    let offset = idx as f32 * 28.0;
+                    let node = Node {
+                        id: NodeId::new(),
+                        x: (anchor_world.x - card_w * 0.5 + offset).round(),
+                        y: (anchor_world.y - card_h * 0.5 + offset).round(),
+                        w: card_w,
+                        min_h: 0.0,
+                        rotation: 0.0,
+                        style: StyleId::default_slot(),
+                        group_id: None,
+                        content: NodeContent::Video {
+                            asset: Some(video_key),
+                            poster: Some(poster_key),
+                            duration_ms: probed.duration_ms,
+                            frame: VideoFrame::Seamless,
+                            playback: VideoPlayback::Hold,
+                            muted: true,
+                            markdown: String::new(),
+                        },
+                    };
+                    added_ids.push(view.store.add_node(node));
+                }
+                if batch {
+                    view.store.finish_edit();
+                }
+
+                if !added_ids.is_empty() {
+                    view.sync_decoded_images(cx);
+                    view.editor.set_tool(EditTool::Select);
+                    view.editor.clear_selection();
+                    for &id in &added_ids {
+                        view.editor.selected.push(Selectable::Node(id));
+                    }
+                    let lang = current_lang(cx);
+                    let msg = if from_paste && added_ids.len() == 1 {
+                        lang.toast_pasted_video().to_string()
+                    } else {
+                        lang.toast_imported_videos(added_ids.len())
+                    };
+                    view.show_toast(msg, cx);
+                    cx.notify();
+                } else if let Some(err) = last_error {
+                    let lang = current_lang(cx);
+                    view.show_toast(lang.toast_read_video_failed(&err), cx);
+                }
+            });
+        })
+        .detach();
+
+        queued
+    }
+
     pub(super) fn on_drop_external_paths(
         &mut self,
         paths: &ExternalPaths,
@@ -893,7 +1210,7 @@ impl CanvasView {
         let screen_pt = Point2::new(f32::from(pos.x), f32::from(pos.y));
         let cam = self.current_camera();
         let world_pt = cam.screen_to_world(screen_pt);
-        let target_img_node = match hit_test(
+        let hit_node = match hit_test(
             self.store.board(),
             &self.node_rects_cache,
             &self.edge_cache,
@@ -901,22 +1218,112 @@ impl CanvasView {
             cam,
             screen_pt,
         ) {
-            HitTarget::Node(nid)
-                if self
-                    .store
-                    .board()
-                    .node(nid)
-                    .is_some_and(|n| matches!(n.content, NodeContent::Image { .. })) =>
-            {
-                Some(nid)
-            }
+            HitTarget::Node(nid) => Some(nid),
             _ => None,
         };
-        let count = self.import_image_files(&paths.0, world_pt, target_img_node, cx);
-        if count == 0 {
+        let target_img_node = hit_node.filter(|&nid| {
+            self.store
+                .board()
+                .node(nid)
+                .is_some_and(|n| matches!(n.content, NodeContent::Image { .. }))
+        });
+        let target_video_node = hit_node.filter(|&nid| {
+            self.store
+                .board()
+                .node(nid)
+                .is_some_and(|n| matches!(n.content, NodeContent::Video { .. }))
+        });
+
+        let img_count = self.import_image_files(&paths.0, world_pt, target_img_node, cx);
+        let queued_vid =
+            self.import_video_files(&paths.0, world_pt, target_video_node, false, cx);
+        if img_count == 0 && queued_vid == 0 {
             let lang = current_lang(cx);
             self.show_toast(lang.toast_drop_image_formats(), cx);
         }
+    }
+
+    pub(super) fn pick_video_for_node(
+        &mut self,
+        node_id: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = current_lang(cx);
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(lang.prompt_pick_video().into()),
+        });
+        let window_handle = window.window_handle();
+        self._file_dialog_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string();
+            if !is_supported_video_extension(&ext) {
+                let _ = window_handle.update(cx, |_, _, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        let lang = current_lang(cx);
+                        view.show_toast(lang.toast_unsupported_video(), cx);
+                    });
+                });
+                return;
+            }
+            let probe_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    let probed = platform::probe_video_file(&path)?;
+                    Ok::<_, String>((bytes, probed))
+                })
+                .await;
+            let _ = window_handle.update(cx, |_, _, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let lang = current_lang(cx);
+                    match probe_res {
+                        Ok((bytes, probed)) => {
+                            let video_key = view.assets.insert_bytes(bytes, &ext);
+                            let poster_key = view.assets.insert_bytes(probed.poster_png, "png");
+                            let was_empty = view.store.board().node(node_id).is_some_and(|n| {
+                                matches!(n.content, NodeContent::Video { asset: None, .. })
+                            });
+                            let width_override = was_empty.then(|| {
+                                recommended_video_card_width(probed.width, probed.height)
+                            });
+                            if view
+                                .edit_video_preview
+                                .as_ref()
+                                .is_some_and(|v| v.node_id == node_id)
+                            {
+                                view.stop_edit_video_preview();
+                            }
+                            view.store.set_video_media(
+                                node_id,
+                                Some(video_key),
+                                Some(poster_key),
+                                probed.duration_ms,
+                                width_override,
+                            );
+                            view.sync_decoded_images(cx);
+                            view.show_toast(lang.toast_updated_video(), cx);
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            view.show_toast(lang.toast_read_video_failed(&err), cx);
+                        }
+                    }
+                });
+            });
+        }));
     }
 
     pub(super) fn pick_image_for_node(
@@ -974,5 +1381,63 @@ impl CanvasView {
             });
         }));
     }
+}
 
+/// Detect whether pasted clipboard text is a single local `.mp4`/`.mov`/`.m4v` file path
+/// (plain path, shell-quoted path, or `file://` URI).
+fn parse_local_video_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(trimmed);
+    let candidate = if let Some(rest) = unquoted.strip_prefix("file://") {
+        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decode_path(stripped)
+    } else {
+        unquoted.to_string()
+    };
+    let path = PathBuf::from(&candidate);
+    if path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(is_supported_video_extension)
+    {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }

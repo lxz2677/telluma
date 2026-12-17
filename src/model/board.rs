@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::types::{
     BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame, ShapeKind, Side, StyleId,
-    TemplateId, TextAlign, TextSize,
+    TemplateId, TextAlign, TextSize, VideoFrame, VideoPlayback,
 };
 
 /// Current supported board file format version.
@@ -139,6 +139,14 @@ const fn default_true() -> bool {
     true
 }
 
+const fn is_true(v: &bool) -> bool {
+    *v
+}
+
+const fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// A canvas card that can be connected by edges and participates in playback steps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -234,6 +242,23 @@ pub enum NodeContent {
         #[serde(default)]
         text: String,
     },
+    /// Video card with an embedded MP4/MOV/M4V clip, 95% end-frame poster PNG, and optional Markdown caption.
+    Video {
+        #[serde(default)]
+        asset: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poster: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        duration_ms: u32,
+        #[serde(default, skip_serializing_if = "VideoFrame::is_default")]
+        frame: VideoFrame,
+        #[serde(default, skip_serializing_if = "VideoPlayback::is_default")]
+        playback: VideoPlayback,
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        muted: bool,
+        #[serde(default)]
+        markdown: String,
+    },
 }
 
 impl Node {
@@ -253,7 +278,8 @@ impl Node {
         match &self.content {
             NodeContent::Text { markdown, .. }
             | NodeContent::Sticky { markdown }
-            | NodeContent::Image { markdown, .. } => super::markdown_display_name(markdown),
+            | NodeContent::Image { markdown, .. }
+            | NodeContent::Video { markdown, .. } => super::markdown_display_name(markdown),
             NodeContent::Code { file, title, .. } => {
                 let name = first_line(file);
                 if name.is_empty() {
@@ -1263,6 +1289,70 @@ mod tests {
         assert!(json.contains("\"kind\": \"bar\""));
         assert!(json.contains("\"kind\": \"stamp\""));
         let decoded = Board::from_json_str(&json).unwrap();
+        assert_eq!(decoded, board);
+    }
+
+    #[test]
+    fn video_card_json_defaults_roundtrip_and_backward_compatibility() {
+        // Minimal JSON with only `kind: "video"` deserializes cleanly to spec defaults.
+        let minimal_json = r##"{
+          "version": 1,
+          "template": "beige",
+          "nodes": [
+            {
+              "id": "00000000-0000-0000-0000-000000000010",
+              "x": 100, "y": 200, "w": 560,
+              "kind": "video"
+            }
+          ],
+          "edges": [],
+          "steps": [["00000000-0000-0000-0000-000000000010"]]
+        }"##;
+        let mut board = Board::from_json_str(minimal_json).expect("minimal video json loads");
+        assert!(matches!(
+            board.nodes[0].content,
+            NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                ref markdown,
+            } if markdown.is_empty()
+        ));
+        assert_eq!(board.nodes[0].display_name(), "");
+
+        // Default fields (`poster`, `duration_ms`, `frame`, `playback`, `muted`) are omitted on serialization.
+        let default_json = board.to_json_pretty().unwrap();
+        assert!(default_json.contains("\"kind\": \"video\""));
+        assert!(!default_json.contains("\"poster\""));
+        assert!(!default_json.contains("\"duration_ms\""));
+        assert!(!default_json.contains("\"frame\""));
+        assert!(!default_json.contains("\"playback\""));
+        assert!(!default_json.contains("\"muted\""));
+
+        // Non-default values round-trip cleanly and derive display_name from markdown.
+        board.nodes[0].content = NodeContent::Video {
+            asset: Some("assets/abc123.mp4".into()),
+            poster: Some("assets/def456.png".into()),
+            duration_ms: 6000,
+            frame: VideoFrame::Window,
+            playback: VideoPlayback::Loop,
+            muted: false,
+            markdown: "# Attention 动画演示\n自动播放说明".into(),
+        };
+        assert_eq!(board.nodes[0].display_name(), "Attention 动画演示");
+
+        let custom_json = board.to_json_pretty().unwrap();
+        assert!(custom_json.contains("\"asset\": \"assets/abc123.mp4\""));
+        assert!(custom_json.contains("\"poster\": \"assets/def456.png\""));
+        assert!(custom_json.contains("\"duration_ms\": 6000"));
+        assert!(custom_json.contains("\"frame\": \"window\""));
+        assert!(custom_json.contains("\"playback\": \"loop\""));
+        assert!(custom_json.contains("\"muted\": false"));
+
+        let decoded = Board::from_json_str(&custom_json).unwrap();
         assert_eq!(decoded, board);
     }
 }

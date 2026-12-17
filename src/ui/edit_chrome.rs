@@ -12,6 +12,7 @@ use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
 use crate::i18n::Lang;
 use crate::model::{
     CardSurface, CodeLang, EdgeId, FreeId, ImageFrame, NodeId, Side, StyleId, TextAlign, TextSize,
+    VideoFrame, VideoPlayback,
 };
 use crate::theme::{Template, UiTheme};
 
@@ -21,8 +22,9 @@ use super::icons::{
     icon_distribute_h, icon_distribute_v, icon_ellipse, icon_frame, icon_frame_none,
     icon_frame_polaroid, icon_frame_window, icon_image, icon_lock, icon_play, icon_reverse,
     icon_sticky, icon_surface_callout, icon_surface_outline, icon_surface_plain,
-    icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock, icon_widget_bar,
-    icon_widget_stamp, icon_widget_stat, icon_widgets_plus,
+    icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock,
+    icon_video_frame_seamless, icon_video_hold, icon_video_loop, icon_volume_off, icon_volume_on,
+    icon_widget_bar, icon_widget_stamp, icon_widget_stat, icon_widget_video, icon_widgets_plus,
 };
 use super::tooltip::hover_tooltip;
 
@@ -215,7 +217,14 @@ pub fn render_tool_strip(
         .child(strip);
 
     if widgets_open {
-        let widget_specs: [(&str, EditTool, fn(f32, gpui::Hsla) -> AnyElement, &str, &str); 3] = [
+        let widget_specs: [(&str, EditTool, fn(f32, gpui::Hsla) -> AnyElement, &str, &str); 4] = [
+            (
+                "widget-opt-video",
+                EditTool::Video,
+                icon_widget_video,
+                ui_lang.widget_video_title(),
+                ui_lang.widget_video_desc(),
+            ),
             (
                 "widget-opt-stat",
                 EditTool::Stat,
@@ -533,6 +542,13 @@ pub enum FloatingToolbarKind {
         frame: ImageFrame,
         rotation: f32,
     },
+    SingleVideo {
+        node_id: NodeId,
+        style: StyleId,
+        frame: VideoFrame,
+        playback: VideoPlayback,
+        muted: bool,
+    },
     SingleCode {
         node_id: NodeId,
         lang: CodeLang,
@@ -568,6 +584,10 @@ pub struct ToolbarCallbacks {
     pub on_set_image_frame: Box<dyn Fn(NodeId, ImageFrame, &mut Window, &mut App)>,
     pub on_cycle_tilt: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_pick_image: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
+    pub on_pick_video: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
+    pub on_set_video_frame: Box<dyn Fn(NodeId, VideoFrame, &mut Window, &mut App)>,
+    pub on_set_video_playback: Box<dyn Fn(NodeId, VideoPlayback, &mut Window, &mut App)>,
+    pub on_set_video_muted: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
     pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
@@ -970,6 +990,85 @@ pub fn render_floating_toolbar(
             bar = bar
                 .child(sep())
                 .child(tilt_btn(node_id, rotation))
+                .child(sep())
+                .child(play_btn());
+        }
+        FloatingToolbarKind::SingleVideo {
+            node_id,
+            style,
+            frame,
+            playback,
+            muted,
+        } => {
+            let on_pick = Rc::new(cb.on_pick_video);
+            let on_frame = Rc::new(cb.on_set_video_frame);
+            let on_playback = Rc::new(cb.on_set_video_playback);
+            let on_mute = Rc::new(cb.on_set_video_muted);
+
+            // Hide color palette swatches in Seamless mode to keep the toolbar ultra-clean.
+            if frame != VideoFrame::Seamless {
+                bar = bar.child(build_swatches(node_id, &style)).child(sep());
+            }
+
+            let frame_active = frame != VideoFrame::Seamless;
+            let frame_icon = match frame {
+                VideoFrame::Seamless => {
+                    icon_video_frame_seamless(14.5, text_secondary)
+                }
+                VideoFrame::Card => icon_frame_none(14.5, accent),
+                VideoFrame::Window => icon_frame_window(14.5, accent),
+            };
+            let next_frame = frame.next_cycle();
+
+            let is_loop = playback == VideoPlayback::Loop;
+            let playback_icon = if is_loop {
+                icon_video_loop(14.5, accent)
+            } else {
+                icon_video_hold(14.5, text_secondary)
+            };
+            let next_playback = playback.toggle();
+
+            let sound_on = !muted;
+            let mute_icon = if sound_on {
+                icon_volume_on(14.5, accent)
+            } else {
+                icon_volume_off(14.5, text_secondary)
+            };
+
+            bar = bar
+                .child(icon_btn(
+                    "ftb-pick-video",
+                    false,
+                    icon_widget_video(14.5, text_primary),
+                    ui_lang.tip_pick_video(),
+                    None,
+                    Rc::new(move |window, cx| on_pick(node_id, window, cx)),
+                ))
+                .child(sep())
+                .child(icon_btn(
+                    "ftb-video-frame",
+                    frame_active,
+                    frame_icon,
+                    ui_lang.tip_video_frame(frame),
+                    None,
+                    Rc::new(move |window, cx| on_frame(node_id, next_frame, window, cx)),
+                ))
+                .child(icon_btn(
+                    "ftb-video-playback",
+                    is_loop,
+                    playback_icon,
+                    ui_lang.tip_video_playback(playback),
+                    None,
+                    Rc::new(move |window, cx| on_playback(node_id, next_playback, window, cx)),
+                ))
+                .child(icon_btn(
+                    "ftb-video-mute",
+                    sound_on,
+                    mute_icon,
+                    ui_lang.tip_video_mute(muted),
+                    None,
+                    Rc::new(move |window, cx| on_mute(node_id, !muted, window, cx)),
+                ))
                 .child(sep())
                 .child(play_btn());
         }

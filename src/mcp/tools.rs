@@ -195,14 +195,57 @@ pub(super) fn collect_recent_boards(
     })
 }
 
-pub(super) fn hsla_to_hex(color: Hsla) -> String {
+pub(super) fn hsla_to_css(color: Hsla) -> String {
     let rgba: Rgba = color.into();
-    format!(
-        "#{:02X}{:02X}{:02X}",
-        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = rgba.a.clamp(0.0, 1.0);
+    if a >= 0.999 {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    } else {
+        let a_fmt = format!("{a:.2}");
+        let a_trimmed = a_fmt.trim_end_matches('0').trim_end_matches('.');
+        format!("rgba({r}, {g}, {b}, {a_trimmed})")
+    }
+}
+
+fn serialize_theme_tokens(tpl: &Template) -> Value {
+    let card_styles: Vec<Value> = tpl
+        .card_styles
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id.as_str(),
+                "name": s.name,
+                "bg": hsla_to_css(s.bg),
+                "border": s.border.map(hsla_to_css),
+                "text": hsla_to_css(s.text),
+                "tag": hsla_to_css(s.tag),
+                "body": hsla_to_css(s.body),
+                "focus_ring": hsla_to_css(s.focus_ring),
+                "radius": s.radius,
+            })
+        })
+        .collect();
+
+    let ct = &tpl.code_theme;
+    json!({
+        "canvas_bg": hsla_to_css(tpl.canvas_bg),
+        "dot_color": hsla_to_css(tpl.dot_color),
+        "highlight": hsla_to_css(tpl.highlight),
+        "edge": hsla_to_css(tpl.edge),
+        "card_styles": card_styles,
+        "code_theme": {
+            "outer_bg": hsla_to_css(ct.outer_bg),
+            "code_bg": hsla_to_css(ct.code_bg),
+            "keyword": hsla_to_css(ct.colors.keyword),
+            "string": hsla_to_css(ct.colors.string),
+            "function": hsla_to_css(ct.colors.function),
+            "property": hsla_to_css(ct.colors.property),
+            "number": hsla_to_css(ct.colors.number),
+        }
+    })
 }
 
 pub(super) fn style_recommended_use(id: &str) -> &'static str {
@@ -232,33 +275,36 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
     let templates: Vec<Value> = TemplateId::ALL
         .iter()
         .map(|&id| {
-            let tpl = Template::for_id(id);
-            let styles: Vec<Value> = tpl
+            let light = Template::resolve(id, ThemeMode::Light);
+            let dark = Template::resolve(id, ThemeMode::Dark);
+            let styles: Vec<Value> = light
                 .card_styles
                 .iter()
                 .map(|s| {
                     json!({
                         "id": s.id.as_str(),
                         "name": s.name,
-                        "bg": hsla_to_hex(s.bg),
-                        "text": hsla_to_hex(s.text),
-                        "tag": hsla_to_hex(s.tag),
-                        "body": hsla_to_hex(s.body),
+                        "bg": hsla_to_css(s.bg),
+                        "border": s.border.map(hsla_to_css),
+                        "text": hsla_to_css(s.text),
+                        "tag": hsla_to_css(s.tag),
+                        "body": hsla_to_css(s.body),
+                        "focus_ring": hsla_to_css(s.focus_ring),
                         "radius": s.radius,
                         "recommended_use": style_recommended_use(s.id.as_str())
                     })
                 })
                 .collect();
 
-            let frame_styles: Vec<Value> = tpl
+            let frame_styles: Vec<Value> = light
                 .frame_styles
                 .iter()
                 .map(|s| {
                     json!({
                         "id": s.id.as_str(),
                         "name": s.name,
-                        "border": hsla_to_hex(s.border),
-                        "swatch": hsla_to_hex(s.swatch),
+                        "border": hsla_to_css(s.border),
+                        "swatch": hsla_to_css(s.swatch),
                         "recommended_use": if s.id.as_str() == StyleId::DEFAULT_ID {
                             "默认中性背景分区"
                         } else {
@@ -270,14 +316,18 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
 
             json!({
                 "id": id.as_str(),
-                "name": tpl.name,
+                "name": light.name,
                 "description": template_recommended_use(id),
-                "canvas_bg": hsla_to_hex(tpl.canvas_bg),
-                "default_text_style": tpl.default_text_style.as_str(),
-                "default_sticky_style": tpl.default_sticky_style.as_str(),
-                "default_image_style": tpl.default_image_style.as_str(),
+                "canvas_bg": hsla_to_css(light.canvas_bg),
+                "default_text_style": light.default_text_style.as_str(),
+                "default_sticky_style": light.default_sticky_style.as_str(),
+                "default_image_style": light.default_image_style.as_str(),
                 "card_styles": styles,
-                "frame_styles": frame_styles
+                "frame_styles": frame_styles,
+                "themes": {
+                    "light": serialize_theme_tokens(&light),
+                    "dark": serialize_theme_tokens(&dark),
+                }
             })
         })
         .collect();
@@ -311,9 +361,19 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
             { "kind": "sticky", "description": "便签卡（默认淡黄 + 轻微倾斜），适合提问/金句" },
             { "kind": "code", "description": "深色语法高亮代码卡，支持 python/typescript/javascript/rust/shell/json" },
             { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌、frame: none/window/polaroid 与下方 Markdown 图注；宽图自动推荐宽尺寸）" },
+            { "kind": "video", "description": "视频动效卡（支持本地 video_path .mp4/.mov/.m4v 内嵌，自动提取 95% 末帧封面 PNG 与时长；frame: seamless 无框融底 / card / window；playback: hold 播完定格 / loop 循环；muted 默认 true；card/window 下支持可选 Markdown 图注）" },
             { "kind": "stat", "description": "指标大字卡：突出一个核心数字（label 眉标 + value 超大指标 + note 可选简短说明）" },
             { "kind": "bar", "description": "极简对比条：title + items ([{ label, value, display }]) 2–6 行横向比例条自动归一化" },
             { "kind": "stamp", "description": "印章贴纸：紧凑微倾角胶囊徽章（text 短词，默认 accent 样式、-4° 倾角）" }
+        ],
+        "video_frames": [
+            VideoFrame::Seamless.as_str(),
+            VideoFrame::Card.as_str(),
+            VideoFrame::Window.as_str(),
+        ],
+        "video_playbacks": [
+            VideoPlayback::Hold.as_str(),
+            VideoPlayback::Loop.as_str(),
         ],
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
@@ -383,7 +443,11 @@ pub(super) struct NodeInput {
     #[serde(default)]
     pub(super) align: Option<TextAlign>,
     #[serde(default)]
-    pub(super) frame: Option<ImageFrame>,
+    pub(super) frame: Option<String>,
+    #[serde(default)]
+    pub(super) playback: Option<VideoPlayback>,
+    #[serde(default)]
+    pub(super) muted: Option<bool>,
     #[serde(default)]
     pub(super) markdown: Option<String>,
     #[serde(default)]
@@ -398,6 +462,8 @@ pub(super) struct NodeInput {
     pub(super) line_numbers: Option<bool>,
     #[serde(default)]
     pub(super) image_path: Option<String>,
+    #[serde(default)]
+    pub(super) video_path: Option<String>,
     #[serde(default)]
     pub(super) label: Option<String>,
     #[serde(default)]
@@ -662,6 +728,22 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     "stamp".to_string(),
                     truncate_preview(text, 80),
                 ),
+                NodeContent::Video {
+                    asset,
+                    duration_ms,
+                    markdown,
+                    ..
+                } => (
+                    "video".to_string(),
+                    format!(
+                        "[{} {:.1}s] {}",
+                        asset.as_deref().unwrap_or("无视频"),
+                        *duration_ms as f32 / 1000.0,
+                        truncate_preview(markdown, 100)
+                    )
+                    .trim()
+                    .to_string(),
+                ),
             };
             let mut obj = json!({
                 "id": n.id.to_string(),
@@ -693,6 +775,22 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     if !frame.is_default() || include_full_content {
                         obj["frame"] = json!(frame);
                     }
+                }
+                NodeContent::Video {
+                    asset,
+                    poster,
+                    duration_ms,
+                    frame,
+                    playback,
+                    muted,
+                    ..
+                } => {
+                    obj["frame"] = json!(frame);
+                    obj["playback"] = json!(playback);
+                    obj["muted"] = json!(muted);
+                    obj["duration_ms"] = json!(duration_ms);
+                    obj["has_asset"] = json!(asset.is_some());
+                    obj["has_poster"] = json!(poster.is_some());
                 }
                 _ => {}
             }
@@ -735,6 +833,16 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     }
                     NodeContent::Stamp { text } => {
                         obj["text"] = json!(text);
+                    }
+                    NodeContent::Video {
+                        asset,
+                        poster,
+                        markdown,
+                        ..
+                    } => {
+                        obj["asset"] = json!(asset);
+                        obj["poster"] = json!(poster);
+                        obj["markdown"] = json!(markdown);
                     }
                 }
             }
@@ -880,7 +988,11 @@ pub(super) struct UpdateNodeInput {
     #[serde(default)]
     align: Option<TextAlign>,
     #[serde(default)]
-    frame: Option<ImageFrame>,
+    frame: Option<String>,
+    #[serde(default)]
+    playback: Option<VideoPlayback>,
+    #[serde(default)]
+    muted: Option<bool>,
     #[serde(default)]
     markdown: Option<String>,
     #[serde(default)]
@@ -895,6 +1007,8 @@ pub(super) struct UpdateNodeInput {
     line_numbers: Option<bool>,
     #[serde(default)]
     image_path: Option<String>,
+    #[serde(default)]
+    video_path: Option<String>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
@@ -1053,6 +1167,23 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         if upd.image_path.is_some() && !matches!(node.content, NodeContent::Image { .. }) {
             return Err(format!("节点 {} 不是 image 卡片，不能设置 image_path", upd.id));
         }
+        if (upd.video_path.is_some() || upd.playback.is_some() || upd.muted.is_some())
+            && !matches!(node.content, NodeContent::Video { .. })
+        {
+            return Err(format!(
+                "节点 {} 不是 video 卡片，不能设置 video_path / playback / muted",
+                upd.id
+            ));
+        }
+        if upd.frame.is_some()
+            && !matches!(
+                node.content,
+                NodeContent::Image { .. } | NodeContent::Video { .. }
+            )
+        {
+            return Err(format!("节点 {} 不是 image 或 video 卡片，不能设置 frame", upd.id));
+        }
+        let mut video_width_override: Option<f32> = None;
         match &mut node.content {
             NodeContent::Text {
                 size,
@@ -1084,8 +1215,8 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                 frame,
                 markdown,
             } => {
-                if let Some(fr) = upd.frame {
-                    *frame = fr;
+                if let Some(raw_fr) = upd.frame.as_deref() {
+                    *frame = parse_image_frame(raw_fr)?;
                 }
                 if let Some(md) = &upd.markdown {
                     *markdown = md.clone();
@@ -1148,6 +1279,49 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                     *text = t.clone();
                 }
             }
+            NodeContent::Video {
+                asset,
+                poster,
+                duration_ms,
+                frame,
+                playback,
+                muted,
+                markdown,
+            } => {
+                if let Some(raw_fr) = upd.frame.as_deref() {
+                    *frame = parse_video_frame(raw_fr)?;
+                }
+                if let Some(pb) = upd.playback {
+                    *playback = pb;
+                }
+                if let Some(m) = upd.muted {
+                    *muted = m;
+                }
+                if let Some(md) = &upd.markdown {
+                    *markdown = md.clone();
+                }
+                if let Some(raw_vid) = upd.video_path.as_deref() {
+                    if raw_vid.trim().is_empty() {
+                        *asset = None;
+                        *poster = None;
+                        *duration_ms = 0;
+                    } else {
+                        let was_empty = asset.is_none();
+                        let emb =
+                            embed_video_from_path(raw_vid, &mut archive.assets, &mut image_dims)?;
+                        *asset = Some(emb.asset_key);
+                        *poster = Some(emb.poster_key);
+                        *duration_ms = emb.duration_ms;
+                        if upd.w.is_none() && was_empty {
+                            video_width_override =
+                                Some(recommended_video_card_width(emb.width, emb.height).max(120.0));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(w_override) = video_width_override {
+            node.w = w_override;
         }
     }
 

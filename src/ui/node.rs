@@ -40,9 +40,63 @@ pub struct PaintableCard {
     pub dragging: bool,
     /// Optional 1-based playback step badge numeral texture (edit mode only).
     pub step_badge: Option<RasterizedText>,
-    /// Optional decoded user image `(RenderImage, pixel_w, pixel_h)` painted directly over `image_slot`.
+    /// Optional edit-mode bottom-right video preview pill `(label_tex, is_previewing)`.
+    /// Always `None` during playback mode.
+    pub video_badge: Option<(RasterizedText, bool)>,
+    /// Optional decoded user image or live video frame `(RenderImage, pixel_w, pixel_h)` painted directly over `image_slot`.
     pub image_overlay: Option<(Arc<RenderImage>, u32, u32)>,
     pub baked: BakedCard,
+}
+
+/// Compute the screen-space bounding rectangle of the edit-mode video preview pill
+/// (`▶ 6.0s` / `⏸ 6.0s`) anchored cleanly in the bottom-right corner of the video media area.
+///
+/// Returns `None` when the video media slot is too small on screen to cleanly display the pill.
+/// Shared by both GPU painting and pointer hit-testing so an invisible pill can never hijack clicks.
+#[allow(clippy::too_many_arguments)]
+pub fn video_preview_badge_screen_rect(
+    card_world_x: f32,
+    card_world_y: f32,
+    card_world_w: f32,
+    card_world_h: f32,
+    rotation_deg: f32,
+    media_slot: Rect,
+    cam: Camera,
+    label_world_w: f32,
+    label_world_h: f32,
+) -> Option<Rect> {
+    let s = cam.s;
+    let screen_w = media_slot.w * s;
+    let screen_h = media_slot.h * s;
+    if screen_w < 88.0 || screen_h < 56.0 {
+        return None;
+    }
+    let pill_h = (22.0_f32).min((screen_h * 0.42).max(16.0));
+    let target_text_h = pill_h * 0.56;
+    let text_scale = target_text_h / label_world_h.max(1.0);
+    let tw = label_world_w * text_scale;
+    let pad_x = (pill_h * 0.38).clamp(6.0, 9.0);
+    let pill_w = (tw + pad_x * 2.0).max(pill_h + 4.0);
+    if screen_w < pill_w + 12.0 || screen_h < pill_h + 12.0 {
+        return None;
+    }
+    let inset = (10.0 * s).clamp(6.0, 12.0);
+
+    // Compute anchor in card-local world coordinates (bottom-right of media_slot), then rotate if tilted.
+    let local_br_x = media_slot.right() - inset / s.max(0.05);
+    let local_br_y = media_slot.bottom() - inset / s.max(0.05);
+    let (anchor_wx, anchor_wy) = if rotation_deg.abs() > 0.01 {
+        let cx = card_world_x + card_world_w * 0.5;
+        let cy = card_world_y + card_world_h * 0.5;
+        let lx = local_br_x - card_world_w * 0.5;
+        let ly = local_br_y - card_world_h * 0.5;
+        let (sin_a, cos_a) = rotation_deg.to_radians().sin_cos();
+        (cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a)
+    } else {
+        (card_world_x + local_br_x, card_world_y + local_br_y)
+    };
+    let sp = cam.world_to_screen(Point2::new(anchor_wx, anchor_wy));
+    Some(Rect::new(sp.x - pill_w, sp.y - pill_h, pill_w, pill_h))
 }
 
 /// Render all visible cards using zero-layout `inset_0` GPU `canvas` layers.
@@ -821,7 +875,8 @@ fn paint_card_chrome_and_base(
     let is_rotated = card.baked.rotation.abs() > 0.01;
 
     // 1. Focus ring, drag lift shadow, and playback drop shadow painted behind the card texture.
-    //    Suppressed on frameless `CardSurface::Plain` text cards so bare typography floats cleanly.
+    //    Suppressed on `CardSurface::Plain` / `CardSurface::Callout` text cards and seamless video
+    //    cards so frameless typography and callout strips never collide with an outer focus ring.
     let hl = if card.baked.suppress_box_chrome {
         0.0
     } else {
@@ -887,10 +942,12 @@ fn paint_card_chrome_and_base(
         );
     }
 
-    // 2. Unified Retina card texture.
-    paint_surface(ox, oy, cam, card.world_x, card.world_y, &card.baked.full, window);
+    // 2. Unified Retina card texture (skipped for upright frameless `VideoFrame::Seamless` cards).
+    if let Some(full) = &card.baked.full {
+        paint_surface(ox, oy, cam, card.world_x, card.world_y, full, window);
+    }
 
-    // 2b. Real embedded user image painted directly via GPUI GPU texture (never baked into CoreGraphics).
+    // 2b. Real embedded user image or live video frame painted directly via GPUI GPU texture.
     if let (Some((slot, slot_radius)), Some((img, iw, ih))) =
         (card.baked.image_slot, &card.image_overlay)
     {
@@ -908,6 +965,65 @@ fn paint_card_chrome_and_base(
             draw_bounds,
             Corners::all(px(slot_radius * s)),
             img.clone(),
+            0,
+            false,
+        );
+    }
+
+    // 2c. Edit-mode translucent dark video preview pill (`▶ 6.0s` / `⏸ 6.0s`) at bottom-right of media.
+    if let (Some((badge_tex, is_previewing)), Some((media_slot, _))) =
+        (&card.video_badge, card.baked.media_slot)
+        && let Some(pill) = video_preview_badge_screen_rect(
+            card.world_x,
+            card.world_y,
+            card.baked.world_w,
+            card.baked.world_h,
+            card.baked.rotation,
+            media_slot,
+            cam,
+            badge_tex.world_w,
+            badge_tex.world_h,
+        )
+    {
+        let pill_bounds = Bounds::new(
+            point(px(ox + pill.x), px(oy + pill.y)),
+            size(px(pill.w), px(pill.h)),
+        );
+        let pill_bg = if *is_previewing {
+            accent.opacity(0.88)
+        } else {
+            gpui::black().opacity(0.64)
+        };
+        let pill_border = if *is_previewing {
+            gpui::white().opacity(0.32)
+        } else {
+            gpui::white().opacity(0.18)
+        };
+        window.paint_quad(PaintQuad {
+            bounds: pill_bounds,
+            corner_radii: Corners::all(px(pill.h * 0.5)),
+            background: pill_bg.into(),
+            border_widths: Edges::all(px(1.0)),
+            border_color: pill_border,
+            border_style: BorderStyle::Solid,
+        });
+
+        let target_h = pill.h * 0.56;
+        let text_scale = target_h / badge_tex.world_h.max(1.0);
+        let tw = badge_tex.world_w * text_scale;
+        let th = badge_tex.world_h * text_scale;
+        let text_bounds = Bounds::new(
+            point(
+                px(ox + pill.x + (pill.w - tw) * 0.5),
+                px(oy + pill.y + (pill.h - th) * 0.5),
+            ),
+            size(px(tw), px(th)),
+        );
+        let _ = window.paint_image(
+            text_bounds,
+            text_bounds,
+            Corners::default(),
+            badge_tex.image.clone(),
             0,
             false,
         );
@@ -1195,5 +1311,37 @@ fn paint_ellipse(bounds: Bounds<Pixels>, stroke_width: f32, color: Hsla, window:
 
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_preview_badge_hidden_when_zoomed_out_and_visible_at_normal_zoom() {
+        let slot = Rect::new(0.0, 0.0, 560.0, 315.0);
+        // Zoomed out to 15%: 84x47 screen px (< 88x56 threshold) -> hidden for both paint & hit-test.
+        let cam_far = Camera { tx: 0.0, ty: 0.0, s: 0.15 };
+        assert!(
+            video_preview_badge_screen_rect(0.0, 0.0, 560.0, 315.0, 0.0, slot, cam_far, 42.0, 14.0)
+                .is_none()
+        );
+        // At 100% zoom: 560x315 screen px -> visible bottom-right pill.
+        let cam_near = Camera { tx: 0.0, ty: 0.0, s: 1.0 };
+        let pill = video_preview_badge_screen_rect(
+            0.0,
+            0.0,
+            560.0,
+            315.0,
+            0.0,
+            slot,
+            cam_near,
+            42.0,
+            14.0,
+        )
+        .expect("pill should be visible at 100% zoom");
+        assert!(pill.w > 30.0 && pill.h >= 16.0);
+        assert!(pill.right() <= 560.0 && pill.bottom() <= 315.0);
     }
 }

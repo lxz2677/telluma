@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use telluma::engine::export_html::{HtmlExportOptions, write_board_html};
 use telluma::engine::storage::AssetStore;
 use telluma::i18n::Lang;
-use telluma::model::sample::guide_board_for;
+use telluma::model::sample::{guide_board_for, guide_embedded_assets};
 
 fn main() {
     let out_dir = std::env::args()
@@ -15,7 +15,6 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("dist/demos"));
 
-    let assets = AssetStore::default();
     let targets = [
         (Lang::Zh, "guide-zh.html", "Telluma 使用指南"),
         (Lang::En, "guide-en.html", "Telluma User Guide"),
@@ -23,6 +22,7 @@ fn main() {
 
     for (lang, filename, title) in targets {
         let board = guide_board_for(lang);
+        let assets = AssetStore::from_embedded(guide_embedded_assets(lang));
         let options = HtmlExportOptions {
             title: title.to_string(),
             include_signature: false,

@@ -3,7 +3,8 @@
 //! Architecture:
 //! - [`common`]: 100% cross-platform geometry, text-decoration metrics, and pixel/PNG helpers.
 //! - [`icon`]: cross-platform Telluma brand icon vector recipe rendered via [`rasterize_surface_png`].
-//! - `mac/` (and future `win/`): strictly OS-native rendering (`renderer`) and desktop shell (`shell`).
+//! - `mac/` (and future `win/`): strictly OS-native rendering (`renderer`), desktop shell (`shell`),
+//!   and native video probing/playback (`video`).
 //!
 //! Every other module (`model/`, `engine/`, `ui/`, `mcp/`) calls only this facade and contains
 //! zero `#[cfg(target_os)]` platform branches.
@@ -293,6 +294,265 @@ pub fn rasterize_surface_png(
 ) -> Option<Vec<u8>> {
     let baked = rasterize_surface(world_w, world_h, 0.0, scale, ops)?;
     common::bgra_render_image_to_png(&baked.image)
+}
+
+/// Metadata and 95% end-frame poster PNG extracted from a local video file.
+#[derive(Debug, Clone)]
+pub struct ProbedVideo {
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+    pub poster_png: Vec<u8>,
+}
+
+/// Probe a local video file (`.mp4`, `.mov`, `.m4v`) for display dimensions, duration, and a
+/// 95% end-frame PNG poster using the OS native media engine (`AVFoundation` on macOS).
+pub fn probe_video_file(path: &Path) -> Result<ProbedVideo, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::probe_video_file(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("当前平台暂不支持原生视频解析".into())
+    }
+}
+
+/// Cross-platform facade for real-time hardware-decoded video playback into GPUI [`RenderImage`]s.
+pub struct VideoPlayer {
+    #[cfg(target_os = "macos")]
+    inner: mac::MacVideoPlayer,
+    #[cfg(not(target_os = "macos"))]
+    looped: bool,
+    #[cfg(not(target_os = "macos"))]
+    muted: bool,
+    #[cfg(not(target_os = "macos"))]
+    paused: bool,
+}
+
+impl VideoPlayer {
+    /// Construct a video player directly from a cached local MP4/MOV/M4V file on disk.
+    ///
+    /// Does NOT delete `path` on [`Drop`] (callers own the cached temp file's lifetime).
+    pub fn from_file(path: &Path, looped: bool, muted: bool) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                inner: mac::MacVideoPlayer::from_file(path, looped, muted)?,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, looped, muted);
+            Err("当前平台暂不支持原生视频播放".into())
+        }
+    }
+
+    /// Construct a video player from embedded MP4/MOV/M4V bytes.
+    pub fn from_bytes(bytes: &[u8], ext: &str, looped: bool, muted: bool) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                inner: mac::MacVideoPlayer::from_bytes(bytes, ext, looped, muted)?,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (bytes, ext, looped, muted);
+            Err("当前平台暂不支持原生视频播放".into())
+        }
+    }
+
+    /// Decode frame 0 into a GPUI [`RenderImage`] (sRGB, capped to 1920px wide) so play-mode
+    /// step reveals display frame 0 during the fade-in lead-in instead of flashing the end poster.
+    pub fn first_frame(&self) -> Option<Arc<RenderImage>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.first_frame()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Seek cleanly to frame 0 and start playback.
+    pub fn play_from_start(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.play_from_start();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.paused = false;
+        }
+    }
+
+    /// Pause or resume video playback.
+    pub fn set_paused(&mut self, paused: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_paused(paused);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.paused = paused;
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.is_paused()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.paused
+        }
+    }
+
+    pub fn set_looped(&mut self, looped: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_looped(looped);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.looped = looped;
+        }
+    }
+
+    pub fn is_looped(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.is_looped()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.looped
+        }
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_muted(muted);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.muted = muted;
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.is_muted()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.muted
+        }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.has_ended()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Poll for a newly decoded video frame at the current presentation host time.
+    pub fn poll_frame(&mut self) -> Option<Arc<RenderImage>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.poll_frame()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+}
+
+const STALE_VIDEO_TEMP_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+
+#[cfg(unix)]
+fn is_process_alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    // ESRCH (3) means the process is gone; EPERM means it is still alive under another user.
+    std::io::Error::last_os_error().raw_os_error() != Some(3)
+}
+
+#[cfg(not(unix))]
+fn is_process_alive(_pid: u32) -> bool {
+    true
+}
+
+fn should_remove_stale_video_temp(
+    file_name: &str,
+    current_pid: u32,
+    age_secs: u64,
+    is_pid_alive: impl Fn(u32) -> bool,
+) -> bool {
+    let Some(rest) = file_name.strip_prefix("telluma-video-") else {
+        return false;
+    };
+    if let Some((pid_str, _)) = rest.split_once('-')
+        && let Ok(pid) = pid_str.parse::<u32>()
+    {
+        if pid == current_pid {
+            return false;
+        }
+        return !is_pid_alive(pid) || age_secs >= STALE_VIDEO_TEMP_MAX_AGE_SECS;
+    }
+    age_secs >= STALE_VIDEO_TEMP_MAX_AGE_SECS
+}
+
+/// Remove leftover `telluma-video-*` temp files in `$TMPDIR` whose owning PID is no longer alive
+/// (or that are older than 24 hours). Called once on app startup.
+pub fn cleanup_stale_video_temp_files() {
+    let temp_dir = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+        return;
+    };
+    let current_pid = std::process::id();
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with("telluma-video-") {
+            continue;
+        }
+        let age_secs = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .map_or(0, |d| d.as_secs());
+        if should_remove_stale_video_temp(&name, current_pid, age_secs, is_process_alive) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Detect the operating system's preferred UI language (`NSLocale.preferredLanguages` on macOS,
@@ -652,5 +912,109 @@ mod tests {
             ..spec
         };
         assert!(rasterize_text_block(&narrow).is_some());
+    }
+
+    #[test]
+    fn stale_video_temp_cleanup_policy_protects_live_and_current_processes() {
+        let cur_pid = 4242;
+        let day = STALE_VIDEO_TEMP_MAX_AGE_SECS;
+        // Unrelated files are never removed.
+        assert!(!should_remove_stale_video_temp("other.mp4", cur_pid, day * 2, |_| false));
+        // Current process files are never removed regardless of age.
+        assert!(!should_remove_stale_video_temp(
+            "telluma-video-4242-w1-abcdef.mp4",
+            cur_pid,
+            day * 2,
+            |_| true,
+        ));
+        // Dead PID files are removed immediately.
+        assert!(should_remove_stale_video_temp(
+            "telluma-video-9999-w1-abcdef.mp4",
+            cur_pid,
+            10,
+            |pid| pid == cur_pid,
+        ));
+        // Live other-PID files are preserved while fresh, removed past 24h.
+        assert!(!should_remove_stale_video_temp(
+            "telluma-video-8888-w1-abcdef.mp4",
+            cur_pid,
+            100,
+            |_| true,
+        ));
+        assert!(should_remove_stale_video_temp(
+            "telluma-video-8888-w1-abcdef.mp4",
+            cur_pid,
+            day,
+            |_| true,
+        ));
+        // Legacy UUID-only filenames (no PID prefix) are removed past 24h.
+        assert!(!should_remove_stale_video_temp(
+            "telluma-video-550e8400-e29b-41d4-a716-446655440000.mp4",
+            cur_pid,
+            100,
+            |_| false,
+        ));
+        assert!(should_remove_stale_video_temp(
+            "telluma-video-550e8400-e29b-41d4-a716-446655440000.mp4",
+            cur_pid,
+            day,
+            |_| false,
+        ));
+    }
+
+    #[test]
+    fn probes_and_initializes_native_video_backend_on_real_mp4() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let mp4_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/guide/attention-zh.mp4");
+        assert!(mp4_path.is_file(), "guide MP4 asset missing: {}", mp4_path.display());
+
+        let probed = probe_video_file(&mp4_path).expect("probe_video_file should succeed on MP4");
+        assert!(probed.width > 0 && probed.height > 0);
+        assert!(
+            probed.duration_ms >= 2_000,
+            "unexpected duration_ms: {}",
+            probed.duration_ms
+        );
+        assert!(
+            probed.poster_png.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "poster must be a valid PNG"
+        );
+        assert_eq!(
+            crate::engine::sniff_image_dimensions(&probed.poster_png),
+            Some((probed.width.min(1920), probed.height))
+        );
+        assert!(
+            probed.poster_png.len() > 5_000,
+            "poster PNG unexpectedly small: {} bytes",
+            probed.poster_png.len()
+        );
+
+        // Verify VideoPlayer lifecycle (load from file + bytes, first_frame, controls, poll_frame, clean drop).
+        let mut player =
+            VideoPlayer::from_file(&mp4_path, false, true).expect("create VideoPlayer from file");
+        assert!(player.is_paused());
+        assert!(!player.is_looped());
+        assert!(player.is_muted());
+        assert!(!player.has_ended());
+        assert!(player.first_frame().is_some(), "first_frame should decode frame 0");
+
+        player.play_from_start();
+        assert!(!player.is_paused());
+        player.set_muted(false);
+        assert!(!player.is_muted());
+        player.set_looped(true);
+        assert!(player.is_looped());
+        let _ = player.poll_frame();
+        player.set_paused(true);
+        assert!(player.is_paused());
+        drop(player);
+
+        let bytes = std::fs::read(&mp4_path).expect("read test mp4");
+        let bytes_player =
+            VideoPlayer::from_bytes(&bytes, "mp4", false, true).expect("create VideoPlayer from bytes");
+        assert!(bytes_player.is_paused());
+        drop(bytes_player);
     }
 }

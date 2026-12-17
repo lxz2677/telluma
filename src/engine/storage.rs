@@ -7,7 +7,7 @@
 //! ├── manifest.json          # Archive container metadata (`format_version`, `board_version`, `app_version`)
 //! ├── document.json          # Serialized `Board` (UTF-8 JSON with `version`)
 //! ├── thumbnail.png          # Optional ~480x300 PNG preview for the Welcome window
-//! └── assets/<sha256>.<ext>  # Deduplicated embedded images stored uncompressed (`Stored`)
+//! └── assets/<sha256>.<ext>  # Deduplicated embedded images & videos stored uncompressed (`Stored`)
 //! ```
 //!
 //! Works identically on macOS and Windows: single file in Finder / Explorer, native file
@@ -18,6 +18,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -135,14 +136,27 @@ impl From<LoadError> for StorageError {
 }
 
 /// Content-addressed in-memory store for embedded binary assets (`assets/<sha256>.<ext>`).
+///
+/// Payloads are stored as [`Arc<[u8]>`] so cloning an [`AssetStore`] for off-thread background
+/// autosaves only increments reference counts with zero video/image buffer copies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AssetStore {
-    entries: HashMap<String, Vec<u8>>,
+    entries: HashMap<String, Arc<[u8]>>,
 }
 
 impl AssetStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Build an [`AssetStore`] pre-populated with static `(archive_path, bytes)` entries
+    /// (such as built-in guide media from `model::sample::guide_embedded_assets`).
+    pub fn from_embedded<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
+        let mut store = Self::new();
+        for (path, bytes) in entries {
+            store.insert_raw(path.to_string(), bytes.to_vec());
+        }
+        store
     }
 
     /// Hash `bytes` with SHA-256 and store under `assets/<hash>.<ext>`, deduplicating identical
@@ -151,20 +165,22 @@ impl AssetStore {
         let hash = hex::encode(Sha256::digest(&bytes));
         let ext = sanitize_extension(ext_hint);
         let key = format!("{ASSETS_PREFIX}{hash}.{ext}");
-        self.entries.entry(key.clone()).or_insert(bytes);
+        self.entries
+            .entry(key.clone())
+            .or_insert_with(|| Arc::from(bytes));
         key
     }
 
     /// Insert an asset directly under a validated archive path (used when loading archives).
     pub fn insert_raw(&mut self, archive_path: String, bytes: Vec<u8>) {
         if let Some(clean) = normalize_asset_path(&archive_path) {
-            self.entries.insert(clean, bytes);
+            self.entries.insert(clean, Arc::from(bytes));
         }
     }
 
     pub fn get(&self, archive_path: &str) -> Option<&[u8]> {
         let key = normalize_asset_path(archive_path)?;
-        self.entries.get(&key).map(Vec::as_slice)
+        self.entries.get(&key).map(Arc::as_ref)
     }
 
     pub fn contains(&self, archive_path: &str) -> bool {
@@ -179,7 +195,7 @@ impl AssetStore {
         self.entries.is_empty()
     }
 
-    /// Remove any stored assets no longer referenced by any image node in `board`.
+    /// Remove any stored assets no longer referenced by any image or video node in `board`.
     /// Returns the number of pruned assets.
     pub fn prune_unreferenced(&mut self, board: &Board) -> usize {
         let referenced = referenced_assets(board);
@@ -955,7 +971,7 @@ pub fn load_archive(path: &Path) -> Result<TellumaArchive, StorageError> {
         if let Some(clean_key) = normalize_asset_path(&raw_name) {
             let mut buf = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut buf)?;
-            assets.entries.insert(clean_key, buf);
+            assets.entries.insert(clean_key, Arc::from(buf));
         }
     }
 
@@ -1043,12 +1059,27 @@ fn read_zip_bytes(zip: &mut ZipArchive<File>, name: &str) -> Result<Option<Vec<u
 fn referenced_assets(board: &Board) -> HashSet<String> {
     let mut set = HashSet::new();
     for node in &board.nodes {
-        if let NodeContent::Image {
-            asset: Some(path), ..
-        } = &node.content
-            && let Some(clean) = normalize_asset_path(path)
-        {
-            set.insert(clean);
+        match &node.content {
+            NodeContent::Image {
+                asset: Some(path), ..
+            } => {
+                if let Some(clean) = normalize_asset_path(path) {
+                    set.insert(clean);
+                }
+            }
+            NodeContent::Video { asset, poster, .. } => {
+                if let Some(path) = asset
+                    && let Some(clean) = normalize_asset_path(path)
+                {
+                    set.insert(clean);
+                }
+                if let Some(path) = poster
+                    && let Some(clean) = normalize_asset_path(path)
+                {
+                    set.insert(clean);
+                }
+            }
+            _ => {}
         }
     }
     set
@@ -1538,5 +1569,110 @@ mod tests {
         }
         assert!(decode_base64("not!valid").is_none());
         assert!(decode_base64("abc").is_none());
+    }
+
+    #[test]
+    fn video_and_poster_assets_roundtrip_dedup_and_prune_correctly() {
+        let dir = unique_test_dir("video-assets");
+        let path = dir.join("video-board.telluma");
+
+        let mut board = Board::empty(TemplateId::Beige);
+        let mut assets = AssetStore::new();
+
+        let mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec();
+        let mov_bytes = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ".to_vec();
+        let m4v_bytes = b"\x00\x00\x00\x18ftypM4V \x00\x00\x00\x00M4V ".to_vec();
+
+        // Minimal PNG header (1440x880) for poster dimension sniffing.
+        let mut poster_png = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
+        poster_png.extend_from_slice(&1440u32.to_be_bytes());
+        poster_png.extend_from_slice(&880u32.to_be_bytes());
+
+        let video_key = assets.insert_bytes(mp4_bytes.clone(), ".MP4");
+        let dup_video_key = assets.insert_bytes(mp4_bytes.clone(), "mp4");
+        assert_eq!(video_key, dup_video_key);
+        assert!(video_key.starts_with("assets/") && video_key.ends_with(".mp4"));
+
+        let poster_key = assets.insert_bytes(poster_png.clone(), "png");
+        let orphan_mov = assets.insert_bytes(mov_bytes, "MOV");
+        let orphan_m4v = assets.insert_bytes(m4v_bytes, ".m4v");
+        assert!(orphan_mov.ends_with(".mov"));
+        assert!(orphan_m4v.ends_with(".m4v"));
+        assert_eq!(assets.len(), 4);
+
+        let vid_id = NodeId::new();
+        board.nodes.push(Node {
+            id: vid_id,
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(video_key.clone()),
+                poster: Some(poster_key.clone()),
+                duration_ms: 6000,
+                frame: crate::model::VideoFrame::Seamless,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                markdown: "# Demo".into(),
+            },
+        });
+        board.steps.push(vec![vid_id]);
+
+        // Image dimensions map sniffs poster PNG and safely skips MP4 binary.
+        let dims = assets.image_dimensions();
+        assert_eq!(dims.get(&poster_key), Some(&(1440, 880)));
+        assert!(!dims.contains_key(&video_key));
+
+        // Save archive writes ONLY referenced video + poster uncompressed (`Stored`).
+        save_archive(&path, &board, &assets, None).expect("save video archive");
+
+        // Verify ZIP compression method is Stored for both video and poster entries.
+        {
+            let file = File::open(&path).expect("open zip");
+            let mut zip = ZipArchive::new(file).expect("parse zip");
+            assert_eq!(
+                zip.by_name(&video_key).expect("video entry").compression(),
+                CompressionMethod::Stored
+            );
+            assert_eq!(
+                zip.by_name(&poster_key).expect("poster entry").compression(),
+                CompressionMethod::Stored
+            );
+            assert!(zip.by_name(&orphan_mov).is_err());
+            assert!(zip.by_name(&orphan_m4v).is_err());
+        }
+
+        // Load roundtrip preserves both video & poster bytes.
+        let loaded = load_archive(&path).expect("load video archive");
+        assert_eq!(loaded.board, board);
+        assert_eq!(loaded.assets.get(&video_key), Some(mp4_bytes.as_slice()));
+        assert_eq!(loaded.assets.get(&poster_key), Some(poster_png.as_slice()));
+        assert_eq!(loaded.assets.len(), 2);
+
+        // In-memory prune_unreferenced retains BOTH video asset and poster, pruning orphans.
+        let pruned = assets.prune_unreferenced(&board);
+        assert_eq!(pruned, 2);
+        assert!(assets.contains(&video_key));
+        assert!(assets.contains(&poster_key));
+        assert!(!assets.contains(&orphan_mov));
+        assert!(!assets.contains(&orphan_m4v));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asset_store_clone_shares_arc_buffers_with_zero_copy() {
+        let mut store = AssetStore::new();
+        let key = store.insert_bytes(vec![0xAB; 4096], "mp4");
+        let cloned = store.clone();
+        let orig_ptr = store.get(&key).expect("orig bytes").as_ptr();
+        let clone_ptr = cloned.get(&key).expect("cloned bytes").as_ptr();
+        assert_eq!(orig_ptr, clone_ptr, "AssetStore::clone must share Arc<[u8]> without memcpy");
     }
 }

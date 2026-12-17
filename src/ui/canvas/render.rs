@@ -49,6 +49,7 @@ impl Render for CanvasView {
         }
 
         let now = self.now_secs();
+        let video_anim_active = self.tick_active_videos(now, window);
         let cam = self.camera.sample(now);
         let motion = self.template.motion;
         let is_playing = self.play.is_some();
@@ -57,7 +58,8 @@ impl Render for CanvasView {
             || self
                 .play
                 .as_ref()
-                .is_some_and(|p| p.anim.is_animating(now, &motion));
+                .is_some_and(|p| p.anim.is_animating(now, &motion))
+            || video_anim_active;
         if anim_running {
             window.request_animation_frame();
         }
@@ -199,14 +201,37 @@ impl Render for CanvasView {
                     (1.0, 0.0, None, 0.0)
                 };
 
-            let image_overlay = match &node.content {
+            let static_media_overlay = match &node.content {
                 NodeContent::Image {
                     asset: Some(key), ..
+                }
+                | NodeContent::Video {
+                    poster: Some(key), ..
                 } => self
                     .decoded_images
                     .get(key)
                     .map(|d| (d.image.clone(), d.pixel_w, d.pixel_h)),
                 _ => None,
+            };
+
+            let live_video_frame = if let Some(play) = &self.play {
+                play.active_videos
+                    .iter()
+                    .find(|v| v.node_id == node.id)
+                    .and_then(|v| {
+                        v.latest_frame
+                            .as_ref()
+                            .map(|img| (img.clone(), v.frame_w, v.frame_h))
+                    })
+            } else {
+                self.edit_video_preview
+                    .as_ref()
+                    .filter(|v| v.node_id == node.id)
+                    .and_then(|v| {
+                        v.latest_frame
+                            .as_ref()
+                            .map(|img| (img.clone(), v.frame_w, v.frame_h))
+                    })
             };
 
             let baked = if want_high_zoom
@@ -225,7 +250,7 @@ impl Render for CanvasView {
                             &self.template,
                             &self.highlight_cache,
                             &self.image_dims,
-                            image_overlay.as_ref().map(|(img, _, _)| img),
+                            static_media_overlay.as_ref().map(|(img, _, _)| img),
                         )
                     {
                         high_zoom_jobs.push(job);
@@ -239,7 +264,7 @@ impl Render for CanvasView {
                         &self.template,
                         &self.highlight_cache,
                         &self.image_dims,
-                        image_overlay.as_ref().map(|(img, _, _)| img),
+                        static_media_overlay.as_ref().map(|(img, _, _)| img),
                     )
                     .cloned()
                 else {
@@ -247,6 +272,8 @@ impl Render for CanvasView {
                 };
                 std_baked
             };
+
+            let image_overlay = live_video_frame.or(static_media_overlay);
 
             let selected = !is_playing
                 && (self.editor.is_node_selected(node.id)
@@ -282,6 +309,32 @@ impl Render for CanvasView {
             } else {
                 None
             };
+            let video_badge = if !is_playing
+                && let NodeContent::Video {
+                    asset: Some(_),
+                    duration_ms,
+                    ..
+                } = &node.content
+            {
+                let is_previewing = self.edit_video_preview.as_ref().is_some_and(|v| {
+                    v.node_id == node.id && !v.player.is_paused() && !v.player.has_ended()
+                });
+                let label = video_preview_badge_label(*duration_ms, is_previewing);
+                self.card_cache
+                    .get_or_bake_label(
+                        &label,
+                        true,
+                        11.5,
+                        FontWeight::MEDIUM,
+                        1.2,
+                        gpui::white(),
+                        RasterTier::Standard,
+                    )
+                    .cloned()
+                    .map(|tex| (tex, is_previewing))
+            } else {
+                None
+            };
 
             paintable_cards.push(PaintableCard {
                 world_x: node.x,
@@ -293,6 +346,7 @@ impl Render for CanvasView {
                 selected,
                 dragging,
                 step_badge,
+                video_badge,
                 image_overlay,
                 baked,
             });
@@ -449,6 +503,10 @@ impl Render for CanvasView {
                 let radius = match tnode.content {
                     NodeContent::Code { .. } => self.template.code_theme.outer_radius,
                     NodeContent::Stamp { .. } => (trect.h * 0.5).min(22.0),
+                    NodeContent::Video {
+                        frame: VideoFrame::Seamless,
+                        ..
+                    } => seamless_video_corner_radius(&self.template, &tnode.style),
                     _ => self.template.card_style(&tnode.style).radius,
                 };
                 Some((trect, tnode.rotation, radius))
@@ -622,6 +680,9 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_play_zoom_in))
             .on_action(cx.listener(Self::on_play_zoom_out))
             .on_action(cx.listener(Self::on_play_reset_camera))
+            .on_action(cx.listener(Self::on_play_video_replay))
+            .on_action(cx.listener(Self::on_play_video_toggle_pause))
+            .on_action(cx.listener(Self::on_play_video_toggle_mute))
             .on_action(cx.listener(Self::on_toggle_presenter_view))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
@@ -701,11 +762,14 @@ impl Render for CanvasView {
         {
             let active_image = session.editing_node_id().and_then(|nid| {
                 let node = board.node(nid)?;
-                let NodeContent::Image {
-                    asset: Some(key), ..
-                } = &node.content
-                else {
-                    return None;
+                let key = match &node.content {
+                    NodeContent::Image {
+                        asset: Some(key), ..
+                    }
+                    | NodeContent::Video {
+                        poster: Some(key), ..
+                    } => key,
+                    _ => return None,
                 };
                 let decoded = self.decoded_images.get(key)?;
                 let slot_h = self
@@ -794,12 +858,47 @@ impl Render for CanvasView {
                 let entity_pres = entity.clone();
                 let entity_exit = entity.clone();
                 let entity_reset = entity.clone();
-                let entity_hover = entity;
+                let entity_hover = entity.clone();
 
                 let has_chapters = board.has_effective_chapters();
                 let progress_visible = board.has_visible_progress();
                 let presenter_open = self.presenter_window.is_some();
                 let lang = current_lang(cx);
+                let video_controls = if !play.player.overview
+                    && !play.player.preview_all
+                    && !play.player.ending_overview
+                    && !play.active_videos.is_empty()
+                {
+                    let is_video_playing = play.active_videos.iter().any(|v| {
+                        v.start_at_secs.is_some()
+                            || (!v.player.is_paused() && !v.player.has_ended())
+                    });
+                    let is_video_muted = play.active_videos.iter().all(|v| v.player.is_muted());
+                    let e_vp = entity.clone();
+                    let e_vr = entity.clone();
+                    let e_vm = entity.clone();
+                    Some(PlayHudVideoState {
+                        is_playing: is_video_playing,
+                        is_muted: is_video_muted,
+                        on_toggle_pause: Box::new(move |_window, cx| {
+                            let _ = e_vp.update(cx, |view, cx| {
+                                view.toggle_pause_active_play_videos(cx);
+                            });
+                        }),
+                        on_replay: Box::new(move |_window, cx| {
+                            let _ = e_vr.update(cx, |view, cx| {
+                                view.replay_active_play_videos(cx);
+                            });
+                        }),
+                        on_toggle_mute: Box::new(move |_window, cx| {
+                            let _ = e_vm.update(cx, |view, cx| {
+                                view.toggle_mute_active_play_videos(cx);
+                            });
+                        }),
+                    })
+                } else {
+                    None
+                };
 
                 let hud = render_play_hud(
                     &play.player,
@@ -807,6 +906,7 @@ impl Render for CanvasView {
                     has_chapters,
                     progress_visible,
                     presenter_open,
+                    video_controls,
                     zoom_percent,
                     hud_op,
                     &self.ui_theme,

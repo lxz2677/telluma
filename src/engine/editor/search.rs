@@ -45,7 +45,8 @@ pub fn search_board(board: &Board, query: &str) -> Vec<SearchMatch> {
         let hit = match &node.content {
             NodeContent::Text { markdown, .. }
             | NodeContent::Sticky { markdown }
-            | NodeContent::Image { markdown, .. } => matches_all_tokens(&[markdown.as_str()], &tokens),
+            | NodeContent::Image { markdown, .. }
+            | NodeContent::Video { markdown, .. } => matches_all_tokens(&[markdown.as_str()], &tokens),
             NodeContent::Code {
                 lang,
                 code,

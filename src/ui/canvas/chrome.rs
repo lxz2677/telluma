@@ -248,15 +248,42 @@ impl CanvasView {
                     let selected_frees = self.editor.selected_frees();
                     if selected_nodes.len() == 1 && selected_frees.is_empty() {
                         let nid = selected_nodes[0];
-                        entries.push(make_action(
-                            "menu-edit-node-text",
-                            lang.ctx_edit_text(),
-                            Some("⏎"),
-                            false,
-                            Box::new(move |v, window, cx| {
-                                v.begin_inline_edit_node(nid, window, cx);
-                            }),
-                        ));
+                        match self.store.board().node(nid).map(|n| &n.content) {
+                            Some(NodeContent::Video { frame, .. }) => {
+                                entries.push(make_action(
+                                    "menu-replace-video",
+                                    lang.ctx_replace_video(),
+                                    None,
+                                    false,
+                                    Box::new(move |v, window, cx| {
+                                        v.active_menu = None;
+                                        v.pick_video_for_node(nid, window, cx);
+                                    }),
+                                ));
+                                if *frame != VideoFrame::Seamless {
+                                    entries.push(make_action(
+                                        "menu-edit-node-text",
+                                        lang.ctx_edit_text(),
+                                        Some("⏎"),
+                                        false,
+                                        Box::new(move |v, window, cx| {
+                                            v.begin_inline_edit_node(nid, window, cx);
+                                        }),
+                                    ));
+                                }
+                            }
+                            _ => {
+                                entries.push(make_action(
+                                    "menu-edit-node-text",
+                                    lang.ctx_edit_text(),
+                                    Some("⏎"),
+                                    false,
+                                    Box::new(move |v, window, cx| {
+                                        v.begin_inline_edit_node(nid, window, cx);
+                                    }),
+                                ));
+                            }
+                        }
                     } else if selected_nodes.is_empty()
                         && selected_frees.len() == 1
                         && self.store.board().free(selected_frees[0]).is_some_and(|f| {
@@ -571,6 +598,18 @@ impl CanvasView {
                                 style: node.style.clone(),
                                 rotation: node.rotation,
                             },
+                            NodeContent::Video {
+                                frame,
+                                playback,
+                                muted,
+                                ..
+                            } => FloatingToolbarKind::SingleVideo {
+                                node_id: nid,
+                                style: node.style.clone(),
+                                frame: *frame,
+                                playback: *playback,
+                                muted: *muted,
+                            },
                             NodeContent::Image { frame, .. } => FloatingToolbarKind::SingleImage {
                                 node_id: nid,
                                 style: node.style.clone(),
@@ -640,6 +679,10 @@ impl CanvasView {
         let e_img_frame = entity.clone();
         let e_tilt = entity.clone();
         let e_pick_img = entity.clone();
+        let e_pick_vid = entity.clone();
+        let e_vid_frame = entity.clone();
+        let e_vid_playback = entity.clone();
+        let e_vid_mute = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
         let e_sides = entity.clone();
@@ -710,6 +753,31 @@ impl CanvasView {
                 on_pick_image: Box::new(move |nid, window, cx| {
                     let _ = e_pick_img.update(cx, |view, cx| {
                         view.pick_image_for_node(nid, window, cx);
+                    });
+                }),
+                on_pick_video: Box::new(move |nid, window, cx| {
+                    let _ = e_pick_vid.update(cx, |view, cx| {
+                        view.pick_video_for_node(nid, window, cx);
+                    });
+                }),
+                on_set_video_frame: Box::new(move |nid, frame, _window, cx| {
+                    let _ = e_vid_frame.update(cx, |view, cx| {
+                        view.store.set_video_frame(nid, frame);
+                        cx.notify();
+                    });
+                }),
+                on_set_video_playback: Box::new(move |nid, playback, _window, cx| {
+                    let _ = e_vid_playback.update(cx, |view, cx| {
+                        view.store.set_video_playback(nid, playback);
+                        view.sync_edit_video_preview_settings(nid);
+                        cx.notify();
+                    });
+                }),
+                on_set_video_muted: Box::new(move |nid, muted, _window, cx| {
+                    let _ = e_vid_mute.update(cx, |view, cx| {
+                        view.store.set_video_muted(nid, muted);
+                        view.sync_edit_video_preview_settings(nid);
+                        cx.notify();
                     });
                 }),
                 on_set_code_lang: Box::new(move |nid, lang, _window, cx| {

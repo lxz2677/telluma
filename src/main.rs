@@ -45,6 +45,8 @@ fn main() {
         return;
     }
 
+    telluma::platform::cleanup_stale_video_temp_files();
+
     let (open_url_tx, open_url_rx) = async_channel::unbounded::<Vec<PathBuf>>();
 
     let app = gpui_platform::application();

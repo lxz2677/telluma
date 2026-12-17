@@ -1514,20 +1514,22 @@ pub fn icon_surface_plain(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
-/// Callout bar icon: left vertical accent bar + two horizontal lines (`CardSurface::Callout`).
+/// Soft matte tinted highlight card icon: subtle tinted fill + two crisp text lines (`CardSurface::Callout`).
 pub fn icon_surface_callout(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {
-        let mut bar = stroke_builder(2.3);
-        bar.move_to(norm(b, 5.5, 5.8));
-        bar.line_to(norm(b, 5.5, 18.2));
-        if let Ok(path) = bar.build() {
-            window.paint_path(path, color);
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut fill = PathBuilder::fill();
+        push_rounded_rect(&mut fill, ox + 4.5 * s, oy + 5.5 * s, 15.0 * s, 13.0 * s, 2.8 * s);
+        if let Ok(path) = fill.build() {
+            window.paint_path(path, color.opacity(0.22));
         }
         let mut lines = stroke_builder(1.55);
-        lines.move_to(norm(b, 10.0, 9.5));
-        lines.line_to(norm(b, 19.0, 9.5));
-        lines.move_to(norm(b, 10.0, 14.5));
-        lines.line_to(norm(b, 16.5, 14.5));
+        lines.move_to(norm(b, 7.5, 10.0));
+        lines.line_to(norm(b, 16.5, 10.0));
+        lines.move_to(norm(b, 7.5, 14.0));
+        lines.line_to(norm(b, 13.8, 14.0));
         if let Ok(path) = lines.build() {
             window.paint_path(path, color);
         }
@@ -1731,6 +1733,147 @@ pub fn icon_widget_stamp(size_px: f32, color: Hsla) -> AnyElement {
         // Centered text dash inside pill
         pb.move_to(rot(-4.0, 0.0));
         pb.line_to(rot(4.0, 0.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Clean video frame icon with centered play triangle (used in `+` widget popover & Replace Video).
+pub fn icon_widget_video(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let s = f32::from(b.size.width) / 24.0;
+        let ox = f32::from(b.origin.x);
+        let oy = f32::from(b.origin.y);
+        let mut frame = stroke_builder(1.6);
+        push_rounded_rect(&mut frame, ox + 3.5 * s, oy + 5.2 * s, 17.0 * s, 13.6 * s, 2.6 * s);
+        if let Ok(path) = frame.build() {
+            window.paint_path(path, color);
+        }
+        let mut tri = PathBuilder::fill();
+        tri.add_polygon(&[norm(b, 10.2, 9.0), norm(b, 15.8, 12.0), norm(b, 10.2, 15.0)], true);
+        if let Ok(path) = tri.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Borderless corner-bracket icon for `VideoFrame::Seamless`.
+pub fn icon_video_frame_seamless(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Subtle 4 open rounded corners representing frameless canvas fusion.
+        pb.move_to(norm(b, 4.5, 9.2));
+        pb.line_to(norm(b, 4.5, 6.2));
+        pb.line_to(norm(b, 6.2, 4.5));
+        pb.line_to(norm(b, 9.2, 4.5));
+
+        pb.move_to(norm(b, 14.8, 4.5));
+        pb.line_to(norm(b, 17.8, 4.5));
+        pb.line_to(norm(b, 19.5, 6.2));
+        pb.line_to(norm(b, 19.5, 9.2));
+
+        pb.move_to(norm(b, 19.5, 14.8));
+        pb.line_to(norm(b, 19.5, 17.8));
+        pb.line_to(norm(b, 17.8, 19.5));
+        pb.line_to(norm(b, 14.8, 19.5));
+
+        pb.move_to(norm(b, 9.2, 19.5));
+        pb.line_to(norm(b, 6.2, 19.5));
+        pb.line_to(norm(b, 4.5, 17.8));
+        pb.line_to(norm(b, 4.5, 14.8));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Play-once-and-hold icon (`→|`) for `VideoPlayback::Hold`.
+pub fn icon_video_hold(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Right arrow shaft + head
+        pb.move_to(norm(b, 4.5, 12.0));
+        pb.line_to(norm(b, 14.8, 12.0));
+        pb.move_to(norm(b, 11.2, 8.2));
+        pb.line_to(norm(b, 15.0, 12.0));
+        pb.line_to(norm(b, 11.2, 15.8));
+        // End-frame vertical hold bar
+        pb.move_to(norm(b, 18.8, 6.8));
+        pb.line_to(norm(b, 18.8, 17.2));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Seamless repeat/loop arrows icon for `VideoPlayback::Loop`.
+pub fn icon_video_loop(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Top path going right
+        pb.move_to(norm(b, 4.8, 11.2));
+        pb.line_to(norm(b, 4.8, 9.2));
+        pb.line_to(norm(b, 6.8, 7.2));
+        pb.line_to(norm(b, 18.2, 7.2));
+        pb.move_to(norm(b, 15.5, 4.6));
+        pb.line_to(norm(b, 18.4, 7.2));
+        pb.line_to(norm(b, 15.5, 9.8));
+        // Bottom path going left
+        pb.move_to(norm(b, 19.2, 12.8));
+        pb.line_to(norm(b, 19.2, 14.8));
+        pb.line_to(norm(b, 17.2, 16.8));
+        pb.line_to(norm(b, 5.8, 16.8));
+        pb.move_to(norm(b, 8.5, 14.2));
+        pb.line_to(norm(b, 5.6, 16.8));
+        pb.line_to(norm(b, 8.5, 19.4));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Speaker-with-waves unmuted audio icon.
+pub fn icon_volume_on(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Speaker body
+        pb.move_to(norm(b, 4.5, 9.6));
+        pb.line_to(norm(b, 8.0, 9.6));
+        pb.line_to(norm(b, 12.4, 6.0));
+        pb.line_to(norm(b, 12.4, 18.0));
+        pb.line_to(norm(b, 8.0, 14.4));
+        pb.line_to(norm(b, 4.5, 14.4));
+        pb.close();
+        // Inner wave
+        pb.move_to(norm(b, 15.4, 9.2));
+        pb.curve_to(norm(b, 15.4, 14.8), norm(b, 17.4, 12.0));
+        // Outer wave
+        pb.move_to(norm(b, 17.8, 6.8));
+        pb.curve_to(norm(b, 17.8, 17.2), norm(b, 21.0, 12.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
+/// Muted speaker-with-cross icon.
+pub fn icon_volume_off(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.6);
+        // Speaker body
+        pb.move_to(norm(b, 4.5, 9.6));
+        pb.line_to(norm(b, 8.0, 9.6));
+        pb.line_to(norm(b, 12.4, 6.0));
+        pb.line_to(norm(b, 12.4, 18.0));
+        pb.line_to(norm(b, 8.0, 14.4));
+        pb.line_to(norm(b, 4.5, 14.4));
+        pb.close();
+        // Small crisp X on the right
+        pb.move_to(norm(b, 15.6, 9.5));
+        pb.line_to(norm(b, 20.0, 14.5));
+        pb.move_to(norm(b, 20.0, 9.5));
+        pb.line_to(norm(b, 15.6, 14.5));
         if let Ok(path) = pb.build() {
             window.paint_path(path, color);
         }

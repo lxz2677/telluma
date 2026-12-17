@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::model::{
     BarItem, Board, CardSurface, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent,
     FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, Side, StyleId, TemplateId,
-    TextAlign, TextSize, format_bar_lines,
+    TextAlign, TextSize, VideoFrame, VideoPlayback, format_bar_lines,
 };
 
 use super::camera::{Point2, Rect};
@@ -34,7 +34,7 @@ pub struct BoardClipboardPayload {
     /// Measured world-space center of the copied selection at copy time (for cursor-centered paste).
     #[serde(default)]
     pub bounds_center: Option<(f32, f32)>,
-    /// Base64-encoded image assets referenced by copied `Image` nodes (`archive_path -> base64`).
+    /// Base64-encoded media assets referenced by copied `Image` / `Video` nodes (`archive_path -> base64`).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub assets_b64: HashMap<String, String>,
 }
@@ -111,16 +111,29 @@ pub fn extract_clipboard_payload(
     }
     let bounds_center = union.map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
 
-    // Embed referenced image bytes as base64 so cross-window paste carries images cleanly.
+    // Embed referenced image/video/poster bytes as base64 so cross-window paste carries media cleanly.
     let mut assets_b64 = HashMap::new();
     for n in &nodes {
-        if let NodeContent::Image {
-            asset: Some(key), ..
-        } = &n.content
-            && !assets_b64.contains_key(key)
-            && let Some(bytes) = assets.get(key)
-        {
-            assets_b64.insert(key.clone(), encode_base64(bytes));
+        match &n.content {
+            NodeContent::Image {
+                asset: Some(key), ..
+            } => {
+                if !assets_b64.contains_key(key)
+                    && let Some(bytes) = assets.get(key)
+                {
+                    assets_b64.insert(key.clone(), encode_base64(bytes));
+                }
+            }
+            NodeContent::Video { asset, poster, .. } => {
+                for key in [asset.as_deref(), poster.as_deref()].into_iter().flatten() {
+                    if !assets_b64.contains_key(key)
+                        && let Some(bytes) = assets.get(key)
+                    {
+                        assets_b64.insert(key.to_string(), encode_base64(bytes));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -130,7 +143,8 @@ pub fn extract_clipboard_payload(
         let piece = match &n.content {
             NodeContent::Text { markdown, .. }
             | NodeContent::Sticky { markdown }
-            | NodeContent::Image { markdown, .. } => markdown.trim().to_string(),
+            | NodeContent::Image { markdown, .. }
+            | NodeContent::Video { markdown, .. } => markdown.trim().to_string(),
             NodeContent::Code { code, .. } => code.trim().to_string(),
             NodeContent::Stat { label, value, note } => [label.trim(), value.trim(), note.trim()]
                 .into_iter()
@@ -559,14 +573,15 @@ impl BoardStore {
         });
     }
 
-    /// Update the Markdown content of a `Text`, `Sticky`, or `Image` card.
+    /// Update the Markdown content of a `Text`, `Sticky`, `Image`, or `Video` card.
     pub fn set_node_markdown(&mut self, id: NodeId, markdown: String) {
         self.mutate(|board| {
             if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id) {
                 match &mut node.content {
                     NodeContent::Text { markdown: slot, .. }
                     | NodeContent::Sticky { markdown: slot }
-                    | NodeContent::Image { markdown: slot, .. } => {
+                    | NodeContent::Image { markdown: slot, .. }
+                    | NodeContent::Video { markdown: slot, .. } => {
                         *slot = markdown;
                     }
                     NodeContent::Code { .. }
@@ -639,6 +654,88 @@ impl BoardStore {
             {
                 *slot = asset;
                 *crop = None;
+            }
+        });
+    }
+
+    /// Update the embedded video asset, poster PNG, duration, and optional card width of a `Video` card (undoable).
+    pub fn set_video_media(
+        &mut self,
+        id: NodeId,
+        asset: Option<String>,
+        poster: Option<String>,
+        duration_ms: u32,
+        width: Option<f32>,
+    ) {
+        self.mutate(|board| {
+            if let Some(node) = board.nodes.iter_mut().find(|n| n.id == id)
+                && let NodeContent::Video {
+                    asset: asset_slot,
+                    poster: poster_slot,
+                    duration_ms: dur_slot,
+                    ..
+                } = &mut node.content
+            {
+                *asset_slot = asset;
+                *poster_slot = poster;
+                *dur_slot = duration_ms;
+                if let Some(w) = width
+                    && w.is_finite()
+                {
+                    node.w = w.max(180.0);
+                }
+            }
+        });
+    }
+
+    /// Change the visual frame style (`Seamless` / `Card` / `Window`) of a `Video` card (undoable).
+    pub fn set_video_frame(&mut self, id: NodeId, frame: VideoFrame) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Video { frame: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = frame;
+            }
+        });
+    }
+
+    /// Change the playback behavior (`Hold` / `Loop`) of a `Video` card (undoable).
+    pub fn set_video_playback(&mut self, id: NodeId, playback: VideoPlayback) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Video { playback: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = playback;
+            }
+        });
+    }
+
+    /// Toggle muted audio playback on a `Video` card (undoable).
+    pub fn set_video_muted(&mut self, id: NodeId, muted: bool) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Video { muted: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = muted;
+            }
+        });
+    }
+
+    /// Update the Markdown caption of a `Video` card (undoable).
+    pub fn set_video_markdown(&mut self, id: NodeId, markdown: String) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Video { markdown: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = markdown;
             }
         });
     }
@@ -2690,5 +2787,140 @@ mod tests {
         assert_eq!(store.board().template, TemplateId::Slate);
         assert!(store.undo());
         assert_eq!(store.board().template, TemplateId::Beige);
+    }
+
+    #[test]
+    fn video_ops_and_clipboard_preserve_asset_poster_and_undo() {
+        let mut store = BoardStore::new(Board::empty(TemplateId::Beige));
+        let v_id = store.add_node(Node {
+            id: NodeId::new(),
+            x: 100.0,
+            y: 120.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+        });
+
+        let mut assets = AssetStore::new();
+        let mp4_bytes = b"fake-mp4-video-stream".to_vec();
+        let poster_bytes = b"fake-png-poster-frame".to_vec();
+        let vid_key = assets.insert_bytes(mp4_bytes.clone(), "mp4");
+        let poster_key = assets.insert_bytes(poster_bytes.clone(), "png");
+
+        // 1. Undoable video ops.
+        store.set_video_media(
+            v_id,
+            Some(vid_key.clone()),
+            Some(poster_key.clone()),
+            6000,
+            Some(640.0),
+        );
+        store.set_video_frame(v_id, VideoFrame::Window);
+        store.set_video_playback(v_id, VideoPlayback::Loop);
+        store.set_video_muted(v_id, false);
+        store.set_video_markdown(v_id, "# 注意力机制动效".into());
+
+        let node = store.board().node(v_id).unwrap();
+        assert_eq!(node.w, 640.0);
+        assert_eq!(node.display_name(), "注意力机制动效");
+        assert!(matches!(
+            &node.content,
+            NodeContent::Video {
+                asset: Some(a),
+                poster: Some(p),
+                duration_ms: 6000,
+                frame: VideoFrame::Window,
+                playback: VideoPlayback::Loop,
+                muted: false,
+                markdown,
+            } if a == &vid_key && p == &poster_key && markdown == "# 注意力机制动效"
+        ));
+
+        // Unified `set_node_markdown` also updates Video cards.
+        store.set_node_markdown(v_id, "# 统一更新说明".into());
+        assert_eq!(store.board().node(v_id).unwrap().display_name(), "统一更新说明");
+        assert!(store.undo());
+        assert_eq!(store.board().node(v_id).unwrap().display_name(), "注意力机制动效");
+
+        // 2. Clipboard payload carries BOTH video asset and poster bytes + plain-text fallback.
+        let (payload, plain_text) = extract_clipboard_payload(
+            store.board(),
+            &[Selectable::Node(v_id)],
+            &HashMap::new(),
+            &assets,
+        )
+        .expect("clipboard payload");
+        assert_eq!(plain_text, "# 注意力机制动效");
+        assert_eq!(payload.assets_b64.len(), 2);
+        assert_eq!(
+            crate::engine::decode_base64(payload.assets_b64.get(&vid_key).unwrap()),
+            Some(mp4_bytes)
+        );
+        assert_eq!(
+            crate::engine::decode_base64(payload.assets_b64.get(&poster_key).unwrap()),
+            Some(poster_bytes)
+        );
+
+        let serialized = serde_json::to_string(&payload).unwrap();
+        let parsed = parse_clipboard_payload(&serialized).expect("parse clipboard payload");
+        assert_eq!(parsed, payload);
+
+        let pasted = store.paste_clipboard_payload(
+            &parsed,
+            Some(Point2::new(800.0, 200.0)),
+            (32.0, 32.0),
+            &[Selectable::Node(v_id)],
+        );
+        assert_eq!(pasted.len(), 1);
+        let Selectable::Node(pasted_id) = pasted[0] else {
+            panic!("expected pasted node");
+        };
+        assert_ne!(pasted_id, v_id);
+        assert!(matches!(
+            &store.board().node(pasted_id).unwrap().content,
+            NodeContent::Video {
+                asset: Some(a),
+                poster: Some(p),
+                duration_ms: 6000,
+                frame: VideoFrame::Window,
+                playback: VideoPlayback::Loop,
+                muted: false,
+                ..
+            } if a == &vid_key && p == &poster_key
+        ));
+
+        // 3. Undo unwinds paste and every individual video op cleanly.
+        assert!(store.undo()); // undo paste
+        assert_eq!(store.board().nodes.len(), 1);
+        assert!(store.undo()); // undo markdown
+        assert!(store.undo()); // undo muted
+        assert!(store.undo()); // undo playback
+        assert!(store.undo()); // undo frame
+        assert!(store.undo()); // undo set_video_media
+        let reverted = store.board().node(v_id).unwrap();
+        assert_eq!(reverted.w, 560.0);
+        assert!(matches!(
+            reverted.content,
+            NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                ..
+            }
+        ));
     }
 }

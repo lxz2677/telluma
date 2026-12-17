@@ -15,6 +15,9 @@ impl CanvasView {
             let rotated_img = match &node.content {
                 NodeContent::Image {
                     asset: Some(key), ..
+                }
+                | NodeContent::Video {
+                    poster: Some(key), ..
                 } => self.decoded_images.get(key).map(|d| &d.image),
                 _ => None,
             };
@@ -25,8 +28,9 @@ impl CanvasView {
                 &self.highlight_cache,
                 &self.image_dims,
                 rotated_img,
-            ) {
-                gpu_batch.push(baked.full.image.clone());
+            ) && let Some(full) = &baked.full
+            {
+                gpu_batch.push(full.image.clone());
             }
         }
         for decoded in self.decoded_images.values() {
@@ -113,7 +117,8 @@ impl CanvasView {
             return;
         };
 
-        // Commit any active inline text edit and cancel any in-progress edit drag cleanly.
+        // Commit any active inline text edit, stop edit video preview, and cancel any in-progress edit drag cleanly.
+        self.stop_edit_video_preview();
         self.commit_title_rename(window, cx);
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
@@ -172,7 +177,11 @@ impl CanvasView {
             hovering_clickable_node: false,
             drag: None,
             hovered_chapter: None,
+            active_video_step: None,
+            active_videos: Vec::new(),
+            video_session_muted: None,
         });
+        self.sync_play_videos(false);
 
         let duration = saved_edit_camera.recommended_play_duration(
             target,
@@ -196,6 +205,7 @@ impl CanvasView {
     }
 
     pub(super) fn exit_play_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_all_play_videos();
         let Some(play) = self.play.take() else {
             return;
         };
@@ -256,8 +266,192 @@ impl CanvasView {
             current.recommended_play_duration(target, viewport, motion.camera_play_secs);
         self.camera
             .animate_to_viewport(target, viewport, now, duration, motion.camera_easing);
+        self.sync_play_videos(instant_elements);
         self.sync_presenter_window(false, cx);
         cx.notify();
+    }
+
+    /// Synchronize active play-mode `VideoPlayer` instances strictly to `NodeContent::Video` cards
+    /// in the current playback step (never in overview, preview-all, or ending overview).
+    pub(super) fn sync_play_videos(&mut self, instant_start: bool) {
+        let Some(desired_step) = self.play.as_ref().map(|play| {
+            if play.player.overview || play.player.preview_all || play.player.ending_overview {
+                None
+            } else {
+                Some(play.player.step)
+            }
+        }) else {
+            return;
+        };
+        if self
+            .play
+            .as_ref()
+            .is_some_and(|play| play.active_video_step == desired_step)
+        {
+            return;
+        }
+
+        // Drop previous step's players and release their GPU frame textures cleanly,
+        // preserving `play.video_session_muted` across steps within this playback session.
+        let session_muted = self.play.as_ref().and_then(|play| play.video_session_muted);
+        self.stop_all_play_videos();
+        let now = self.now_secs();
+        let step_videos: Vec<(NodeId, String, bool, bool)> = desired_step
+            .and_then(|step_idx| self.store.board().steps.get(step_idx))
+            .map(|step_nodes| {
+                step_nodes
+                    .iter()
+                    .filter_map(|&nid| {
+                        let node = self.store.board().node(nid)?;
+                        let NodeContent::Video {
+                            asset: Some(key),
+                            playback,
+                            muted,
+                            ..
+                        } = &node.content
+                        else {
+                            return None;
+                        };
+                        Some((
+                            nid,
+                            key.clone(),
+                            *playback == VideoPlayback::Loop,
+                            session_muted.unwrap_or(*muted),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut next_videos = Vec::with_capacity(step_videos.len());
+        for (nid, key, looped, effective_muted) in step_videos {
+            let Some(temp_path) = self.ensure_video_temp_file(&key) else {
+                continue;
+            };
+            let Ok(mut player) =
+                platform::VideoPlayer::from_file(&temp_path, looped, effective_muted)
+            else {
+                continue;
+            };
+            // Populate frame 0 immediately so the 200ms fade-in lead-in shows frame 0
+            // instead of flashing the 95% end-frame poster.
+            let (latest_frame, frame_w, frame_h) = match player.first_frame() {
+                Some(img) => {
+                    let sz = img.size(0);
+                    (Some(img), sz.width.0.max(1) as u32, sz.height.0.max(1) as u32)
+                }
+                None => (None, 0, 0),
+            };
+            let start_at_secs = if instant_start {
+                player.play_from_start();
+                None
+            } else {
+                // Brief 200ms lead-in on normal reveal so card fade-in doesn't eat frame 0.
+                Some(now + 0.20)
+            };
+            next_videos.push(ActiveVideoInstance {
+                node_id: nid,
+                player,
+                start_at_secs,
+                latest_frame,
+                frame_w,
+                frame_h,
+            });
+        }
+
+        if let Some(play) = &mut self.play {
+            play.active_video_step = desired_step;
+            play.active_videos = next_videos;
+        }
+    }
+
+    /// Replay all video card(s) in the current playback step from frame 0 (`R`).
+    pub(super) fn replay_active_play_videos(&mut self, cx: &mut Context<Self>) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        if play.player.overview
+            || play.player.preview_all
+            || play.player.ending_overview
+            || play.active_videos.is_empty()
+        {
+            return;
+        }
+        for inst in &mut play.active_videos {
+            inst.start_at_secs = None;
+            inst.player.play_from_start();
+        }
+        cx.notify();
+    }
+
+    /// Toggle pause / resume across all video card(s) in the current playback step (`K`).
+    pub(super) fn toggle_pause_active_play_videos(&mut self, cx: &mut Context<Self>) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        if play.player.overview
+            || play.player.preview_all
+            || play.player.ending_overview
+            || play.active_videos.is_empty()
+        {
+            return;
+        }
+        let any_running = play.active_videos.iter().any(|v| {
+            v.start_at_secs.is_some() || (!v.player.is_paused() && !v.player.has_ended())
+        });
+        for inst in &mut play.active_videos {
+            inst.start_at_secs = None;
+            inst.player.set_paused(any_running);
+        }
+        cx.notify();
+    }
+
+    /// Toggle temporary session mute on active playback video(s) (`M`) without mutating `Board`.
+    pub(super) fn toggle_mute_active_play_videos(&mut self, cx: &mut Context<Self>) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        if play.player.overview
+            || play.player.preview_all
+            || play.player.ending_overview
+            || play.active_videos.is_empty()
+        {
+            return;
+        }
+        let all_muted = play.active_videos.iter().all(|v| v.player.is_muted());
+        let next_muted = !all_muted;
+        play.video_session_muted = Some(next_muted);
+        for inst in &mut play.active_videos {
+            inst.player.set_muted(next_muted);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_play_video_replay(
+        &mut self,
+        _: &PlayVideoReplay,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replay_active_play_videos(cx);
+    }
+
+    pub(super) fn on_play_video_toggle_pause(
+        &mut self,
+        _: &PlayVideoTogglePause,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_pause_active_play_videos(cx);
+    }
+
+    pub(super) fn on_play_video_toggle_mute(
+        &mut self,
+        _: &PlayVideoToggleMute,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_mute_active_play_videos(cx);
     }
 
     pub(super) fn refresh_hud_visibility(&mut self, cx: &mut Context<Self>) {
@@ -473,6 +667,9 @@ impl CanvasView {
             let rotated_img = match &node.content {
                 NodeContent::Image {
                     asset: Some(key), ..
+                }
+                | NodeContent::Video {
+                    poster: Some(key), ..
                 } => self.decoded_images.get(key).map(|d| &d.image),
                 _ => None,
             };
@@ -667,6 +864,9 @@ impl CanvasView {
                     None => {}
                 }
             }
+            PresenterCommand::ReplayVideo => self.replay_active_play_videos(cx),
+            PresenterCommand::ToggleVideoPause => self.toggle_pause_active_play_videos(cx),
+            PresenterCommand::ToggleVideoMute => self.toggle_mute_active_play_videos(cx),
         }
     }
 }

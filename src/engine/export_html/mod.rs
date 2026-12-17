@@ -18,7 +18,8 @@ use crate::i18n::Lang;
 use crate::model::{
     BarItem, Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind,
     Side, SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TableColAlign,
-    TemplateId, TextSize, ThemeMode, parse_card_markdown, stat_value_font_size,
+    TemplateId, TextSize, ThemeMode, VideoFrame, VideoPlayback, parse_card_markdown,
+    stat_value_font_size,
 };
 
 use super::camera::SignatureMetrics;
@@ -184,7 +185,16 @@ pub fn export_board_to_html(
         out.push_str(&signature_html);
         out.push('\n');
     }
-    out.push_str(&build_hud_html(lang, !payload.chapters.is_empty(), payload.has_notes));
+    let has_videos = board
+        .nodes
+        .iter()
+        .any(|n| matches!(n.content, NodeContent::Video { .. }));
+    out.push_str(&build_hud_html(
+        lang,
+        !payload.chapters.is_empty(),
+        payload.has_notes,
+        has_videos,
+    ));
     out.push_str("</div>\n<script>\nwindow.__TELLUMA_DATA__ = ");
     out.push_str(&json_safe);
     out.push_str(";\n");
@@ -464,7 +474,10 @@ fn build_export_node(
             (
                 "text",
                 radius,
-                *surface == crate::model::CardSurface::Plain,
+                matches!(
+                    surface,
+                    crate::model::CardSurface::Plain | crate::model::CardSurface::Callout
+                ),
                 html,
             )
         }
@@ -514,6 +527,45 @@ fn build_export_node(
             let html = render_stamp_card_html(text, style_slot);
             ("stamp", 22.0, false, html)
         }
+        NodeContent::Video {
+            asset,
+            poster,
+            frame,
+            playback,
+            muted,
+            markdown,
+            ..
+        } => {
+            let is_seamless = matches!(frame, VideoFrame::Seamless);
+            let outer_radius = if is_seamless {
+                seamless_video_outer_radius(slot_r)
+            } else {
+                let (_, _, _, r, _) =
+                    frame.geometry(14.0, slot_r, 8.0, !markdown.trim().is_empty());
+                r
+            };
+            let html = render_video_card_html(
+                node.w,
+                asset.as_deref(),
+                poster.as_deref(),
+                *frame,
+                *playback,
+                *muted,
+                markdown,
+                style_slot,
+                slot_r,
+                assets,
+                image_dims,
+                lang,
+            );
+            ("video", outer_radius, is_seamless, html)
+        }
+    };
+
+    let rotation = if matches!(node.content, NodeContent::Video { .. }) {
+        0.0
+    } else {
+        node.rotation
     };
 
     ExportNode {
@@ -522,7 +574,7 @@ fn build_export_node(
         y: node.y,
         w: node.w,
         min_h: node.min_h,
-        rotation: node.rotation,
+        rotation,
         radius,
         no_ring,
         group_id: node.group_id.map(|g| g.to_string()),
@@ -580,6 +632,16 @@ const fn code_outer_radius(template: TemplateId) -> f32 {
         TemplateId::Beige => 12.0,
         TemplateId::Slate => 8.0,
         TemplateId::Editorial => 3.0,
+    }
+}
+
+/// Subtle corner rounding matching desktop `seamless_video_corner_radius` (`10px`–`12px`).
+const fn seamless_video_outer_radius(slot_r: f32) -> f32 {
+    let min_clamped = if slot_r > 10.0 { slot_r } else { 10.0 };
+    if min_clamped < 12.0 {
+        min_clamped
+    } else {
+        12.0
     }
 }
 
@@ -799,6 +861,137 @@ fn render_image_card_html(
         out.push_str("</div>");
     }
     if frame == crate::model::ImageFrame::Window {
+        out.push_str("</div>");
+    }
+    out.push_str("</div>");
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_video_card_html(
+    node_w: f32,
+    asset: Option<&str>,
+    poster: Option<&str>,
+    frame: VideoFrame,
+    playback: VideoPlayback,
+    muted: bool,
+    markdown: &str,
+    style_slot: &str,
+    slot_r: f32,
+    assets: &AssetStore,
+    image_dims: &HashMap<String, (u32, u32)>,
+    lang: Lang,
+) -> String {
+    let is_seamless = matches!(frame, VideoFrame::Seamless);
+    let blocks = if is_seamless {
+        Vec::new()
+    } else {
+        parse_card_markdown(markdown)
+    };
+    let has_caption = !blocks.is_empty();
+    let (pad_x, _, _, _, _) = frame.geometry(14.0, slot_r, 8.0, has_caption);
+    let inner_w = (node_w - pad_x * 2.0).max(20.0);
+
+    let video_bytes = asset.and_then(|key| assets.get(key));
+    let poster_bytes = poster.and_then(|key| assets.get(key));
+    let dims = poster
+        .and_then(|key| {
+            image_dims
+                .get(key)
+                .copied()
+                .or_else(|| poster_bytes.and_then(sniff_image_dimensions))
+        })
+        .or_else(|| asset.and_then(|key| image_dims.get(key).copied()));
+    let has_dims = dims.is_some_and(|(iw, ih)| iw > 0 && ih > 0);
+    let natural_video_h = match dims {
+        Some((iw, ih)) if iw > 0 && ih > 0 => {
+            (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
+        }
+        _ => (inner_w * 9.0 / 16.0).clamp(160.0, 420.0),
+    };
+
+    let has_video = asset.is_some() && video_bytes.is_some();
+    let has_poster = poster.is_some() && poster_bytes.is_some();
+    let slot_class = if has_video || has_poster {
+        "video-slot has-video"
+    } else {
+        "video-slot"
+    };
+    let playback_str = playback.as_str();
+    let muted_flag = if muted { "1" } else { "0" };
+    let cap_class = if has_caption { " has-caption" } else { "" };
+
+    let mut out = match frame {
+        VideoFrame::Seamless => format!(
+            "<div class=\"card-inner card-video node-video node-video-seamless\" data-video-node=\"1\" data-suppress-chrome=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\">"
+        ),
+        VideoFrame::Card => format!(
+            "<div class=\"card-inner card-video node-video node-video-card style-{style_slot}{cap_class}\" data-video-node=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\">"
+        ),
+        VideoFrame::Window => format!(
+            "<div class=\"card-inner card-video node-video node-video-window style-{style_slot}{cap_class}\" data-video-node=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\">"
+        ),
+    };
+
+    if frame == VideoFrame::Window {
+        out.push_str(
+            "<div class=\"img-win-bar\"><span class=\"win-dot win-r\"></span><span class=\"win-dot win-y\"></span><span class=\"win-dot win-g\"></span></div><div class=\"img-win-body\">",
+        );
+    }
+
+    let dims_attr = if has_dims {
+        " data-has-dims=\"1\""
+    } else {
+        ""
+    };
+    let _ = write!(
+        out,
+        "<div class=\"{slot_class}\"{dims_attr} style=\"min-height:{0:.1}px;flex:1 0 {0:.1}px\">",
+        natural_video_h
+    );
+
+    if let (Some(key), Some(raw)) = (asset, video_bytes) {
+        let video_mime = video_mime_for_asset_path(key);
+        let video_b64 = encode_base64(raw);
+        let muted_attr = if muted { " muted" } else { "" };
+        let loop_attr = if playback == VideoPlayback::Loop {
+            " loop"
+        } else {
+            ""
+        };
+        let poster_attr = if let (Some(p_key), Some(p_raw)) = (poster, poster_bytes) {
+            let p_mime = mime_for_asset_path(p_key, p_raw);
+            let p_b64 = encode_base64(p_raw);
+            format!(" poster=\"data:{p_mime};base64,{p_b64}\"")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            out,
+            "<video class=\"video-media\" playsinline preload=\"metadata\"{muted_attr}{loop_attr}{poster_attr} data-video-node=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\" draggable=\"false\" src=\"data:{video_mime};base64,{video_b64}\"></video>"
+        );
+    } else if let (Some(p_key), Some(p_raw)) = (poster, poster_bytes) {
+        let p_mime = mime_for_asset_path(p_key, p_raw);
+        let p_b64 = encode_base64(p_raw);
+        let _ = write!(
+            out,
+            "<img class=\"video-poster-fallback\" src=\"data:{p_mime};base64,{p_b64}\" alt=\"\" draggable=\"false\">"
+        );
+    } else {
+        let _ = write!(
+            out,
+            "<div class=\"video-placeholder\"><span class=\"video-placeholder-badge\" aria-hidden=\"true\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><polygon points=\"8.5,5.5 19.5,12 8.5,18.5\"/></svg></span><span class=\"video-placeholder-text\">{}</span></div>",
+            escape_html(lang.inline_video_placeholder())
+        );
+    }
+    out.push_str("</div>");
+
+    if has_caption {
+        out.push_str("<div class=\"img-caption\">");
+        append_parsed_blocks(&mut out, &blocks);
+        out.push_str("</div>");
+    }
+    if frame == VideoFrame::Window {
         out.push_str("</div>");
     }
     out.push_str("</div>");
@@ -1313,11 +1506,31 @@ fn mime_for_asset_path(path: &str, bytes: &[u8]) -> &'static str {
     }
 }
 
+fn video_mime_for_asset_path(path: &str) -> &'static str {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        // Chrome and Firefox reject `video/quicktime` in `data:` URIs, whereas macOS H.264 `.mov`
+        // screen recordings play cleanly across Chrome, Firefox, and Safari when labeled `video/mp4`.
+        "mp4" | "m4v" | "mov" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "video/mp4",
+    }
+}
+
 // =============================================================================
 // 内联 HTML HUD 片段、CSS 样式表与纯原生 JS 播放引擎
 // =============================================================================
 
-fn build_hud_html(lang: Lang, has_chapters: bool, show_presenter_btn: bool) -> String {
+fn build_hud_html(
+    lang: Lang,
+    has_chapters: bool,
+    show_presenter_btn: bool,
+    has_videos: bool,
+) -> String {
     let progress_btn = if has_chapters {
         format!(
             "\n      <button id=\"hud-progress\" class=\"hud-btn\" type=\"button\" title=\"{}\">\n        \
@@ -1334,6 +1547,31 @@ fn build_hud_html(lang: Lang, has_chapters: bool, show_presenter_btn: bool) -> S
                <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.65\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4.5\" width=\"18\" height=\"12.5\" rx=\"2.2\"/><path d=\"M12.5 7.2V14.3M15 9H18.5M15 12.2H17.8M9.2 20H14.8\"/></svg>\n      \
              </button>",
             escape_html(lang.html_hud_presenter_title()),
+        )
+    } else {
+        String::new()
+    };
+    let video_group = if has_videos {
+        let play_tip = escape_html(&format!("{} (K)", lang.tip_hud_video_play_pause(false)));
+        let pause_tip = escape_html(&format!("{} (K)", lang.tip_hud_video_play_pause(true)));
+        let replay_tip = escape_html(&format!("{} (R)", lang.tip_hud_video_replay()));
+        let unmute_tip = escape_html(&format!("{} (M)", lang.tip_hud_video_mute(true)));
+        let mute_tip = escape_html(&format!("{} (M)", lang.tip_hud_video_mute(false)));
+        format!(
+            "\n      <div id=\"hud-video-group\" hidden>\n        \
+               <div class=\"hud-sep\"></div>\n        \
+               <button id=\"hud-video-play-pause\" class=\"hud-btn\" type=\"button\" title=\"{pause_tip}\" data-title-play=\"{play_tip}\" data-title-pause=\"{pause_tip}\">\n          \
+                 <svg id=\"vid-play-ico\" style=\"display:none\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><polygon points=\"8.5,5.5 19.5,12 8.5,18.5\"/></svg>\n          \
+                 <svg id=\"vid-pause-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"><path d=\"M8.8 6.2V17.8M15.2 6.2V17.8\"/></svg>\n        \
+               </button>\n        \
+               <button id=\"hud-video-replay\" class=\"hud-btn\" type=\"button\" title=\"{replay_tip}\">\n          \
+                 <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.65\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6.2 8.2C9.8 3.6 18.8 5.4 18.8 12C18.8 18.8 9.4 20.2 6 16\"/><path d=\"M5.6 5L6 8.6L9.6 8\"/></svg>\n        \
+               </button>\n        \
+               <button id=\"hud-video-mute\" class=\"hud-btn\" type=\"button\" title=\"{unmute_tip}\" data-title-muted=\"{unmute_tip}\" data-title-unmuted=\"{mute_tip}\">\n          \
+                 <svg id=\"vid-vol-off-ico\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 9.6H8L12.4 6V18L8 14.4H4.5Z\"/><path d=\"M15.6 9.5L20 14.5M20 9.5L15.6 14.5\"/></svg>\n          \
+                 <svg id=\"vid-vol-on-ico\" style=\"display:none\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 9.6H8L12.4 6V18L8 14.4H4.5Z\"/><path d=\"M15.4 9.2Q17.4 12 15.4 14.8M17.8 6.8Q21 12 17.8 17.2\"/></svg>\n        \
+               </button>\n      \
+             </div>"
         )
     } else {
         String::new()
@@ -1360,7 +1598,7 @@ fn build_hud_html(lang: Lang, has_chapters: bool, show_presenter_btn: bool) -> S
       <button id="hud-fullscreen" class="hud-btn" type="button" title="{fullscreen}">
         <svg id="fs-enter-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4.5H19.5V9M9 19.5H4.5V15M19.5 4.5L14 10M4.5 19.5L10 14"/></svg>
         <svg id="fs-exit-ico" style="display:none" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10H18.5V5.5M10 14H5.5V18.5M14 10L19.5 4.5M10 14L4.5 19.5"/></svg>
-      </button>
+      </button>{video_group}
     </div>
     <div id="hud-zoom">100%</div>
   </div>
@@ -1373,6 +1611,7 @@ fn build_hud_html(lang: Lang, has_chapters: bool, show_presenter_btn: bool) -> S
         presenter_btn = presenter_btn,
         theme = escape_html(lang.html_hud_theme_title()),
         fullscreen = escape_html(lang.html_hud_fullscreen_title()),
+        video_group = video_group,
         empty = escape_html(lang.html_empty_hint()),
     )
 }
@@ -1418,9 +1657,12 @@ mod tests {
         // 不含署名节点
         assert!(!html.contains("id=\"signature-overlay\""));
 
-        let guide_html = export_board_to_html(&guide_board(), &assets, &opts);
+        let guide_assets =
+            AssetStore::from_embedded(crate::model::sample::guide_embedded_assets(Lang::Zh));
+        let guide_html = export_board_to_html(&guide_board(), &guide_assets, &opts);
         assert!(guide_html.contains("Telluma"));
         assert!(guide_html.contains("window.__TELLUMA_DATA__"));
+        assert!(guide_html.contains("data:video/mp4;base64,"));
     }
 
     #[test]
@@ -1901,9 +2143,23 @@ mod tests {
         assert!(html.contains("surface-plain align-center"));
         assert!(html.contains("\"no_ring\":true"));
         assert!(html.contains("surface-callout"));
+        assert!(html.contains(
+            "background: color-mix(in srgb, var(--callout-tint) var(--callout-bg-pct), var(--canvas-bg)) !important;"
+        ));
+        assert!(!html.contains(
+            "background: color-mix(in srgb, var(--callout-tint) var(--callout-bg-pct), transparent)"
+        ));
+        assert!(!html.contains(".surface-callout::before"));
+        assert!(html.contains(".card-text.size-m.surface-callout { padding: 25px 32px; }"));
         assert!(html.contains("img-frame-window has-caption"));
         assert!(html.contains("img-win-bar"));
         assert!(html.contains("img-frame-polaroid"));
+
+        // Both Plain and Callout suppress play-mode outer focus ring (`no_ring: true`).
+        let payload = build_export_payload(&board, &AssetStore::new(), &HtmlExportOptions::default());
+        assert!(payload.nodes[0].no_ring, "Plain must set no_ring=true");
+        assert!(payload.nodes[1].no_ring, "Callout must set no_ring=true");
+        assert!(!payload.nodes[2].no_ring, "Image Window keeps focus ring");
     }
 
     #[test]
@@ -2009,5 +2265,343 @@ mod tests {
             assert!(html.contains(attr), "missing {attr}");
             assert!(html.contains(expected_radius), "missing {expected_radius}");
         }
+    }
+
+    #[test]
+    fn exports_video_cards_across_seamless_card_and_window_frames_offline() {
+        // Minimal valid 2x1 PNG poster bytes + mock MP4 / MOV / M4V bytes.
+        let poster_png: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let mp4_bytes: Vec<u8> = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec();
+        let mov_bytes: Vec<u8> = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ".to_vec();
+        let m4v_bytes: Vec<u8> = b"\x00\x00\x00\x18ftypM4V \x00\x00\x00\x00M4V isom".to_vec();
+
+        let mut assets = AssetStore::new();
+        let poster_key = assets.insert_bytes(poster_png, "png");
+        let mp4_key = assets.insert_bytes(mp4_bytes, "mp4");
+        let mov_key = assets.insert_bytes(mov_bytes, "mov");
+        let m4v_key = assets.insert_bytes(m4v_bytes, "m4v");
+
+        let mut board = Board::empty(TemplateId::Beige);
+        let n_seamless = Node {
+            id: crate::model::NodeId::from_u128(201),
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: -2.5,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(mp4_key),
+                poster: Some(poster_key.clone()),
+                duration_ms: 4200,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: "# 无框不应渲染此标题".into(),
+            },
+        };
+        let n_card = Node {
+            id: crate::model::NodeId::from_u128(202),
+            x: 620.0,
+            y: 0.0,
+            w: 520.0,
+            min_h: 0.0,
+            rotation: 2.5,
+            style: StyleId::soft(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(mov_key),
+                poster: Some(poster_key.clone()),
+                duration_ms: 3000,
+                frame: VideoFrame::Card,
+                playback: VideoPlayback::Loop,
+                muted: false,
+                markdown: "# 卡片模式说明 </script> 安全转义".into(),
+            },
+        };
+        let n_window = Node {
+            id: crate::model::NodeId::from_u128(203),
+            x: 1200.0,
+            y: 0.0,
+            w: 540.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(m4v_key),
+                poster: Some(poster_key),
+                duration_ms: 5100,
+                frame: VideoFrame::Window,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: "## 录屏演示窗口".into(),
+            },
+        };
+        let n_empty = Node {
+            id: crate::model::NodeId::from_u128(204),
+            x: 1800.0,
+            y: 0.0,
+            w: 480.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+        };
+
+        board.steps = vec![
+            vec![n_seamless.id],
+            vec![n_card.id],
+            vec![n_window.id],
+            vec![n_empty.id],
+        ];
+        board.nodes = vec![n_seamless, n_card, n_window, n_empty];
+
+        let html = export_board_to_html(&board, &assets, &HtmlExportOptions::default());
+
+        // 100% single-file offline (zero external HTTP/HTTPS URLs beyond SVG XML namespace).
+        let without_svg_ns = html.replace("http://www.w3.org/2000/svg", "");
+        assert!(!without_svg_ns.contains("http://"));
+        assert!(!without_svg_ns.contains("https://"));
+
+        // Safe script-tag escaping inside video caption.
+        assert!(!html.contains("卡片模式说明 </script>"));
+        assert_eq!(html.matches("</script>").count(), 2);
+
+        // Video MIME types (including `.mov` -> `video/mp4` for Chrome/Firefox) & Base64 poster embedding.
+        assert_eq!(video_mime_for_asset_path("clip.mov"), "video/mp4");
+        assert_eq!(video_mime_for_asset_path("clip.mp4"), "video/mp4");
+        assert_eq!(video_mime_for_asset_path("clip.m4v"), "video/mp4");
+        assert_eq!(video_mime_for_asset_path("clip.webm"), "video/webm");
+        assert!(html.contains("data:video/mp4;base64,"));
+        assert!(!html.contains("data:video/quicktime;base64,"));
+        assert!(html.contains(r#"poster=\"data:image/png;base64,"#));
+        assert!(html.contains(r#"playsinline preload=\"metadata\""#));
+        assert!(!html.contains(r#"preload=\"auto\""#));
+        assert!(!html.contains(" controls"));
+        assert!(html.contains(".video-slot video.video-media,\n.video-slot img.video-media,\n.video-slot img.video-poster-fallback {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: contain;"));
+        assert!(html.contains("function sanitizeMiniStageHtml("));
+
+        // Playback / mute attributes & data-* flags.
+        assert!(html.contains(r#"data-video-node=\"1\""#));
+        assert!(html.contains(r#"data-video-playback=\"hold\""#));
+        assert!(html.contains(r#"data-video-playback=\"loop\""#));
+        assert!(html.contains(r#"data-video-muted=\"1\""#));
+        assert!(html.contains(r#"data-video-muted=\"0\""#));
+        assert!(html.contains(r#"preload=\"metadata\" muted "#));
+        assert!(html.contains(r#"preload=\"metadata\" loop "#));
+
+        // Seamless suppresses card chrome, focus ring, and rendered caption block;
+        // video nodes always stay upright (`rotation: 0.0`) matching desktop.
+        assert!(html.contains("node-video-seamless"));
+        assert!(html.contains(r#"data-suppress-chrome=\"1\""#));
+        assert!(html.contains("\"no_ring\":true"));
+        assert!(!html.contains("\"rotation\":-2.5"));
+        let payload = build_export_payload(&board, &assets, &HtmlExportOptions::default());
+        assert_eq!(payload.nodes[0].rotation, 0.0);
+        assert_eq!(payload.nodes[1].rotation, 0.0);
+        let seamless_html = &payload.nodes[0].html;
+        assert!(!seamless_html.contains("img-caption"));
+        assert!(!seamless_html.contains("无框不应渲染此标题"));
+        assert!(!seamless_html.contains("style-default"));
+        assert!(seamless_html.contains("node-video-seamless"));
+        assert!(seamless_html.contains("data-suppress-chrome=\"1\""));
+        assert!(seamless_html.contains("poster=\"data:image/png;base64,"));
+        assert!(seamless_html.contains("src=\"data:video/mp4;base64,"));
+        assert!(!seamless_html.contains(" loop"));
+        assert!(seamless_html.contains(" muted "));
+
+        // Card renders surface + caption; Window renders 3-dot traffic lights + caption.
+        let card_html = &payload.nodes[1].html;
+        assert!(card_html.contains("node-video-card style-soft has-caption"));
+        assert!(card_html.contains("img-caption"));
+        assert!(card_html.contains("卡片模式说明"));
+        assert!(card_html.contains(" loop "));
+        assert!(!card_html.contains(" muted "));
+        assert!(card_html.contains("src=\"data:video/mp4;base64,"));
+        assert!(!card_html.contains("video/quicktime"));
+
+        let window_html = &payload.nodes[2].html;
+        assert!(window_html.contains("node-video-window style-default has-caption"));
+        assert!(window_html.contains("img-win-bar"));
+        assert!(window_html.contains("win-dot win-r"));
+        assert!(window_html.contains("img-caption"));
+        assert!(window_html.contains("录屏演示窗口"));
+        assert!(window_html.contains("src=\"data:video/mp4;base64,"));
+
+        // Empty video placeholder renders cleanly.
+        let empty_html = &payload.nodes[3].html;
+        assert!(empty_html.contains("video-placeholder"));
+        assert!(!empty_html.contains("<video "));
+        assert!(empty_html.contains(Lang::Zh.inline_video_placeholder()));
+
+        // Template-aware radius for Seamless across Slate & Editorial (`10px`).
+        for (tpl, expected_r) in [
+            (TemplateId::Slate, "\"radius\":10.0"),
+            (TemplateId::Editorial, "\"radius\":10.0"),
+        ] {
+            let mut b2 = Board::empty(tpl);
+            let nid = crate::model::NodeId::from_u128(299);
+            b2.nodes.push(Node {
+                id: nid,
+                x: 0.0,
+                y: 0.0,
+                w: 560.0,
+                min_h: 0.0,
+                rotation: 0.0,
+                style: StyleId::default_slot(),
+                group_id: None,
+                content: NodeContent::Video {
+                    asset: None,
+                    poster: None,
+                    duration_ms: 0,
+                    frame: VideoFrame::Seamless,
+                    playback: VideoPlayback::Hold,
+                    muted: true,
+                    markdown: String::new(),
+                },
+            });
+            b2.steps = vec![vec![nid]];
+            let out = export_board_to_html(&b2, &AssetStore::new(), &HtmlExportOptions::default());
+            assert!(out.contains(expected_r), "expected {expected_r} for {tpl:?}");
+        }
+    }
+
+    #[test]
+    fn exports_conditional_video_hud_controls_bilingual_tooltips_and_rkm_wiring() {
+        // Non-video board omits `#hud-video-group`.
+        let plain_html = export_board_to_html(
+            &sample_board(),
+            &AssetStore::new(),
+            &HtmlExportOptions::default(),
+        );
+        assert!(!plain_html.contains("id=\"hud-video-group\""));
+
+        // Board with a video card embeds conditional HUD controls + bilingual tooltips + R/K/M wiring.
+        let mut board = Board::empty(TemplateId::Slate);
+        let vid_id = crate::model::NodeId::from_u128(301);
+        board.nodes.push(Node {
+            id: vid_id,
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Card,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+        });
+        board.steps = vec![vec![vid_id]];
+
+        let zh_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                lang: Lang::Zh,
+                ..Default::default()
+            },
+        );
+        assert!(zh_html.contains("id=\"hud-video-group\" hidden"));
+        assert!(zh_html.contains("id=\"hud-video-play-pause\""));
+        assert!(zh_html.contains("id=\"hud-video-replay\""));
+        assert!(zh_html.contains("id=\"hud-video-mute\""));
+        assert!(zh_html.contains("暂停视频 (K)"));
+        assert!(zh_html.contains("播放视频 (K)"));
+        assert!(zh_html.contains("重播视频 (R)"));
+        assert!(zh_html.contains("取消静音 (M)"));
+        assert!(zh_html.contains("静音 (M)"));
+
+        // R/K/M playback choreography & #presenter postMessage forwarding.
+        assert!(zh_html.contains("doReplayVideo"));
+        assert!(zh_html.contains("doTogglePauseVideo"));
+        assert!(zh_html.contains("doToggleMuteVideo"));
+        assert!(zh_html.contains("sendCmd('video-replay')"));
+        assert!(zh_html.contains("sendCmd('video-pause')"));
+        assert!(zh_html.contains("sendCmd('video-mute')"));
+        assert!(zh_html.contains("syncPlayVideos"));
+
+        let en_html = export_board_to_html(
+            &board,
+            &AssetStore::new(),
+            &HtmlExportOptions {
+                lang: Lang::En,
+                ..Default::default()
+            },
+        );
+        assert!(en_html.contains("Pause Video (K)"));
+        assert!(en_html.contains("Play Video (K)"));
+        assert!(en_html.contains("Replay Video (R)"));
+        assert!(en_html.contains("Unmute (M)"));
+        assert!(en_html.contains("Mute (M)"));
+        assert!(en_html.contains(Lang::En.inline_video_placeholder()));
+    }
+
+    #[test]
+    fn presenter_mini_stage_replaces_video_with_poster_and_keeps_video_upright() {
+        let poster_png: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let mov_bytes: Vec<u8> = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ".to_vec();
+        let mut assets = AssetStore::new();
+        let poster_key = assets.insert_bytes(poster_png, "png");
+        let mov_key = assets.insert_bytes(mov_bytes, "mov");
+
+        let mut board = Board::empty(TemplateId::Beige);
+        let vid_id = crate::model::NodeId::from_u128(401);
+        board.nodes.push(Node {
+            id: vid_id,
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: -2.5,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(mov_key),
+                poster: Some(poster_key),
+                duration_ms: 2500,
+                frame: VideoFrame::Card,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+        });
+        board.steps = vec![vec![vid_id]];
+
+        let payload = build_export_payload(&board, &assets, &HtmlExportOptions::default());
+        assert_eq!(payload.nodes[0].rotation, 0.0);
+        assert!(payload.nodes[0].html.contains(r#"preload="metadata""#));
+        assert!(payload.nodes[0].html.contains(r#"src="data:video/mp4;base64,"#));
+
+        let html = export_board_to_html(&board, &assets, &HtmlExportOptions::default());
+        assert!(html.contains("el.innerHTML = sanitizeMiniStageHtml(n);"));
+        // Only the main-stage builder uses raw `n.html`; `#presenter` mini-stage always sanitizes `<video>`.
+        assert_eq!(html.matches("el.innerHTML = n.html;").count(), 1);
+        assert!(html.contains(r#"<img class="video-media" src="' + posterSrc"#));
+        assert!(html.contains("video-placeholder-badge"));
+        assert!(html.contains("n.kind !== 'video'"));
     }
 }

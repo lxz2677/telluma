@@ -19,7 +19,7 @@ use crate::engine::{CodeSpan, InlineStyle, Rect, parse_inline_markup};
 use crate::i18n::Lang;
 use crate::model::{
     BarItem, Board, CardSurface, ImageFrame, MarkdownBlock, Node, NodeContent, NodeId, StyleId,
-    TableColAlign, TextAlign, parse_card_markdown, stat_value_font_size,
+    TableColAlign, TextAlign, VideoFrame, parse_card_markdown, stat_value_font_size,
 };
 use crate::platform::{
     BakedSurface, DrawOp, DrawTextAlign, RasterizedText, TextRasterSpec, TextSpanStyle,
@@ -69,13 +69,18 @@ pub struct BakedCard {
     pub world_h: f32,
     pub rotation: f32,
     pub corner_radius: f32,
-    /// Suppress play-mode rectangular box shadow and focus ring (true for [`CardSurface::Plain`]).
+    /// Suppress play-mode rectangular box shadow and focus ring (true for [`CardSurface::Plain`]
+    /// and [`VideoFrame::Seamless`]).
     pub suppress_box_chrome: bool,
-    /// Optional local world-space image frame `(rect, corner_radius)` for upright `Image` cards
+    /// Optional local world-space image/video frame `(rect, corner_radius)` for upright media cards
     /// (painted directly via GPUI `window.paint_image`; `None` when already baked into a rotated surface).
     pub image_slot: Option<(Rect, f32)>,
-    /// Single unified Retina texture of the complete card chrome & text.
-    pub full: BakedSurface,
+    /// Always-populated card-local media rect `(rect, corner_radius)` for `Image` / `Video` cards,
+    /// even when rotated (used to position edit-mode video preview badges accurately).
+    pub media_slot: Option<(Rect, f32)>,
+    /// Single unified Retina texture of the complete card chrome & text (`None` for upright
+    /// frameless `VideoFrame::Seamless` cards that paint only live video/poster pixels).
+    pub full: Option<BakedSurface>,
 }
 
 /// Self-contained rasterization job for baking a card's `HighZoom` surface on a background thread.
@@ -88,6 +93,7 @@ pub struct CardBakeJob {
     corner_radius: f32,
     suppress_box_chrome: bool,
     live_image_slot: Option<(Rect, f32)>,
+    media_slot: Option<(Rect, f32)>,
     scale: f32,
     ops: Vec<DrawOp>,
 }
@@ -95,13 +101,17 @@ pub struct CardBakeJob {
 impl CardBakeJob {
     /// Execute CoreText/CoreGraphics rasterization off the UI thread.
     pub fn execute(self) -> Option<BakedCard> {
-        let full = rasterize_surface(
-            self.world_w,
-            self.world_h,
-            self.rotation,
-            self.scale,
-            &self.ops,
-        )?;
+        let full = if self.ops.is_empty() {
+            None
+        } else {
+            Some(rasterize_surface(
+                self.world_w,
+                self.world_h,
+                self.rotation,
+                self.scale,
+                &self.ops,
+            )?)
+        };
         Some(BakedCard {
             world_w: self.world_w,
             world_h: self.world_h,
@@ -109,6 +119,7 @@ impl CardBakeJob {
             corner_radius: self.corner_radius,
             suppress_box_chrome: self.suppress_box_chrome,
             image_slot: self.live_image_slot,
+            media_slot: self.media_slot,
             full,
         })
     }
@@ -151,6 +162,7 @@ pub(crate) fn plan_card_ops(
     let plan = build_card_plan(node, template, code_lines, image_dims, lang);
     let has_opaque_surface = match &node.content {
         NodeContent::Text { surface, .. } => matches!(surface, CardSurface::Solid),
+        NodeContent::Video { frame, .. } => !matches!(frame, crate::model::VideoFrame::Seamless),
         NodeContent::Sticky { .. }
         | NodeContent::Image { .. }
         | NodeContent::Code { .. }
@@ -384,6 +396,7 @@ impl CardTextureCache {
             corner_radius: plan.corner_radius,
             suppress_box_chrome: plan.suppress_box_chrome,
             live_image_slot,
+            media_slot: plan.image_slot,
             scale: RasterTier::HighZoom.scale(),
             ops,
         })
@@ -437,26 +450,28 @@ impl CardTextureCache {
                         image: img.clone(),
                     });
                     (
-                        rasterize_surface(
+                        Some(rasterize_surface(
                             plan.world_w,
                             plan.world_h,
                             plan.rotation,
                             tier.scale(),
                             &ops,
-                        )?,
+                        )?),
                         None,
                     )
                 } else {
-                    (
-                        rasterize_surface(
+                    let baked_opt = if plan.ops.is_empty() {
+                        None
+                    } else {
+                        Some(rasterize_surface(
                             plan.world_w,
                             plan.world_h,
                             plan.rotation,
                             tier.scale(),
                             &plan.ops,
-                        )?,
-                        plan.image_slot,
-                    )
+                        )?)
+                    };
+                    (baked_opt, plan.image_slot)
                 };
             self.cards.insert(
                 key,
@@ -467,6 +482,7 @@ impl CardTextureCache {
                     corner_radius: plan.corner_radius,
                     suppress_box_chrome: plan.suppress_box_chrome,
                     image_slot: live_image_slot,
+                    media_slot: plan.image_slot,
                     full,
                 },
             );
@@ -572,6 +588,17 @@ fn build_card_plan(
         }
         NodeContent::Bar { title, items } => plan_bar_card(node, title, items, template),
         NodeContent::Stamp { text } => plan_stamp_card(node, text, template),
+        NodeContent::Video {
+            poster,
+            frame,
+            markdown,
+            ..
+        } => {
+            let dims = poster
+                .as_deref()
+                .and_then(|key| image_dims.get(key).copied());
+            plan_video_card(node, *frame, markdown, dims, template, lang)
+        }
     }
 }
 
@@ -1269,17 +1296,6 @@ fn plan_text_card(
             radius: surf.radius,
             fill: surf.bg.map(hsla_to_rgba),
             stroke: surf.border.map(|(b, w)| (hsla_to_rgba(b), w)),
-        });
-    }
-    if let Some(bar_col) = surf.left_bar {
-        ops.push(DrawOp::RoundedRect {
-            x: 10.0,
-            y: 10.0,
-            w: 4.0,
-            h: (world_h - 20.0).max(8.0),
-            radius: 2.0,
-            fill: Some(hsla_to_rgba(bar_col)),
-            stroke: None,
         });
     }
     ops.extend(content_ops);
@@ -2003,6 +2019,243 @@ fn plan_image_card(
     }
 }
 
+/// Subtle corner rounding used by `VideoFrame::Seamless` so video pixels melt cleanly into the canvas.
+pub fn seamless_video_corner_radius(template: &Template, style_id: &StyleId) -> f32 {
+    12.0_f32.min(template.card_style(style_id).radius.max(10.0))
+}
+
+fn plan_video_card(
+    node: &Node,
+    frame: VideoFrame,
+    markdown: &str,
+    poster_dims: Option<(u32, u32)>,
+    template: &Template,
+    lang: Lang,
+) -> CardPlan {
+    let style = template.card_style(&node.style);
+    let m = &template.image_metrics;
+    let tm = &template.text_metrics;
+    let is_seamless = matches!(frame, VideoFrame::Seamless);
+
+    let (pad_x, top_y, _, _, _) = frame.geometry(m.padding, style.radius, m.image_radius, false);
+    let inner_w = (node.w - pad_x * 2.0).max(20.0);
+
+    // Seamless mode renders zero caption area; Card & Window support optional Markdown captions below.
+    let (raw_md_ops, md_h, raw_md_links) = if is_seamless || markdown.trim().is_empty() {
+        (Vec::new(), 0.0, Vec::new())
+    } else {
+        let meta_x = pad_x + 6.0;
+        let meta_w = (inner_w - 12.0).max(20.0);
+        let md_metrics = MarkdownRenderMetrics {
+            x: meta_x,
+            start_y: 0.0,
+            inner_w: meta_w,
+            align: TextAlign::Left,
+            tag_size: tm.tag_size,
+            title_size: m.caption_size,
+            title_weight: FontWeight::SEMIBOLD,
+            title_line_height: 1.35,
+            body_size: m.sub_size,
+            body_line_height: 1.4,
+            list_line_height: 1.4,
+            block_gap: 5.0,
+            list_item_gap: 4.0,
+            list_number_size: 12.5,
+            list_number_width: 16.0,
+            list_number_gap: 6.0,
+            tag_color: hsla_to_rgba(style.tag),
+            title_color: hsla_to_rgba(style.text),
+            body_color: hsla_to_rgba(style.body),
+            link_color: hsla_to_rgba(style.link),
+            num_color: hsla_to_rgba(if style.id.as_str() == StyleId::ACCENT_ID {
+                style.text.opacity(0.85)
+            } else {
+                style.tag
+            }),
+            code_tone: InlineCodeTone::from_style(style),
+        };
+        layout_markdown_blocks(markdown, &md_metrics, template)
+    };
+    let has_caption = md_h > 0.0;
+    let (_, _, bottom_pad, raw_outer_radius, raw_media_radius) =
+        frame.geometry(m.padding, style.radius, m.image_radius, has_caption);
+    let (outer_radius, media_radius) = if is_seamless {
+        let r = seamless_video_corner_radius(template, &node.style);
+        (r, r)
+    } else {
+        (raw_outer_radius, raw_media_radius)
+    };
+    let meta_total_h = if has_caption {
+        m.block_gap + md_h + 4.0
+    } else {
+        0.0
+    };
+
+    let natural_video_h = match poster_dims {
+        Some((iw, ih)) if iw > 0 && ih > 0 => (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0),
+        _ => (inner_w * 9.0 / 16.0).clamp(160.0, 420.0),
+    };
+    let content_h = (top_y + natural_video_h + meta_total_h + bottom_pad).ceil();
+    let world_h = content_h.max(node.min_h).ceil();
+    let video_h = (world_h - top_y - bottom_pad - meta_total_h).max(natural_video_h);
+
+    let mut content_ops = Vec::new();
+    let mut y = top_y;
+
+    // Minimal macOS 3-dot window header bar for `VideoFrame::Window`.
+    if frame == VideoFrame::Window {
+        let divider = hsla_to_rgba(style.border.unwrap_or_else(|| style.text.opacity(0.14)));
+        content_ops.push(DrawOp::HLine {
+            x1: 0.0,
+            x2: node.w,
+            y: VideoFrame::WINDOW_HEADER_H,
+            color: divider,
+            width: 1.0,
+        });
+        let dot_y = (VideoFrame::WINDOW_HEADER_H - 9.0) * 0.5;
+        for (idx, dot_rgba) in [
+            [0.98, 0.37, 0.34, 0.85],
+            [0.99, 0.74, 0.18, 0.85],
+            [0.16, 0.78, 0.25, 0.85],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            content_ops.push(DrawOp::RoundedRect {
+                x: 12.0 + idx as f32 * 14.0,
+                y: dot_y,
+                w: 9.0,
+                h: 9.0,
+                radius: 4.5,
+                fill: Some(dot_rgba),
+                stroke: None,
+            });
+        }
+    }
+
+    // Empty video placeholder (subtle dashed rounded box inviting click/drop `.mp4/.mov`).
+    if poster_dims.is_none() {
+        let default_style = template.card_style(&StyleId::default_slot());
+        let stroke_col = hsla_to_rgba(default_style.tag.opacity(0.48));
+        let fill_col = hsla_to_rgba(if is_seamless {
+            m.placeholder_bg.opacity(0.55)
+        } else {
+            m.placeholder_bg
+        });
+        content_ops.push(DrawOp::DashedRoundedRect {
+            x: pad_x,
+            y,
+            w: inner_w,
+            h: video_h,
+            radius: media_radius,
+            fill: Some(fill_col),
+            stroke: (stroke_col, 1.5),
+            dash: [7.0, 5.0],
+        });
+
+        // Centered subtle play emblem + hint label.
+        let cx = pad_x + inner_w * 0.5;
+        let cy = y + video_h * 0.5 - 14.0;
+        let badge_r = 20.0_f32;
+        content_ops.push(DrawOp::RoundedRect {
+            x: cx - badge_r,
+            y: cy - badge_r,
+            w: badge_r * 2.0,
+            h: badge_r * 2.0,
+            radius: badge_r,
+            fill: Some(hsla_to_rgba(default_style.tag.opacity(0.14))),
+            stroke: None,
+        });
+        content_ops.push(DrawOp::Polygon {
+            points: vec![
+                (cx - 5.0, cy - 8.5),
+                (cx + 9.5, cy),
+                (cx - 5.0, cy + 8.5),
+            ],
+            fill: hsla_to_rgba(default_style.tag.opacity(0.85)),
+        });
+
+        let placeholder = lang.inline_video_placeholder();
+        let label_color = hsla_to_rgba(default_style.tag);
+        let label_lh = 13.0 * 1.35;
+        let (lw, _) = measure_text_block(&TextRasterSpec {
+            text: placeholder,
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::MEDIUM.0,
+            line_height: label_lh,
+            color: label_color,
+            max_width: None,
+            spans: &[],
+            scale: STANDARD_RASTER_SCALE,
+        });
+        content_ops.push(DrawOp::Text {
+            x: pad_x + (inner_w - lw) * 0.5,
+            y: cy + badge_r + 12.0,
+            max_width: None,
+            clip_width: None,
+            align: DrawTextAlign::Left,
+            text: placeholder.into(),
+            mono: false,
+            font_size: 13.0,
+            font_weight: FontWeight::MEDIUM.0,
+            line_height: label_lh,
+            color: label_color,
+            spans: Vec::new(),
+        });
+    }
+
+    let image_slot = Some((Rect::new(pad_x, y, inner_w, video_h), media_radius));
+    y += video_h;
+
+    let mut links = Vec::new();
+    if md_h > 0.0 {
+        let md_y = y + m.block_gap;
+        for op in raw_md_ops {
+            content_ops.push(offset_draw_op(&op, 0.0, md_y));
+        }
+        for (rect, url) in raw_md_links {
+            links.push((Rect::new(rect.x, rect.y + md_y, rect.w, rect.h), url));
+        }
+    }
+
+    // Seamless mode emits ZERO outer card background/border.
+    let mut ops = Vec::with_capacity(content_ops.len() + 1);
+    if !is_seamless {
+        let outer_stroke = match frame {
+            VideoFrame::Card => style.border.map(|b| (hsla_to_rgba(b), 1.0)),
+            VideoFrame::Window => Some((
+                hsla_to_rgba(style.border.unwrap_or_else(|| style.text.opacity(0.14))),
+                1.0,
+            )),
+            VideoFrame::Seamless => None,
+        };
+        ops.push(DrawOp::RoundedRect {
+            x: 0.0,
+            y: 0.0,
+            w: node.w,
+            h: world_h,
+            radius: outer_radius,
+            fill: Some(hsla_to_rgba(style.bg)),
+            stroke: outer_stroke,
+        });
+    }
+    ops.extend(content_ops);
+
+    CardPlan {
+        world_w: node.w,
+        world_h,
+        content_h,
+        // Video cards always render crisp upright GPU textures without per-frame CoreGraphics rebakes.
+        rotation: 0.0,
+        corner_radius: outer_radius,
+        suppress_box_chrome: is_seamless,
+        image_slot,
+        links,
+        ops,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_code_card(
     node: &Node,
@@ -2706,7 +2959,9 @@ fn hash_label(
 }
 
 fn drop_baked_card(card: BakedCard, window: &mut Window) {
-    let _ = window.drop_image(card.full.image);
+    if let Some(full) = card.full {
+        let _ = window.drop_image(full.image);
+    }
 }
 
 /// Hash a node's visual appearance (excluding `x, y` position) so dragging never rebakes textures.
@@ -2721,7 +2976,9 @@ fn hash_node_visual_content(
     template.mode.hash(&mut h);
     node.w.to_bits().hash(&mut h);
     node.min_h.to_bits().hash(&mut h);
-    node.rotation.to_bits().hash(&mut h);
+    if !matches!(node.content, NodeContent::Video { .. }) {
+        node.rotation.to_bits().hash(&mut h);
+    }
     node.style.hash(&mut h);
     match &node.content {
         NodeContent::Text {
@@ -2793,6 +3050,26 @@ fn hash_node_visual_content(
             6u8.hash(&mut h);
             text.hash(&mut h);
         }
+        NodeContent::Video {
+            asset,
+            poster,
+            frame,
+            markdown,
+            ..
+        } => {
+            7u8.hash(&mut h);
+            asset.hash(&mut h);
+            poster.hash(&mut h);
+            frame.hash(&mut h);
+            let dims = poster
+                .as_deref()
+                .and_then(|k| image_dims.get(k).copied());
+            dims.hash(&mut h);
+            if dims.is_none() {
+                lang.hash(&mut h);
+            }
+            markdown.hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -2800,16 +3077,20 @@ fn hash_node_visual_content(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::sample::{guide_board_for, sample_free_id, sample_node_id};
+    use crate::engine::AssetStore;
+    use crate::model::sample::{
+        guide_board_for, guide_embedded_assets, sample_free_id, sample_node_id,
+    };
 
     #[test]
     fn localized_guide_boards_have_no_overlapping_cards_and_fit_inside_frame() {
         let template = Template::beige();
         let highlights = HashMap::new();
-        let image_dims = HashMap::new();
 
         for lang in [Lang::Zh, Lang::En] {
             let board = guide_board_for(lang);
+            let assets = AssetStore::from_embedded(guide_embedded_assets(lang));
+            let image_dims = assets.image_dimensions();
             let mut cache = CardTextureCache::new();
             cache.set_lang(lang);
             let rects = cache.node_rects(&board, &template, &highlights, &image_dims);
@@ -3034,5 +3315,124 @@ mod tests {
         assert!(cache.get_cached_card(node.id, RasterTier::HighZoom).is_some());
         // Stale hash (e.g. after content edit or theme change) must be discarded cleanly.
         assert!(!cache.insert_high_zoom_if_fresh(node.id, hash.wrapping_add(1), baked));
+    }
+
+    #[test]
+    fn video_card_plans_seamless_card_and_window_frames_cleanly() {
+        let tpl = Template::beige();
+        let highlights = HashMap::new();
+        let mut image_dims = HashMap::new();
+        image_dims.insert("assets/poster.png".to_string(), (1920, 1080));
+
+        // 1. Populated Seamless video: zero card bg/border ops, suppress_box_chrome=true, no caption.
+        let seamless_node = Node {
+            id: NodeId::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 560.0,
+            min_h: 0.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some("assets/demo.mp4".into()),
+                poster: Some("assets/poster.png".into()),
+                duration_ms: 6_000,
+                frame: VideoFrame::Seamless,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                markdown: "# Hidden caption in seamless mode".into(),
+            },
+        };
+        let mut cache = CardTextureCache::new();
+        let p_seamless = cache.ensure_plan(&seamless_node, &tpl, &highlights, &image_dims);
+        assert!(p_seamless.suppress_box_chrome);
+        assert!(p_seamless.ops.is_empty());
+        assert_eq!(p_seamless.world_w, 560.0);
+        assert_eq!(p_seamless.world_h, 315.0);
+        let (slot, slot_r) = p_seamless.image_slot.expect("seamless media slot");
+        assert_eq!(slot, Rect::new(0.0, 0.0, 560.0, 315.0));
+        assert!((10.0..=12.0).contains(&slot_r));
+
+        // 2. Empty Seamless video: renders subtle dashed placeholder box.
+        let empty_seamless = Node {
+            id: NodeId::new(),
+            content: NodeContent::Video {
+                asset: None,
+                poster: None,
+                duration_ms: 0,
+                frame: VideoFrame::Seamless,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
+            },
+            ..seamless_node.clone()
+        };
+        let p_empty = cache.ensure_plan(&empty_seamless, &tpl, &highlights, &image_dims);
+        assert!(p_empty.suppress_box_chrome);
+        assert!(p_empty
+            .ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::DashedRoundedRect { .. })));
+
+        // 3. Card frame: renders card surface + Markdown caption below.
+        let card_node = Node {
+            id: NodeId::new(),
+            content: NodeContent::Video {
+                asset: Some("assets/demo.mp4".into()),
+                poster: Some("assets/poster.png".into()),
+                duration_ms: 6_000,
+                frame: VideoFrame::Card,
+                playback: crate::model::VideoPlayback::Loop,
+                muted: false,
+                markdown: "# 演示说明".into(),
+            },
+            ..seamless_node.clone()
+        };
+        let p_card = cache.ensure_plan(&card_node, &tpl, &highlights, &image_dims);
+        assert!(!p_card.suppress_box_chrome);
+        assert!(p_card.world_h > 340.0);
+        assert!(p_card.ops.iter().any(|op| matches!(op, DrawOp::RoundedRect { .. })));
+        assert!(p_card.ops.iter().any(|op| matches!(op, DrawOp::Text { .. })));
+
+        // 4. Window frame: renders 3-dot traffic light header bar + divider + caption.
+        let win_node = Node {
+            id: NodeId::new(),
+            content: NodeContent::Video {
+                asset: Some("assets/demo.mp4".into()),
+                poster: Some("assets/poster.png".into()),
+                duration_ms: 6_000,
+                frame: VideoFrame::Window,
+                playback: crate::model::VideoPlayback::Hold,
+                muted: true,
+                markdown: "# 录屏窗口".into(),
+            },
+            ..seamless_node
+        };
+        let p_win = cache.ensure_plan(&win_node, &tpl, &highlights, &image_dims);
+        assert!(!p_win.suppress_box_chrome);
+        assert!(p_win.ops.iter().any(|op| matches!(op, DrawOp::HLine { y, .. } if (*y - VideoFrame::WINDOW_HEADER_H).abs() < 0.01)));
+
+        // 5. Playback/mute/duration/rotation changes must NOT invalidate video card visual cache hash.
+        let mut toggled = win_node.clone();
+        toggled.rotation = 3.0;
+        if let NodeContent::Video {
+            playback,
+            muted,
+            duration_ms,
+            ..
+        } = &mut toggled.content
+        {
+            *playback = crate::model::VideoPlayback::Loop;
+            *muted = false;
+            *duration_ms = 9_500;
+        }
+        assert_eq!(
+            hash_node_visual_content(&win_node, &tpl, &image_dims, Lang::Zh),
+            hash_node_visual_content(&toggled, &tpl, &image_dims, Lang::Zh),
+            "toggling playback/muted/duration_ms/rotation must not trigger video card rebakes"
+        );
+        let p_toggled = cache.ensure_plan(&toggled, &tpl, &highlights, &image_dims);
+        assert_eq!(p_toggled.rotation, 0.0, "video cards always render upright");
     }
 }

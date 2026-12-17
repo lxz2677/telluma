@@ -1,7 +1,7 @@
 //! Canvas template definitions: dynamic card palettes, code theme, typography metrics,
 //! and animation timing tokens (`docs/ui-and-templates.md`, `docs/play-mode.md`).
 
-use gpui::Hsla;
+use gpui::{Hsla, Rgba};
 
 use crate::engine::{CodeTokenKind, CubicBezier};
 use crate::model::{CardSurface, StyleId, TemplateId, TextSize, ThemeMode};
@@ -38,8 +38,6 @@ pub struct CardStyleDef {
 pub struct ResolvedSurfaceStyle {
     pub bg: Option<Hsla>,
     pub border: Option<(Hsla, f32)>,
-    /// Optional 4px left accent bar color (used by [`CardSurface::Callout`]).
-    pub left_bar: Option<Hsla>,
     pub text: Hsla,
     pub tag: Hsla,
     pub body: Hsla,
@@ -48,7 +46,7 @@ pub struct ResolvedSurfaceStyle {
     pub radius: f32,
     pub is_dark_surface: bool,
     pub is_accent_solid: bool,
-    /// Suppress play-mode box shadow & focus ring (used by [`CardSurface::Plain`]).
+    /// Suppress play-mode box shadow & focus ring (used by [`CardSurface::Plain`] and [`CardSurface::Callout`]).
     pub suppress_box_chrome: bool,
 }
 
@@ -415,7 +413,7 @@ impl Template {
         }
     }
 
-    /// Resolve exact surface fill, border, left bar, and canvas-readable ink colors for a text card.
+    /// Resolve exact surface fill, border, and canvas-readable ink colors for a text card.
     pub fn resolve_text_surface(
         &self,
         style_id: &StyleId,
@@ -439,7 +437,6 @@ impl Template {
                 ResolvedSurfaceStyle {
                     bg: Some(style.bg),
                     border: style.border.map(|b| (b, 1.0)),
-                    left_bar: None,
                     text: style.text,
                     tag: style.tag,
                     body: style.body,
@@ -476,7 +473,6 @@ impl Template {
                 ResolvedSurfaceStyle {
                     bg: None,
                     border: Some((stroke, 1.5)),
-                    left_bar: None,
                     text: base.text,
                     tag,
                     body: base.body,
@@ -499,7 +495,6 @@ impl Template {
                 ResolvedSurfaceStyle {
                     bg: None,
                     border: None,
-                    left_bar: None,
                     text,
                     tag,
                     body: base.body,
@@ -512,14 +507,15 @@ impl Template {
                 }
             }
             CardSurface::Callout => {
-                let bar = if is_neutral {
+                let tint = if is_neutral {
                     self.highlight
                 } else if is_dark_slot {
                     base.text.opacity(0.82)
                 } else {
                     style.focus_ring
                 };
-                let bg = bar.opacity(if is_dark_canvas { 0.14 } else { 0.085 });
+                let tint_alpha = if is_dark_canvas { 0.14 } else { 0.085 };
+                let bg = blend_over_opaque(tint, self.canvas_bg, tint_alpha);
                 let link = if is_neutral || is_dark_slot {
                     base.link
                 } else if is_accent_slot {
@@ -530,16 +526,15 @@ impl Template {
                 ResolvedSurfaceStyle {
                     bg: Some(bg),
                     border: None,
-                    left_bar: Some(bar),
                     text: base.text,
-                    tag: bar,
+                    tag: tint,
                     body: base.body,
                     link,
-                    list_marker: bar,
+                    list_marker: tint,
                     radius: style.radius.min(10.0),
                     is_dark_surface: is_dark_canvas,
                     is_accent_solid: false,
-                    suppress_box_chrome: false,
+                    suppress_box_chrome: true,
                 }
             }
         }
@@ -1053,6 +1048,19 @@ impl Template {
     }
 }
 
+/// Blend `fg` at `alpha` over opaque `bg` in sRGB space, returning a 100% opaque (`a = 1.0`) [`Hsla`].
+fn blend_over_opaque(fg: Hsla, bg: Hsla, alpha: f32) -> Hsla {
+    let a = (fg.a * alpha).clamp(0.0, 1.0);
+    let fg_rgb: Rgba = fg.into();
+    let bg_rgb: Rgba = bg.into();
+    Hsla::from(Rgba {
+        r: fg_rgb.r * a + bg_rgb.r * (1.0 - a),
+        g: fg_rgb.g * a + bg_rgb.g * (1.0 - a),
+        b: fg_rgb.b * a + bg_rgb.b * (1.0 - a),
+        a: 1.0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1171,6 +1179,49 @@ mod tests {
             }
             assert!(dark.card_style(&StyleId::dark()).bg.l > 0.80);
             assert!(dark.card_style(&StyleId::default_slot()).bg.l < 0.20);
+        }
+    }
+
+    #[test]
+    fn callout_surface_is_opaque_and_suppresses_box_chrome_across_all_templates() {
+        for id in TemplateId::ALL {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let tpl = Template::resolve(id, mode);
+                let canvas_rgb: Rgba = tpl.canvas_bg.into();
+                for style in &tpl.card_styles {
+                    let surf = tpl.resolve_text_surface(&style.id, CardSurface::Callout);
+                    let bg = surf
+                        .bg
+                        .expect("Callout surface must resolve a solid background");
+                    assert!(
+                        bg.a >= 0.999,
+                        "Callout bg must be opaque (a >= 0.999) for {:?}/{:?}/{:?}, got a={}",
+                        id,
+                        mode,
+                        style.id,
+                        bg.a
+                    );
+                    assert!(
+                        surf.suppress_box_chrome,
+                        "Callout must suppress play-mode box chrome for {:?}/{:?}/{:?}",
+                        id,
+                        mode,
+                        style.id
+                    );
+                    // Blended color should actually tint canvas_bg rather than collapsing to it.
+                    let bg_rgb: Rgba = bg.into();
+                    let diff = (bg_rgb.r - canvas_rgb.r).abs()
+                        + (bg_rgb.g - canvas_rgb.g).abs()
+                        + (bg_rgb.b - canvas_rgb.b).abs();
+                    assert!(
+                        diff > 0.01,
+                        "Callout bg should visibly tint canvas_bg for {:?}/{:?}/{:?}",
+                        id,
+                        mode,
+                        style.id
+                    );
+                }
+            }
         }
     }
 }

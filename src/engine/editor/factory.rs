@@ -40,6 +40,9 @@ pub fn default_node_for_tool(
                 frame: crate::model::ImageFrame::None,
             },
         ),
+        EditTool::Video => {
+            return Some(default_video_node(anchor_world, center_on_anchor));
+        }
         EditTool::Code => (
             460.0,
             160.0,
@@ -140,6 +143,38 @@ pub fn default_node_for_tool(
         group_id: None,
         content,
     })
+}
+
+/// Create a new default `Video` [`Node`] (`w = 560.0`, `frame = Seamless`, `playback = Hold`,
+/// `muted = true`) centered on or placed below `anchor_world`.
+pub fn default_video_node(anchor_world: Point2, center_on_anchor: bool) -> Node {
+    let w = 560.0;
+    let center_h = 315.0; // 16:9 default placeholder height
+    let x = anchor_world.x - w * 0.5;
+    let y = if center_on_anchor {
+        anchor_world.y - center_h * 0.5
+    } else {
+        anchor_world.y - 30.0
+    };
+    Node {
+        id: NodeId::new(),
+        x,
+        y,
+        w,
+        min_h: 0.0,
+        rotation: 0.0,
+        style: StyleId::default_slot(),
+        group_id: None,
+        content: NodeContent::Video {
+            asset: None,
+            poster: None,
+            duration_ms: 0,
+            frame: crate::model::VideoFrame::Seamless,
+            playback: crate::model::VideoPlayback::Hold,
+            muted: true,
+            markdown: String::new(),
+        },
+    }
 }
 
 /// Create a new [`FreeElement`] with spec defaults for `Label`, `Frame`, or `Shape` tools.
@@ -361,6 +396,50 @@ pub fn is_supported_image_extension(ext: &str) -> bool {
         ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg"
     )
+}
+
+/// Supported local video file extensions for drag-and-drop and file picker import.
+pub fn is_supported_video_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "mp4" | "mov" | "m4v"
+    )
+}
+
+/// Return `true` when `path` has a supported video extension (`.mp4`, `.mov`, `.m4v`).
+pub fn is_supported_video_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(is_supported_video_extension)
+}
+
+/// Compute a balanced initial world card width (~`560.0` for landscape, narrower for vertical clips)
+/// from a video's natural display pixel dimensions.
+pub fn recommended_video_card_width(video_w: u32, video_h: u32) -> f32 {
+    if video_w == 0 || video_h == 0 {
+        return 560.0;
+    }
+    let aspect = video_w as f32 / video_h as f32;
+    if aspect >= 1.0 {
+        560.0
+    } else {
+        (480.0 * aspect).clamp(240.0, 560.0).round()
+    }
+}
+
+/// Format a video duration in milliseconds cleanly for compact edit-mode preview badges
+/// (e.g. `6000 -> "6.0s"`, `84_000 -> "1:24"`, `0 -> ""`).
+pub fn format_video_duration(duration_ms: u32) -> String {
+    if duration_ms == 0 {
+        return String::new();
+    }
+    if duration_ms < 60_000 {
+        let secs = (duration_ms as f32 / 1000.0).max(0.1);
+        format!("{secs:.1}s")
+    } else {
+        let total_secs = (duration_ms as f32 / 1000.0).round() as u32;
+        format!("{}:{:02}", total_secs / 60, total_secs % 60)
+    }
 }
 
 /// Compute aspect-ratio-preserving centered `(offset_x, offset_y, draw_w, draw_h)` fitting an

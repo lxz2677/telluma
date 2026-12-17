@@ -8,7 +8,7 @@ use crate::i18n::Lang;
 use super::{
     BOARD_VERSION, BarItem, Board, CanvasSignature, CardSurface, Chapter, ChapterId, CodeLang,
     Edge, EdgeId, FreeContent, FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId,
-    ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize,
+    ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, VideoFrame, VideoPlayback,
 };
 
 /// Build a deterministic node ID from the spec index (`0..=10`).
@@ -57,22 +57,52 @@ const tools = [
 ];";
 
 const GUIDE_SHORTCUTS_SH_ZH: &str = "\
-$ ⌘⏎        # 从第一步开始播放（播时按 P 开隐身提词）
+$ ⌘⏎        # 从第一步播放（播时按 P 开隐身提词）
+$ R / K / M # 播放视频卡：重播 / 暂停 / 静音切换
 $ ⌥⌘N       # 开关底部演讲讲稿栏（按步写提词）
 $ ⌘F        # 轻悬浮画布搜索并飞镜定位
 $ ⌥⌘R       # 窗口调为最大 16:9（录屏推荐）
-$ ⇧⌘E       # 导出离线 HTML（含翻页笔 / 触屏 / 双屏提词）
+$ ⇧⌘E       # 导出离线 HTML（含视频 / 翻页笔 / 提词）
 $ ⌘\\        # 展开 / 收起左侧播放顺序与章节面板
 ✓ ⌘/        # 随时呼出完整快捷键总览";
 
 const GUIDE_SHORTCUTS_SH_EN: &str = "\
-$ ⌘⏎        # Play from step 1 (press P for Presenter View)
-$ ⌥⌘N       # Toggle Speaker Notes bar per step
+$ ⌘⏎        # Play from step 1 (P = Presenter)
+$ R / K / M # Video: Replay / Pause / Mute
+$ ⌥⌘N       # Toggle Speaker Notes per step
 $ ⌘F        # Floating canvas search & jump
-$ ⌥⌘R       # Fit window to max 16:9 (recording)
-$ ⇧⌘E       # Export offline HTML (clicker, touch & notes)
-$ ⌘\\        # Toggle Play Order & Chapters panel
-✓ ⌘/        # View all keyboard shortcuts anytime";
+$ ⌥⌘R       # Fit window to max 16:9 (record)
+$ ⇧⌘E       # Export HTML (videos & clicker)
+$ ⌘\\        # Toggle Play Order & Chapters
+✓ ⌘/        # View all keyboard shortcuts";
+
+/// Archive key for the embedded Chinese guide video clip (`3.0s`, 60fps, Beige seamless).
+pub const GUIDE_VIDEO_ASSET_ZH: &str = "assets/guide-attention-zh.mp4";
+/// Archive key for the embedded Chinese guide video poster (`1440×840`, 95% end-frame).
+pub const GUIDE_VIDEO_POSTER_ZH: &str = "assets/guide-attention-zh-poster.png";
+/// Archive key for the embedded English guide video clip (`3.0s`, 60fps, Beige seamless).
+pub const GUIDE_VIDEO_ASSET_EN: &str = "assets/guide-attention-en.mp4";
+/// Archive key for the embedded English guide video poster (`1440×840`, 95% end-frame).
+pub const GUIDE_VIDEO_POSTER_EN: &str = "assets/guide-attention-en-poster.png";
+
+const GUIDE_VIDEO_BYTES_ZH: &[u8] = include_bytes!("../../assets/guide/attention-zh.mp4");
+const GUIDE_POSTER_BYTES_ZH: &[u8] = include_bytes!("../../assets/guide/attention-zh-poster.png");
+const GUIDE_VIDEO_BYTES_EN: &[u8] = include_bytes!("../../assets/guide/attention-en.mp4");
+const GUIDE_POSTER_BYTES_EN: &[u8] = include_bytes!("../../assets/guide/attention-en-poster.png");
+
+/// Return the embedded `(archive_path, bytes)` media assets required by [`guide_board_for`].
+pub fn guide_embedded_assets(lang: Lang) -> Vec<(&'static str, &'static [u8])> {
+    match lang {
+        Lang::Zh => vec![
+            (GUIDE_VIDEO_ASSET_ZH, GUIDE_VIDEO_BYTES_ZH),
+            (GUIDE_VIDEO_POSTER_ZH, GUIDE_POSTER_BYTES_ZH),
+        ],
+        Lang::En => vec![
+            (GUIDE_VIDEO_ASSET_EN, GUIDE_VIDEO_BYTES_EN),
+            (GUIDE_VIDEO_POSTER_EN, GUIDE_POSTER_BYTES_EN),
+        ],
+    }
+}
 
 /// Construct the user-facing interactive onboarding guide board in Simplified Chinese.
 pub fn guide_board() -> Board {
@@ -82,8 +112,8 @@ pub fn guide_board() -> Board {
 /// Construct the localized interactive onboarding guide board (`Telluma 使用指南` / `Telluma User Guide`).
 ///
 /// Designed to be both readable at a glance in edit mode and playable step-by-step (`⌘⏎`) so
-/// first-time users learn Telluma's workflow — including surfaces, atomic widgets, isomorphic
-/// templates, and speaker notes — by experiencing them directly.
+/// first-time users learn Telluma's workflow — including surfaces, atomic widgets, seamless
+/// motion video cards, isomorphic templates, and speaker notes — by experiencing them directly.
 pub fn guide_board_for(lang: Lang) -> Board {
     let n = sample_node_id;
 
@@ -95,6 +125,9 @@ pub fn guide_board_for(lang: Lang) -> Board {
         md_step3,
         md_play,
         md_templates,
+        md_video,
+        video_asset,
+        video_poster,
         stat_label,
         stat_value,
         stat_note,
@@ -114,6 +147,7 @@ pub fn guide_board_for(lang: Lang) -> Board {
         e5,
         e7,
         e8,
+        e_video,
         e9,
     ) = match lang {
         Lang::Zh => (
@@ -128,10 +162,10 @@ pub fn guide_board_for(lang: Lang) -> Board {
 按 `→` 或 `空格` 跟着镜头看完；按 `P` 可体验隐藏提词器，按 `Esc` 随时回到编辑。",
             "\
 > 第一步 · 建内容
-# 卡片、小组件与智能粘贴
-1. 按 `T / I / C / S` 建卡，点左侧 **`+`** 加指标、对比条与印章
-2. 按 `⌘V` 智能粘贴图片、代码或文本，或直接拖入本地图片
-3. `⌘D` / `⌥+拖` 快速克隆，卡片支持**细线 / 无框 / 结论条 / 居中 / 微倾角**",
+# 卡片、小组件与视频卡
+1. 按 `T / I / C / S` 建卡，点左侧 `+` 加指标、对比条、印章与**视频卡**
+2. 按 `⌘V` 智能粘贴图片/代码/文本，或直接拖入本地图片与 `.mp4/.mov`
+3. `⌘D` / `⌥+拖` 快速克隆，卡片支持**细线 / 无框 / 结论卡 / 居中 / 微倾角**",
             "\
 > 第二步 · 理结构
 # 连线、分区与高效多选
@@ -146,14 +180,22 @@ pub fn guide_board_for(lang: Lang) -> Board {
 3. 按 `⌥⌘N` 打开底部**讲稿栏**，为每一步写好口播提词",
             "\
 > 播放与录屏核心技巧
-# 丝滑飞镜 · 隐藏提词 · 自由漫游
+# 丝滑飞镜 · 隐藏提词 · 视频自播
 1. `→` / `空格` 下一步；随时滚轮缩放、拖拽漫游，双击空白归位
-2. 短按 `F` 看全景，长按 `F` 锁存全图直达；点顶部进度条跳章
+2. 播到视频卡自动起播，按 `R` 重播、`K` 暂停、`M` 静音；短/长按 `F` 看全景
 3. 按 `P` 开**录屏隐身演讲者窗口**；按 `⌥⌘R` 一键调成最大 **16:9**",
             "\
 > 换皮肤 · 零重排
-# 点右上角调色盘，随时切换画布气质
+# 点右上角调色盘，一键切换气质
 **暖米纸张** · **工程岩灰** · **画报墨白** 均支持浅 / 深双色，所有卡片与小组件无损同步。",
+            "\
+> 动态原理视频卡
+# 静态讲结构，动效演原理
+1. 点左侧 `+ → 视频` 或直接拖入 `.mp4/.mov`，支持**融底 / 卡片 / 窗口**与**定格 / 循环**
+2. 播放态聚焦即自动起播：按 `R` 重播、`K` 暂停、`M` 开关声音，离线 HTML 原生同步
+3. 搭配 **AI + Remotion** 生成单幕同色融底动效，把复杂机制一眼讲透",
+            GUIDE_VIDEO_ASSET_ZH,
+            GUIDE_VIDEO_POSTER_ZH,
             "同构视觉主题",
             "3 × 2",
             "浅深双色一键热切",
@@ -166,13 +208,18 @@ pub fn guide_board_for(lang: Lang) -> Board {
                 },
                 BarItem {
                     label: "对比条 Bar".into(),
-                    value: 82.0,
+                    value: 84.0,
                     display: "比例直觉".into(),
                 },
                 BarItem {
                     label: "印章 Stamp".into(),
-                    value: 64.0,
+                    value: 68.0,
                     display: "结论贴纸".into(),
+                },
+                BarItem {
+                    label: "视频卡 Video".into(),
+                    value: 92.0,
+                    display: "融底动效".into(),
                 },
             ],
             "试切模板",
@@ -181,10 +228,10 @@ pub fn guide_board_for(lang: Lang) -> Board {
             GUIDE_SHORTCUTS_SH_ZH,
             "\
 > 分享、导出与 AI 协作
-# 离线 HTML、署名与内置 MCP
-1. 按 `⌘,` 配置频道署名、接入内置 **MCP**，并搭配官方 **Skill** 让 AI 帮你搭画布
-2. 标题栏点一下即可重命名，画布与高清封面图**自动保存**
-3. 按 `⇧⌘E` 导出单文件离线 **HTML**（支持翻页笔、触屏与按 `P` 双屏提词）",
+# 离线 HTML、MCP 与动效闭环
+1. 按 `⌘,` 配置署名与内置 **MCP**，支持 **6 种布局**（含 `story_map` / `chapter_map`）与模板设计 Token
+2. 搭配官方 **Skill** 与 **Remotion** 单幕动效规范，让 AI 直接生成带视频卡的二维画布
+3. 按 `⇧⌘E` 导出单文件离线 **HTML**（含视频卡、翻页笔、触屏与按 `P` 双屏提词）",
             "\
 > 现在就开始
 # 按 ⌘N 新建
@@ -198,6 +245,7 @@ pub fn guide_board_for(lang: Lang) -> Board {
             "开始讲",
             "换风格",
             "快捷键",
+            "动效演示",
             "导出与 AI",
         ),
         Lang::En => (
@@ -212,9 +260,9 @@ Structure your story, then press `⌘⏎` to present it smoothly.",
 Step through with `→` or `Space`, press `P` to try Presenter View, or `Esc` to edit anytime.",
             "\
 > Step 1 · Create
-# Cards, widgets & smart paste
-1. Press `T / I / C / S`, or click **`+`** for **Stat**, **Bar**, and **Stamp**
-2. Press `⌘V` to smart-paste images, code, or text — or drop local photos
+# Cards, widgets & video clips
+1. Press `T / I / C / S`, or click `+` for **Stat**, **Bar**, **Stamp**, and **Video**
+2. Press `⌘V` to smart-paste images, code, or text — or drop photos & `.mp4/.mov`
 3. `⌘D` / `⌥+drag` to clone; switch **Outline / Plain / Callout / Tilt** in the bar",
             "\
 > Step 2 · Structure
@@ -230,14 +278,22 @@ Step through with `→` or `Space`, press `P` to try Presenter View, or `Esc` to
 3. Press `⌥⌘N` to open **Speaker Notes** and script each step",
             "\
 > Presenting & Recording
-# Smooth camera, hidden notes & roam
+# Smooth camera, notes & live video
 1. `→` / `Space` to step; zoom or pan freely anytime, double-click to recenter
-2. Tap `F` for overview, hold `F` to jump; click the top chapter bar to skip
+2. Video cards auto-play on focus (`R` replay · `K` pause · `M` mute); tap/hold `F` for overview
 3. Press `P` for a **capture-hidden Presenter View**; `⌥⌘R` fits exact **16:9**",
             "\
 > Switch Templates · Zero Drift
 # Click the top-right palette to restyle
 **Warm Paper**, **Slate**, and **Editorial** — each in Light & Dark, syncing every card with zero reflow.",
+            "\
+> Motion Video Cards
+# Structure on canvas, live motion on beat
+1. Click `+ → Video` or drop `.mp4/.mov`; pick **Seamless / Card / Window** and **Hold / Loop**
+2. Auto-plays on focus in Play Mode: `R` replay, `K` pause, `M` mute — works offline in HTML too
+3. Pair **AI + Remotion** for color-matched single-beat clips that blend right into the canvas",
+            GUIDE_VIDEO_ASSET_EN,
+            GUIDE_VIDEO_POSTER_EN,
             "VISUAL THEMES",
             "3 × 2",
             "Light & Dark live switch",
@@ -250,13 +306,18 @@ Step through with `→` or `Space`, press `P` to try Presenter View, or `Esc` to
                 },
                 BarItem {
                     label: "Bar".into(),
-                    value: 82.0,
+                    value: 84.0,
                     display: "Clean ratio".into(),
                 },
                 BarItem {
                     label: "Stamp".into(),
-                    value: 64.0,
+                    value: 68.0,
                     display: "Verdict tag".into(),
+                },
+                BarItem {
+                    label: "Video".into(),
+                    value: 92.0,
+                    display: "Motion clip".into(),
                 },
             ],
             "TRY TEMPLATES",
@@ -265,10 +326,10 @@ Step through with `→` or `Space`, press `P` to try Presenter View, or `Esc` to
             GUIDE_SHORTCUTS_SH_EN,
             "\
 > Share, Export & AI Workflow
-# Offline HTML, Watermark & MCP
-1. Press `⌘,` for your watermark, connect built-in **MCP**, and pair the official **Skill**
-2. Click the title bar to rename — boards & HD covers **autosave**
-3. Press `⇧⌘E` for standalone **HTML** (clicker, touch & `P` presenter sync)",
+# Offline HTML, MCP & Motion Pipeline
+1. Press `⌘,` for watermark & built-in **MCP** — **6 layouts** (`story_map` / `chapter_map`) & theme design tokens
+2. Pair the official **Skill** + **Remotion** motion guide so AI builds 2D boards with seamless clips
+3. Press `⇧⌘E` for standalone **HTML** (videos, clicker, touch & `P` presenter sync)",
             "\
 > Ready to Start
 # Press ⌘N to create
@@ -282,6 +343,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
             "Present",
             "Restyle",
             "Shortcuts",
+            "Motion clip",
             "Export & AI",
         ),
     };
@@ -294,6 +356,9 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
     let col4_x = col3_x + 700.0;
     let col5_x = col4_x + 755.0;
     let col6_x = col5_x + 700.0;
+    let video_row_y = 755.0;
+    let video_card_x = col3_x + 70.0;
+    let video_text_x = video_card_x + 655.0;
 
     let nodes = vec![
         // 0: Welcome title card
@@ -399,9 +464,9 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         Node {
             id: n(6),
             x: col5_x,
-            y: -105.0,
-            w: 510.0,
-            min_h: 265.0,
+            y: -115.0,
+            w: 525.0,
+            min_h: 280.0,
             rotation: 0.0,
             style: StyleId::dark(),
             group_id: None,
@@ -417,8 +482,8 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         Node {
             id: n(7),
             x: col5_x,
-            y: 325.0,
-            w: 510.0,
+            y: 335.0,
+            w: 525.0,
             min_h: 265.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
@@ -433,7 +498,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         // 8: Accent closing CTA card (center-aligned showcase)
         Node {
             id: n(8),
-            x: col6_x,
+            x: col6_x + 15.0,
             y: 150.0,
             w: 480.0,
             min_h: 250.0,
@@ -447,11 +512,11 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 markdown: md_cta.into(),
             },
         },
-        // 9: Callout strip — 3 isomorphic templates & Light/Dark switch
+        // 9: Callout highlight card — 3 isomorphic templates & Light/Dark switch
         Node {
             id: n(9),
             x: col4_x,
-            y: -15.0,
+            y: -25.0,
             w: 550.0,
             min_h: 195.0,
             rotation: 0.0,
@@ -480,13 +545,13 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 note: stat_note.into(),
             },
         },
-        // 11: Bar atomic widget — left + mini widgets showcase
+        // 11: Bar atomic widget — left + mini widgets showcase (including Video)
         Node {
             id: n(11),
             x: col4_x + 260.0,
             y: 235.0,
             w: 290.0,
-            min_h: 260.0,
+            min_h: 310.0,
             rotation: 0.0,
             style: StyleId::default_slot(),
             group_id: None,
@@ -499,7 +564,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         Node {
             id: n(12),
             x: col4_x + 25.0,
-            y: 460.0,
+            y: 470.0,
             w: 180.0,
             min_h: 52.0,
             rotation: -4.0,
@@ -507,6 +572,43 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
             group_id: None,
             content: NodeContent::Stamp {
                 text: stamp_text.into(),
+            },
+        },
+        // 13: Companion explainer card — Motion Video Cards & AI + Remotion workflow
+        Node {
+            id: n(13),
+            x: video_text_x,
+            y: video_row_y + 18.0,
+            w: 455.0,
+            min_h: 314.0,
+            rotation: 0.0,
+            style: StyleId::soft(),
+            group_id: None,
+            content: NodeContent::Text {
+                size: TextSize::M,
+                surface: CardSurface::Solid,
+                align: TextAlign::Left,
+                markdown: md_video.into(),
+            },
+        },
+        // 14: Live Seamless Remotion single-beat Video Card (Self-Attention, 3.0s 60fps)
+        Node {
+            id: n(14),
+            x: video_card_x,
+            y: video_row_y,
+            w: 600.0,
+            min_h: 350.0,
+            rotation: 0.0,
+            style: StyleId::default_slot(),
+            group_id: None,
+            content: NodeContent::Video {
+                asset: Some(video_asset.into()),
+                poster: Some(video_poster.into()),
+                duration_ms: 3000,
+                frame: VideoFrame::Seamless,
+                playback: VideoPlayback::Hold,
+                muted: true,
+                markdown: String::new(),
             },
         },
     ];
@@ -543,7 +645,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
             x: col4_x - 35.0,
             y: -75.0,
             w: 620.0,
-            h: 635.0,
+            h: 695.0,
             group_id: None,
             content: FreeContent::Frame {
                 title: frame_style_title.into(),
@@ -571,9 +673,10 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         edge(6, 4, 5, "", Side::Right, Side::Left),
         edge(7, 5, 9, e7, Side::Right, Side::Left),
         edge(8, 9, 6, e8, Side::Right, Side::Left),
-        edge(9, 11, 7, e9, Side::Right, Side::Left),
+        edge(9, 11, 13, e_video, Side::Bottom, Side::Top),
         edge(10, 6, 8, "", Side::Right, Side::Left),
         edge(11, 7, 8, "", Side::Right, Side::Left),
+        edge(12, 13, 7, e9, Side::Right, Side::Left),
     ];
 
     let steps = vec![
@@ -582,6 +685,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
         vec![n(2), n(3), n(4)],
         vec![n(5)],
         vec![n(9), n(10), n(11), n(12)],
+        vec![n(14), n(13)],
         vec![n(6), n(7)],
         vec![n(8)],
     ];
@@ -594,6 +698,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "建内容 · 理结构 · 排节奏".into(),
                 "播放、提词与录屏".into(),
                 "多模板与原子小组件".into(),
+                "动态原理视频卡".into(),
                 "快捷键、导出与 MCP".into(),
                 "开始创作".into(),
             ],
@@ -601,9 +706,10 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "欢迎来到 Telluma！你看到的这段提词，就是在编辑态按 ⌥⌘N 写好的演讲讲稿——录屏时演讲者窗口会自动隐身。".into(),
                 "按 → 或空格一步步推进，按 P 随时开关演讲者窗口，随时按 Esc 回到画布自由编辑。".into(),
                 "三张核心卡合在同一步同屏揭示。最常用的效率键：L 连线、G 同一步、⌘G 锁定成组、⌘F 搜索定位。".into(),
-                "播放时也支持随时滚轮/双指缩放与拖拽漫游，双击空白丝滑归位；多屏按 P 会自动在副屏打开完整双画面提词器。".into(),
+                "播放时也支持随时滚轮/双指缩放与拖拽漫游，双击空白丝滑归位；播到视频卡会自动起播，按 R 重播、K 暂停、M 静音。".into(),
                 "切回编辑态点右上角调色盘：暖米纸张、工程岩灰、画报墨白三套同构模板一键切换，卡片与小组件零排版漂移。".into(),
-                "导出为离线 HTML 后可在任意浏览器、平板或手机讲课（同样支持按 P 双屏提词）；打开设置 ⌘, 接通 MCP 并装上官方 Skill，就能让 AI 帮你排二维画布。".into(),
+                "聚焦到这一步时，左侧的无框融底视频卡会自动播放 3 秒自注意力动效并定格在末帧；随时按 R 重播、K 暂停或 M 静音。用 AI 搭配 Remotion 可以直接产出同色融底单幕动效。".into(),
+                "导出离线 HTML 后可在任意浏览器、平板或手机讲课（视频卡与按 P 双屏提词均原生同步）；打开设置 ⌘, 接通 MCP 并装上官方 Skill，就能用 6 种二维布局与 Remotion 规范让 AI 帮你排画布。".into(),
                 "指南看完啦！按 Esc 退回编辑，再按 ⌘N 创建你的第一张画布。".into(),
             ],
             vec![
@@ -619,13 +725,13 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 },
                 Chapter {
                     id: sample_chapter_id(2),
-                    title: "模板与组件".into(),
+                    title: "模板与动效卡".into(),
                     start_step: 4,
                 },
                 Chapter {
                     id: sample_chapter_id(3),
                     title: "效率与导出".into(),
-                    start_step: 5,
+                    start_step: 6,
                 },
             ],
         ),
@@ -636,6 +742,7 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "Create, Structure & Pace".into(),
                 "Present & Record".into(),
                 "Templates & Widgets".into(),
+                "Motion Video Cards".into(),
                 "Shortcuts, Export & AI".into(),
                 "Get Started".into(),
             ],
@@ -643,9 +750,10 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 "Welcome to Telluma! You're reading live Speaker Notes (⌥⌘N in edit mode) inside a Presenter Window that stays hidden from screen recordings.".into(),
                 "Use → or Space to advance, press P anytime to toggle Presenter View, or hit Esc to jump back into editing.".into(),
                 "These three cards reveal together as one step. Handy shortcuts to remember: L to link, G to group steps, ⌘G to lock items, and ⌘F to search.".into(),
-                "Even while presenting, you can freely zoom or pan to inspect details — double-click empty space to glide right back on track.".into(),
+                "Even while presenting, you can freely zoom or pan — double-click empty space to glide back. Video steps auto-play on focus (R replay, K pause, M mute).".into(),
                 "Back in edit mode, click the top-right palette to hot-switch Warm Paper, Slate, and Editorial in Light or Dark with zero layout drift.".into(),
-                "Export standalone HTML for any browser or tablet (including P presenter sync), or open Settings (⌘,) to connect MCP and pair the official Skill for AI authoring.".into(),
+                "Stepping here auto-plays the seamless 3-second Self-Attention clip and holds on its final frame. Press R to replay, K to pause, or M to toggle mute — and pair AI with Remotion for color-matched explainers.".into(),
+                "Export standalone HTML with embedded videos and P presenter sync, or open Settings (⌘,) to connect MCP — complete with 6 2D layouts, exact theme tokens, and the Remotion motion Skill.".into(),
                 "That's the tour! Press Esc to leave playback, then hit ⌘N to start your first canvas.".into(),
             ],
             vec![
@@ -661,13 +769,13 @@ Hover any tool for quick tips, or press `⌘/` anytime for all shortcuts.",
                 },
                 Chapter {
                     id: sample_chapter_id(2),
-                    title: "Templates & Widgets".into(),
+                    title: "Themes & Motion".into(),
                     start_step: 4,
                 },
                 Chapter {
                     id: sample_chapter_id(3),
                     title: "Export & Start".into(),
-                    start_step: 5,
+                    start_step: 6,
                 },
             ],
         ),
@@ -1057,9 +1165,15 @@ mod tests {
         for lang in [Lang::Zh, Lang::En] {
             let board = guide_board_for(lang);
             board.validate().expect("guide board must satisfy all invariants");
-            assert_eq!(board.nodes.len(), 13);
-            assert_eq!(board.steps.len(), 7);
-            assert_eq!(board.step_notes.len(), 7);
+            assert_eq!(board.nodes.len(), 15);
+            assert_eq!(board.steps.len(), 8);
+            assert_eq!(board.step_notes.len(), 8);
+            let assets = guide_embedded_assets(lang);
+            assert_eq!(assets.len(), 2);
+            for (path, bytes) in assets {
+                assert!(path.starts_with("assets/"));
+                assert!(!bytes.is_empty());
+            }
             let json = board.to_json_pretty().unwrap();
             let parsed = Board::from_json_str(&json).unwrap();
             assert_eq!(board, parsed);

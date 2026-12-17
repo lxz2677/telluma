@@ -92,6 +92,7 @@ impl CanvasView {
     }
 
     pub(super) fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.undo() {
@@ -107,6 +108,7 @@ impl CanvasView {
     }
 
     pub(super) fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_edit_video_preview();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.redo() {
@@ -130,6 +132,7 @@ impl CanvasView {
     }
 
     pub(super) fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        self.stop_edit_video_preview();
         self.active_menu = None;
         self.order_drag = None;
         if let Some(edge_id) = self.editor.selected_edge.take() {
@@ -206,6 +209,10 @@ impl CanvasView {
             return;
         }
         if self.active_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.stop_edit_video_preview() {
             cx.notify();
             return;
         }
@@ -387,15 +394,20 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_edit_video_preview();
         self.active_menu = None;
         self.editor.set_tool(EditTool::Select);
         if let Some(node) = default_node_for_tool(tool, world_pt, true) {
-            let should_edit = !matches!(node.content, NodeContent::Image { .. });
+            let is_video = matches!(node.content, NodeContent::Video { .. });
+            let should_edit = !matches!(node.content, NodeContent::Image { .. } | NodeContent::Video { .. });
             let id = self.store.add_node(node);
             self.editor.select_only(Selectable::Node(id));
             if should_edit {
                 self.begin_inline_edit_node(id, window, cx);
                 return;
+            }
+            if is_video {
+                self.pick_video_for_node(id, window, cx);
             }
         } else if let Some(free) = default_free_for_tool(tool, world_pt) {
             let should_edit = matches!(
@@ -427,7 +439,7 @@ impl CanvasView {
         let Some(node) = default_node_for_tool(tool, world_pt, false) else {
             return;
         };
-        let should_edit = !matches!(node.content, NodeContent::Image { .. });
+        let should_edit = !matches!(node.content, NodeContent::Image { .. } | NodeContent::Video { .. });
         self.store.begin_edit();
         let new_id = self.store.add_node(node);
         self.store
@@ -496,6 +508,7 @@ impl CanvasView {
                                 duration,
                                 motion.camera_easing,
                             );
+                            view.stop_all_play_videos();
                             view.sync_presenter_window(false, cx);
                             cx.notify();
                         }
@@ -607,6 +620,66 @@ impl CanvasView {
         let next = self.current_camera().zoom_around(anchor, factor);
         self.camera.snap_to(next);
         cx.notify();
+    }
+
+    /// Hit-test the edit-mode bottom-right video preview pill (`▶ 6.0s` / `⏸ 6.0s`) on a specific
+    /// top-most video node, sharing the exact visibility threshold used by GPU painting.
+    pub(super) fn hit_test_video_preview_badge_for_node(
+        &mut self,
+        nid: NodeId,
+        screen_pt: Point2,
+    ) -> bool {
+        if self.play.is_some() {
+            return false;
+        }
+        let cam = self.current_camera();
+        let Some(node) = self.store.board().node(nid) else {
+            return false;
+        };
+        let NodeContent::Video {
+            asset: Some(_),
+            duration_ms,
+            ..
+        } = &node.content
+        else {
+            return false;
+        };
+        let Some(&rect) = self.node_rects_cache.get(&nid) else {
+            return false;
+        };
+        let Some((media_slot, _)) = self.card_cache.node_image_slot(nid) else {
+            return false;
+        };
+        let is_previewing = self.edit_video_preview.as_ref().is_some_and(|v| {
+            v.node_id == nid && !v.player.is_paused() && !v.player.has_ended()
+        });
+        let label = video_preview_badge_label(*duration_ms, is_previewing);
+        let Some(tex) = self.card_cache.get_or_bake_label(
+            &label,
+            true,
+            11.5,
+            FontWeight::MEDIUM,
+            1.2,
+            gpui::white(),
+            RasterTier::Standard,
+        ) else {
+            return false;
+        };
+        let Some(pill) = video_preview_badge_screen_rect(
+            node.x,
+            node.y,
+            rect.w,
+            rect.h,
+            0.0,
+            media_slot,
+            cam,
+            tex.world_w,
+            tex.world_h,
+        ) else {
+            return false;
+        };
+        let hit = Rect::new(pill.x - 3.0, pill.y - 3.0, pill.w + 6.0, pill.h + 6.0);
+        hit.contains(screen_pt)
     }
 
     /// 命中检测画布卡片内的可点击 Markdown 链接，返回目标 URL（自动支持旋转卡片）。
@@ -766,7 +839,7 @@ impl CanvasView {
             return;
         }
 
-        // Edit mode hit-testing.
+        // Edit mode hit-testing (top-most target first so covered cards never hijack clicks).
         let target = hit_test(
             self.store.board(),
             &self.node_rects_cache,
@@ -780,6 +853,7 @@ impl CanvasView {
         let alt = event.modifiers.alt;
         match target {
             HitTarget::Port(nid, side) => {
+                self.stop_edit_video_preview();
                 self.drag = Some(DragSession::ConnectWire {
                     from_node: nid,
                     from_side: side,
@@ -790,10 +864,45 @@ impl CanvasView {
                 });
             }
             HitTarget::Resize(item, handle) => {
+                self.stop_edit_video_preview();
                 self.begin_resize_press(item, handle, event.position);
             }
             HitTarget::Node(id) => {
+                if !event.modifiers.platform
+                    && !shift
+                    && self.hit_test_video_preview_badge_for_node(id, screen_pt)
+                {
+                    if !self.editor.is_node_selected(id) {
+                        self.editor.select_only(Selectable::Node(id));
+                    }
+                    self.toggle_edit_video_preview(id, cx);
+                    return;
+                }
+                if self
+                    .edit_video_preview
+                    .as_ref()
+                    .is_some_and(|v| v.node_id != id)
+                {
+                    self.stop_edit_video_preview();
+                }
                 if event.click_count == 2 && !shift {
+                    if let Some(Node {
+                        content: NodeContent::Video { asset, frame, .. },
+                        ..
+                    }) = self.store.board().node(id)
+                    {
+                        if asset.is_none() {
+                            self.editor.select_only(Selectable::Node(id));
+                            self.pick_video_for_node(id, window, cx);
+                            cx.notify();
+                            return;
+                        }
+                        if *frame == VideoFrame::Seamless {
+                            self.editor.select_only(Selectable::Node(id));
+                            self.toggle_edit_video_preview(id, cx);
+                            return;
+                        }
+                    }
                     self.begin_inline_edit_node(id, window, cx);
                     return;
                 }
@@ -806,6 +915,7 @@ impl CanvasView {
                 }
             }
             HitTarget::Free(id) => {
+                self.stop_edit_video_preview();
                 if event.click_count == 2
                     && !shift
                     && self.store.board().free(id).is_some_and(|f| {
@@ -821,6 +931,7 @@ impl CanvasView {
                 self.begin_selectable_press(Selectable::Free(id), event.position, shift, alt);
             }
             HitTarget::Edge(eid) => {
+                self.stop_edit_video_preview();
                 if event.click_count == 2 {
                     self.begin_inline_edit_edge(eid, window, cx);
                     return;
@@ -829,6 +940,7 @@ impl CanvasView {
                 self.drag = None;
             }
             HitTarget::Empty => {
+                self.stop_edit_video_preview();
                 if event.click_count == 2 && !shift {
                     // Double-click empty canvas creates a new text card at the pointer and edits it.
                     let world_pt = cam.screen_to_world(screen_pt);
@@ -1205,6 +1317,11 @@ impl CanvasView {
                             }
                         }
                         *started_tx = true;
+                    }
+                    if let Some(inst) = self.edit_video_preview.take() {
+                        if let Some(img) = inst.latest_frame {
+                            self.pending_drop_images.push(img);
+                        }
                     }
 
                     let raw_dx = screen_dx / cam.s;

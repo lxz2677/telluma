@@ -61,6 +61,9 @@ pub enum PresenterCommand {
     Home,
     End,
     Escape,
+    ReplayVideo,
+    ToggleVideoPause,
+    ToggleVideoMute,
 }
 
 /// Immutable board + pre-baked GPU texture snapshot shared between `CanvasView` and `PresenterView`.
@@ -208,6 +211,9 @@ fn render_live_preview_element(
         let image_overlay = match &node.content {
             NodeContent::Image {
                 asset: Some(key), ..
+            }
+            | NodeContent::Video {
+                poster: Some(key), ..
             } => snap.decoded_images.get(key).cloned(),
             _ => None,
         };
@@ -221,6 +227,7 @@ fn render_live_preview_element(
             selected: false,
             dragging: false,
             step_badge: None,
+            video_badge: None,
             image_overlay,
             baked,
         });
@@ -858,6 +865,15 @@ impl PresenterView {
             }
             "t" => {
                 self.toggle_mode(window, cx);
+            }
+            "r" => {
+                self.send_command(PresenterCommand::ReplayVideo, cx);
+            }
+            "k" => {
+                self.send_command(PresenterCommand::ToggleVideoPause, cx);
+            }
+            "m" => {
+                self.send_command(PresenterCommand::ToggleVideoMute, cx);
             }
             _ => {}
         }

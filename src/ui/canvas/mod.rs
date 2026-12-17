@@ -15,7 +15,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -39,16 +42,17 @@ use crate::engine::{
     compute_snap,
     decode_base64, default_documents_dir, default_free_for_tool, default_node_for_tool,
     display_name_from_path, ensure_html_extension, ensure_telluma_extension, expand_item_group,
-    extract_clipboard_payload, highlight_code_lines, hit_test, hit_test_marquee, is_draft_path,
-    is_supported_image_extension, load_archive, lock_group_anchor_node, lock_group_bounds,
-    merge_additive_selection, node_port_world_pos, parse_clipboard_payload, point_in_rotated_rect,
-    read_disk_fingerprint, rename_board_file_for, save_archive, search_board,
+    extract_clipboard_payload, format_video_duration, highlight_code_lines, hit_test,
+    hit_test_marquee, is_draft_path, is_supported_image_extension, is_supported_video_extension,
+    load_archive, lock_group_anchor_node, lock_group_bounds, merge_additive_selection,
+    node_port_world_pos, parse_clipboard_payload, point_in_rotated_rect, read_disk_fingerprint,
+    recommended_video_card_width, rename_board_file_for, save_archive, search_board,
     selection_shared_group, suggested_html_filename_for, write_board_html,
 };
 use crate::i18n::Lang;
 use crate::model::{
     Board, Corner, EdgeId, FreeContent, FreeId, Node, NodeContent, NodeId, Side, SignatureLayout,
-    SignaturePlatform, StyleId, TemplateId, TextSize, ThemeMode,
+    SignaturePlatform, StyleId, TemplateId, TextSize, ThemeMode, VideoFrame, VideoPlayback,
 };
 use crate::platform;
 use crate::theme::{Template, UiTheme};
@@ -57,7 +61,10 @@ use super::app_state::{
     ToggleShortcuts, current_lang, current_ui_theme, global_settings, global_ui_theme,
     open_settings_window, refresh_ui_theme, toggle_app_appearance,
 };
-use super::card_cache::{CardBakeJob, CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier};
+use super::card_cache::{
+    CardBakeJob, CardTextureCache, HIGH_ZOOM_THRESHOLD, RasterTier,
+    seamless_video_corner_radius,
+};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::edit_chrome::{
     FloatingToolbarKind, MenuEntry, ToolbarCallbacks, render_empty_canvas_hint,
@@ -75,7 +82,7 @@ use super::inline_editor::{
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
     render_marquee_layer, render_ports_layer, render_resize_affordance_layer,
-    render_snap_guides_layer, render_wire_preview_layer,
+    render_snap_guides_layer, render_wire_preview_layer, video_preview_badge_screen_rect,
 };
 use super::order_panel::{
     ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
@@ -85,7 +92,8 @@ use super::order_panel::{
 };
 use super::play_anim::PlayAnimState;
 use super::play_hud::{
-    ChapterProgressCallbacks, HudCallbacks, render_play_chapter_progress, render_play_hud,
+    ChapterProgressCallbacks, HudCallbacks, PlayHudVideoState, render_play_chapter_progress,
+    render_play_hud,
 };
 use super::tooltip::hover_tooltip;
 use super::presenter::{
@@ -160,6 +168,9 @@ actions!(
         PlayZoomIn,
         PlayZoomOut,
         PlayResetCamera,
+        PlayVideoReplay,
+        PlayVideoTogglePause,
+        PlayVideoToggleMute,
         TogglePresenterView,
         SetTemplateBeige,
         SetTemplateSlate,
@@ -233,6 +244,9 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("cmd--", PlayZoomOut, Some("Play")),
         KeyBinding::new("0", PlayResetCamera, Some("Play")),
         KeyBinding::new("cmd-0", PlayResetCamera, Some("Play")),
+        KeyBinding::new("r", PlayVideoReplay, Some("Play")),
+        KeyBinding::new("k", PlayVideoTogglePause, Some("Play")),
+        KeyBinding::new("m", PlayVideoToggleMute, Some("Play")),
         KeyBinding::new("p", TogglePresenterView, Some("Play")),
     ]);
 }
@@ -327,6 +341,21 @@ struct PlayDragState {
     was_preview_all: bool,
 }
 
+/// Active hardware-decoded video player instance (for edit-mode preview or active play step).
+pub(super) struct ActiveVideoInstance {
+    pub(super) node_id: NodeId,
+    pub(super) player: platform::VideoPlayer,
+    /// Optional delayed start timestamp (`now_secs() + 0.20` on play-mode reveal).
+    pub(super) start_at_secs: Option<f64>,
+    /// Most recently decoded video frame (or frame 0 during play-mode lead-in; kept on screen
+    /// when paused or when `Hold` finishes).
+    pub(super) latest_frame: Option<Arc<RenderImage>>,
+    pub(super) frame_w: u32,
+    pub(super) frame_h: u32,
+}
+
+static NEXT_VIDEO_TEMP_SCOPE: AtomicU64 = AtomicU64::new(1);
+
 /// Active playback runtime state (present only while in playback mode).
 struct PlayRuntime {
     player: PlayerState,
@@ -340,6 +369,12 @@ struct PlayRuntime {
     hovering_clickable_node: bool,
     drag: Option<PlayDragState>,
     hovered_chapter: Option<usize>,
+    /// Playback step index whose video cards currently have live `VideoPlayer` instances (`None` in overview).
+    active_video_step: Option<usize>,
+    /// Active hardware video players strictly for `NodeContent::Video` cards in `active_video_step`.
+    active_videos: Vec<ActiveVideoInstance>,
+    /// Temporary session mute override toggled via `M` / HUD mute button (never mutates `Board`).
+    video_session_muted: Option<bool>,
 }
 
 /// Decoded GPU texture + natural pixel dimensions for one embedded `.telluma` image asset.
@@ -408,6 +443,14 @@ pub struct CanvasView {
     last_autosave_scheduled_rev: u64,
     /// Active 1-second debounce autosave timer.
     _autosave_timer: Option<Task<()>>,
+    /// Guard preventing overlapping background autosave writes while one is already in flight.
+    autosave_in_flight: bool,
+    /// Active off-thread background autosave task.
+    _autosave_write_task: Option<Task<()>>,
+    /// Serializes background autosave writes against explicit synchronous saves (`⌘S` / window close).
+    save_lock: Arc<Mutex<()>>,
+    /// Monotonic generation bumped on sync saves, board switches, or discards to supersede older async autosaves.
+    save_generation: Arc<AtomicU64>,
     /// Active async file Open/Save dialog task (keeps receiver alive while modal is open).
     _file_dialog_task: Option<Task<()>>,
     /// Transient bottom-center status toast (e.g. `"已撤销"`, `"已重做"`).
@@ -462,6 +505,15 @@ pub struct CanvasView {
     /// One-shot batch of pre-baked `Standard` textures queued for GPU `MetalAtlas` upload on the
     /// first painted frame of playback so mid-flight card reveals never stall on texture upload.
     pending_gpu_prewarm: Vec<Arc<RenderImage>>,
+    /// Active in-place edit-mode video preview player (dropped immediately on drag/click-away/play).
+    edit_video_preview: Option<ActiveVideoInstance>,
+    /// Old live video frame textures queued for release via `window.drop_image` on next render pass.
+    pending_drop_images: Vec<Arc<RenderImage>>,
+    /// Unique per-window scope ID for cached video temp filenames (`telluma-video-<pid>-w<scope>-<hash>.<ext>`).
+    video_temp_scope: u64,
+    /// Cached on-disk temp files keyed by content-hash asset key (`assets/<sha256>.<ext>`),
+    /// written at most once per asset and cleaned up on board switch or [`Drop`].
+    video_temp_files: HashMap<String, PathBuf>,
 }
 
 impl CanvasView {
@@ -525,6 +577,10 @@ impl CanvasView {
             dirty_since: None,
             last_autosave_scheduled_rev: caches_rev,
             _autosave_timer: None,
+            autosave_in_flight: false,
+            _autosave_write_task: None,
+            save_lock: Arc::new(Mutex::new(())),
+            save_generation: Arc::new(AtomicU64::new(0)),
             _file_dialog_task: None,
             toast_message: None,
             _toast_timer: None,
@@ -552,6 +608,10 @@ impl CanvasView {
             high_zoom_active: None,
             _high_zoom_worker: None,
             pending_gpu_prewarm: Vec::new(),
+            edit_video_preview: None,
+            pending_drop_images: Vec::new(),
+            video_temp_scope: NEXT_VIDEO_TEMP_SCOPE.fetch_add(1, Ordering::Relaxed),
+            video_temp_files: HashMap::new(),
         };
         if let Some(settings_store) = global_settings(cx) {
             let sub = cx.observe(&settings_store, |this, _, cx| {
@@ -782,6 +842,217 @@ impl CanvasView {
 
     fn current_camera(&self) -> Camera {
         self.camera.sample(self.now_secs())
+    }
+
+    pub(super) fn queue_drop_video_instance(&mut self, inst: ActiveVideoInstance) {
+        if let Some(img) = inst.latest_frame {
+            self.pending_drop_images.push(img);
+        }
+    }
+
+    /// Materialize an embedded video asset to a cached temp file in `$TMPDIR` at most once per
+    /// content-hash asset key and reuse it across every step revisit and edit-mode preview.
+    pub(super) fn ensure_video_temp_file(&mut self, asset_key: &str) -> Option<PathBuf> {
+        if let Some(existing) = self.video_temp_files.get(asset_key)
+            && existing.is_file()
+        {
+            return Some(existing.clone());
+        }
+        let bytes = self.assets.get(asset_key)?;
+        if bytes.is_empty() {
+            return None;
+        }
+        let ext: String = std::path::Path::new(asset_key)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp4")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .take(8)
+            .collect();
+        let ext_final = if ext.is_empty() { "mp4" } else { ext.as_str() };
+        let short_hash: String = std::path::Path::new(asset_key)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        let short_hash = if short_hash.is_empty() {
+            "clip"
+        } else {
+            short_hash.as_str()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "telluma-video-{}-w{}-{short_hash}.{ext_final}",
+            std::process::id(),
+            self.video_temp_scope,
+        ));
+        if std::fs::write(&path, bytes).is_err() {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        self.video_temp_files
+            .insert(asset_key.to_string(), path.clone());
+        Some(path)
+    }
+
+    /// Remove all cached video temp files owned by this view (called on board switch and `Drop`).
+    pub(super) fn clear_video_temp_files(&mut self) {
+        for (_, path) in self.video_temp_files.drain() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Immediately stop and drop any active in-place edit-mode video preview player.
+    pub(super) fn stop_edit_video_preview(&mut self) -> bool {
+        if let Some(inst) = self.edit_video_preview.take() {
+            self.queue_drop_video_instance(inst);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Immediately drop all active play-mode video players (used on overview, exit, or step switch).
+    ///
+    /// Preserves `play.video_session_muted` so pressing `M` persists across steps within the
+    /// current playback session (cleared automatically when `exit_play_mode` drops `self.play`).
+    pub(super) fn stop_all_play_videos(&mut self) {
+        let drained = if let Some(play) = &mut self.play {
+            play.active_video_step = None;
+            std::mem::take(&mut play.active_videos)
+        } else {
+            Vec::new()
+        };
+        for inst in drained {
+            self.queue_drop_video_instance(inst);
+        }
+    }
+
+    /// Toggle in-place edit-mode video preview on `nid` (clicking preview pill or double-clicking
+    /// a populated `Seamless` video card).
+    pub(super) fn toggle_edit_video_preview(&mut self, nid: NodeId, cx: &mut Context<Self>) {
+        if self.play.is_some() {
+            return;
+        }
+        if let Some(existing) = &mut self.edit_video_preview
+            && existing.node_id == nid
+        {
+            if !existing.player.is_paused() && !existing.player.has_ended() {
+                self.stop_edit_video_preview();
+            } else {
+                existing.start_at_secs = None;
+                existing.player.play_from_start();
+            }
+            cx.notify();
+            return;
+        }
+
+        self.stop_edit_video_preview();
+        let Some((key, looped, muted)) = self.store.board().node(nid).and_then(|node| {
+            let NodeContent::Video {
+                asset: Some(key),
+                playback,
+                muted,
+                ..
+            } = &node.content
+            else {
+                return None;
+            };
+            Some((key.clone(), *playback == VideoPlayback::Loop, *muted))
+        }) else {
+            return;
+        };
+        let Some(temp_path) = self.ensure_video_temp_file(&key) else {
+            return;
+        };
+        let Ok(mut player) = platform::VideoPlayer::from_file(&temp_path, looped, muted) else {
+            return;
+        };
+        let (latest_frame, frame_w, frame_h) = match player.first_frame() {
+            Some(img) => {
+                let sz = img.size(0);
+                (Some(img), sz.width.0.max(1) as u32, sz.height.0.max(1) as u32)
+            }
+            None => (None, 0, 0),
+        };
+        player.play_from_start();
+        self.edit_video_preview = Some(ActiveVideoInstance {
+            node_id: nid,
+            player,
+            start_at_secs: None,
+            latest_frame,
+            frame_w,
+            frame_h,
+        });
+        cx.notify();
+    }
+
+    /// Live-sync `looped` and `muted` onto an active edit preview if its toolbar toggles changed.
+    pub(super) fn sync_edit_video_preview_settings(&mut self, nid: NodeId) {
+        let Some(inst) = &mut self.edit_video_preview else {
+            return;
+        };
+        if inst.node_id != nid {
+            return;
+        }
+        if let Some(node) = self.store.board().node(nid)
+            && let NodeContent::Video {
+                playback, muted, ..
+            } = &node.content
+        {
+            inst.player.set_looped(*playback == VideoPlayback::Loop);
+            inst.player.set_muted(*muted);
+        }
+    }
+
+    /// Drain evicted GPU textures and poll all active hardware video players (play mode or edit
+    /// preview) at display refresh rate. Returns `true` while any video needs the next frame tick.
+    pub(super) fn tick_active_videos(&mut self, now: f64, window: &mut Window) -> bool {
+        for img in self.pending_drop_images.drain(..) {
+            let _ = window.drop_image(img);
+        }
+
+        let mut any_active = false;
+        let tick_one = |inst: &mut ActiveVideoInstance, window: &mut Window| -> bool {
+            if let Some(start_at) = inst.start_at_secs {
+                if now >= start_at {
+                    inst.start_at_secs = None;
+                    inst.player.play_from_start();
+                } else {
+                    return true;
+                }
+            }
+            if !inst.player.is_paused() && !inst.player.has_ended() {
+                if let Some(new_frame) = inst.player.poll_frame() {
+                    let sz = new_frame.size(0);
+                    inst.frame_w = sz.width.0.max(1) as u32;
+                    inst.frame_h = sz.height.0.max(1) as u32;
+                    if let Some(old) = inst.latest_frame.replace(new_frame) {
+                        let _ = window.drop_image(old);
+                    }
+                }
+                !inst.player.is_paused() && !inst.player.has_ended()
+            } else {
+                false
+            }
+        };
+
+        if let Some(play) = &mut self.play {
+            for inst in &mut play.active_videos {
+                if tick_one(inst, window) {
+                    any_active = true;
+                }
+            }
+        } else if let Some(inst) = &mut self.edit_video_preview
+            && tick_one(inst, window)
+        {
+            any_active = true;
+        }
+        any_active
     }
 
     /// Cancel any queued background `HighZoom` jobs (used on content change, reload, or window close).
@@ -1521,6 +1792,15 @@ impl Focusable for CanvasView {
     }
 }
 
+impl Drop for CanvasView {
+    fn drop(&mut self) {
+        // Drop active hardware video players first so file handles close cleanly before removal.
+        self.play = None;
+        self.edit_video_preview = None;
+        self.clear_video_temp_files();
+    }
+}
+
 fn image_format_from_key(asset_key: &str) -> Option<ImageFormat> {
     let ext = std::path::Path::new(asset_key)
         .extension()
@@ -1547,6 +1827,16 @@ fn default_filename_for_lang(lang: crate::model::CodeLang) -> &'static str {
         crate::model::CodeLang::Rust => "snippet.rs",
         crate::model::CodeLang::Shell => "script.sh",
         crate::model::CodeLang::Json => "data.json",
+    }
+}
+
+pub(super) fn video_preview_badge_label(duration_ms: u32, is_previewing: bool) -> String {
+    let icon = if is_previewing { "⏸" } else { "▶" };
+    let dur = format_video_duration(duration_ms);
+    if dur.is_empty() {
+        icon.to_string()
+    } else {
+        format!("{icon} {dur}")
     }
 }
 

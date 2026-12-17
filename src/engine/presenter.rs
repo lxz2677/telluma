@@ -319,7 +319,8 @@ pub fn step_display_title(board: &Board, step_idx: usize) -> String {
         let candidate = match &node.content {
             NodeContent::Text { markdown, .. }
             | NodeContent::Sticky { markdown }
-            | NodeContent::Image { markdown, .. } => first_meaningful_markdown_line(markdown),
+            | NodeContent::Image { markdown, .. }
+            | NodeContent::Video { markdown, .. } => first_meaningful_markdown_line(markdown),
             NodeContent::Code { title, file, lang, .. } => {
                 if !title.trim().is_empty() {
                     title.trim().to_string()

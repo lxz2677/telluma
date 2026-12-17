@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::engine::{Camera, EdgeGeometry, Rect, aspect_fit_rect};
 use crate::model::{
-    Board, EdgeId, FreeContent, FreeId, ImageFrame, Node, NodeContent, NodeId, StyleId,
+    Board, EdgeId, FreeContent, FreeId, ImageFrame, Node, NodeContent, NodeId, StyleId, VideoFrame,
     stat_value_font_size,
 };
 use crate::theme::{Template, UiTheme};
@@ -304,10 +304,40 @@ pub fn markdown_card_metrics(
                 },
             ))
         }
+        NodeContent::Video { frame, .. } if *frame != VideoFrame::Seamless => {
+            let m = &template.image_metrics;
+            let (pad_x, _, _, _, _) = frame.geometry(m.padding, style.radius, m.image_radius, true);
+            let inner_w = (node.w - pad_x * 2.0 - 12.0).max(20.0);
+            let h2_size = (m.caption_size * 0.78).max(m.sub_size + 1.5);
+            let h3_size = (m.caption_size * 0.64).max(m.sub_size + 1.0);
+            Some((
+                inner_w,
+                MarkdownLiveTheme {
+                    tag_size_px: tm.tag_size * scale,
+                    title_size_px: m.caption_size * scale,
+                    title_weight: FontWeight::SEMIBOLD,
+                    h2_size_px: h2_size * scale,
+                    h3_size_px: h3_size * scale,
+                    body_size_px: m.sub_size * scale,
+                    title_line_height: 1.35,
+                    body_line_height: 1.4,
+                    list_line_height: 1.4,
+                    tag_color: style.tag,
+                    title_color: style.text,
+                    body_color: style.body,
+                    syntax_color,
+                    list_marker_color,
+                    block_gap_px: 5.0 * scale,
+                    list_item_gap_px: 4.0 * scale,
+                    list_sub_indent_px: 22.0 * scale,
+                },
+            ))
+        }
         NodeContent::Code { .. }
         | NodeContent::Stat { .. }
         | NodeContent::Bar { .. }
-        | NodeContent::Stamp { .. } => None,
+        | NodeContent::Stamp { .. }
+        | NodeContent::Video { .. } => None,
     }
 }
 
@@ -405,7 +435,7 @@ pub fn render_inline_editor(
                     let (pad_l, pad_r, pad_y) =
                         surface.paddings(template.text_metrics.preset(*size).padding);
                     let edit_bg = surf.bg.unwrap_or_else(|| template.canvas_bg.opacity(0.94));
-                    let mut shell = div()
+                    let shell = div()
                         .id("inline-edit-text-card")
                         .absolute()
                         .left(px(sr.x))
@@ -427,18 +457,6 @@ pub fn render_inline_editor(
                         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                         });
-                    if let Some(bar_col) = surf.left_bar {
-                        shell = shell.child(
-                            div()
-                                .absolute()
-                                .left(px(10.0 * s))
-                                .top(px(10.0 * s))
-                                .bottom(px(10.0 * s))
-                                .w(px((4.0 * s).max(2.0)))
-                                .rounded(px((2.0 * s).max(1.0)))
-                                .bg(bar_col),
-                        );
-                    }
                     Some(shell.child(markdown.clone()).into_any_element())
                 }
                 NodeContent::Sticky { .. } => {
@@ -603,10 +621,147 @@ pub fn render_inline_editor(
                             .into_any_element(),
                     )
                 }
+                NodeContent::Video { frame, .. } if *frame != VideoFrame::Seamless => {
+                    let m = &template.image_metrics;
+                    let (pad_x_w, _, bottom_pad_w, outer_radius_w, media_radius_w) =
+                        frame.geometry(m.padding, style.radius, m.image_radius, true);
+                    let pad_x = pad_x_w * s;
+                    let top_inner_pad = if *frame == VideoFrame::Window {
+                        10.0 * s
+                    } else {
+                        pad_x
+                    };
+                    let bottom_pad = bottom_pad_w * s;
+                    let default_video_h = ((node.w - pad_x_w * 2.0).max(20.0) * 9.0 / 16.0).clamp(160.0, 420.0);
+                    let slot_world_h = active_image
+                        .as_ref()
+                        .map_or(default_video_h, |(_, _, _, h)| *h);
+                    let media_radius = media_radius_w * s;
+                    let media_box = if let Some((img, iw, ih, _)) = active_image {
+                        div()
+                            .w_full()
+                            .h(px(slot_world_h * s))
+                            .rounded(px(media_radius))
+                            .overflow_hidden()
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, (), window, _cx| {
+                                        let bw = f32::from(bounds.size.width).max(1.0);
+                                        let bh = f32::from(bounds.size.height).max(1.0);
+                                        let (dx, dy, dw, dh) =
+                                            aspect_fit_rect(bw, bh, iw as f32, ih as f32);
+                                        let draw_bounds = Bounds::new(
+                                            point(
+                                                bounds.origin.x + px(dx),
+                                                bounds.origin.y + px(dy),
+                                            ),
+                                            size(px(dw.max(1.0)), px(dh.max(1.0))),
+                                        );
+                                        let _ = window.paint_image(
+                                            draw_bounds,
+                                            draw_bounds,
+                                            Corners::all(px(media_radius)),
+                                            img.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            )
+                    } else {
+                        div()
+                            .w_full()
+                            .h(px(slot_world_h * s))
+                            .rounded(px(media_radius))
+                            .bg(m.placeholder_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px((13.0 * s).max(1.0)))
+                            .text_color(template.card_style(&StyleId::default_slot()).tag)
+                            .child(lang.inline_video_placeholder())
+                    };
+                    let mut shell = div()
+                        .id("inline-edit-video-card")
+                        .absolute()
+                        .left(px(sr.x))
+                        .top(px(sr.y))
+                        .w(px(sr.w))
+                        .min_h(px(sr.h))
+                        .rounded(px(outer_radius_w * s))
+                        .bg(style.bg)
+                        .border_2()
+                        .border_color(accent)
+                        .shadow(card_shadow)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                        });
+                    if *frame == VideoFrame::Window {
+                        let divider = style.border.unwrap_or_else(|| style.text.opacity(0.14));
+                        let dot_sz = (9.0 * s).max(3.0);
+                        shell = shell.child(
+                            div()
+                                .w_full()
+                                .h(px(VideoFrame::WINDOW_HEADER_H * s))
+                                .px(px(12.0 * s))
+                                .border_b_1()
+                                .border_color(divider)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0 * s))
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0xFF5F57)).opacity(0.85)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0xFEBC2E)).opacity(0.85)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(dot_sz))
+                                        .h(px(dot_sz))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(gpui::rgb(0x28C840)).opacity(0.85)),
+                                ),
+                        );
+                    }
+                    Some(
+                        shell
+                            .child(
+                                div()
+                                    .px(px(pad_x))
+                                    .pt(px(top_inner_pad))
+                                    .pb(px(bottom_pad))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(m.block_gap * s))
+                                    .child(media_box)
+                                    .child(div().px(px(6.0 * s)).child(markdown.clone())),
+                            )
+                            .into_any_element(),
+                    )
+                }
                 NodeContent::Code { .. }
                 | NodeContent::Stat { .. }
                 | NodeContent::Bar { .. }
-                | NodeContent::Stamp { .. } => None,
+                | NodeContent::Stamp { .. }
+                | NodeContent::Video { .. } => None,
             }
         }
         InlineEditFields::Stat {

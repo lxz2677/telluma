@@ -220,6 +220,7 @@ pub fn default_node_width(content: &NodeContent) -> f32 {
         },
         NodeContent::Sticky { .. } => 340.0,
         NodeContent::Image { .. } => 440.0,
+        NodeContent::Video { .. } => 560.0,
         NodeContent::Code {
             code, line_numbers, ..
         } => {
@@ -273,6 +274,10 @@ pub fn default_node_width_with_image(
                 }
             }
             _ => default_node_width(content),
+        },
+        NodeContent::Video { .. } => match image_dims {
+            Some((iw, ih)) => super::editor::recommended_video_card_width(iw, ih),
+            None => super::editor::recommended_video_card_width(0, 0),
         },
         _ => default_node_width(content),
     }
@@ -386,6 +391,38 @@ pub fn estimate_node_height(node: &Node, image_dims: Option<(u32, u32)>) -> f32 
             let inner_w = (w - pad_x * 2.0).max(40.0);
             let label = if text.trim().is_empty() { "STAMP" } else { text.trim() };
             pad_y * 2.0 + estimate_wrapped_lines(label, inner_w, 14.5) * (14.5 * 1.25)
+        }
+        NodeContent::Video {
+            frame, markdown, ..
+        } => {
+            let base_pad = 14.0;
+            let (pad_x, top_y, _, _, _) = frame.geometry(base_pad, 14.0, 10.0, false);
+            let inner_w = (w - pad_x * 2.0).max(40.0);
+            let media_h = match image_dims {
+                Some((iw, ih)) if iw > 0 && ih > 0 => {
+                    (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
+                }
+                _ => (inner_w * 9.0 / 16.0).clamp(160.0, 420.0),
+            };
+            if matches!(frame, crate::model::VideoFrame::Seamless) {
+                media_h
+            } else {
+                let caption_w = (inner_w - 12.0).max(40.0);
+                let md_h = estimate_markdown_height(
+                    markdown,
+                    caption_w,
+                    18.0,
+                    1.35,
+                    14.0,
+                    1.4,
+                    5.0,
+                    4.0,
+                );
+                let has_caption = md_h > 0.0;
+                let (_, _, bottom_pad, _, _) = frame.geometry(base_pad, 14.0, 10.0, has_caption);
+                let meta_h = if has_caption { 10.0 + md_h + 4.0 } else { 0.0 };
+                top_y + media_h + meta_h + bottom_pad
+            }
         }
     };
     content_h

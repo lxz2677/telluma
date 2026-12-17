@@ -6,6 +6,74 @@ use super::*;
 // 内部节点构建与 CoreText 精确测高
 // =============================================================================
 
+pub(super) fn parse_image_frame(raw: &str) -> Result<ImageFrame, String> {
+    match raw.trim() {
+        "none" => Ok(ImageFrame::None),
+        "window" => Ok(ImageFrame::Window),
+        "polaroid" => Ok(ImageFrame::Polaroid),
+        other => Err(format!(
+            "image 卡片不支持的 frame: {other}（可选: none / window / polaroid）"
+        )),
+    }
+}
+
+pub(super) fn parse_video_frame(raw: &str) -> Result<VideoFrame, String> {
+    match raw.trim() {
+        "seamless" => Ok(VideoFrame::Seamless),
+        "card" => Ok(VideoFrame::Card),
+        "window" => Ok(VideoFrame::Window),
+        other => Err(format!(
+            "video 卡片不支持的 frame: {other}（可选: seamless / card / window）"
+        )),
+    }
+}
+
+pub(super) struct EmbeddedVideo {
+    pub(super) asset_key: String,
+    pub(super) poster_key: String,
+    pub(super) duration_ms: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+pub(super) fn embed_video_from_path(
+    raw_video: &str,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Result<EmbeddedVideo, String> {
+    let video_path = expand_tilde(raw_video);
+    if !video_path.is_file() {
+        return Err(format!("视频文件不存在: {}", video_path.to_string_lossy()));
+    }
+    if !is_supported_video_path(&video_path) {
+        return Err(format!(
+            "不支持的视频格式 ({raw_video})：仅支持 .mp4 / .mov / .m4v"
+        ));
+    }
+    let bytes =
+        fs::read(&video_path).map_err(|e| format!("读取本地视频失败 ({raw_video}): {e}"))?;
+    let probed = platform::probe_video_file(&video_path)
+        .map_err(|e| format!("解析本地视频失败 ({raw_video}): {e}"))?;
+    let ext = video_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4");
+    let asset_key = assets.insert_bytes(bytes, ext);
+    let poster_key = assets.insert_bytes(probed.poster_png.clone(), "png");
+    let poster_dims = sniff_image_dimensions(&probed.poster_png)
+        .or_else(|| (probed.width > 0 && probed.height > 0).then_some((probed.width, probed.height)));
+    if let Some(dims) = poster_dims {
+        image_dims.insert(poster_key.clone(), dims);
+    }
+    Ok(EmbeddedVideo {
+        asset_key,
+        poster_key,
+        duration_ms: probed.duration_ms,
+        width: probed.width,
+        height: probed.height,
+    })
+}
+
 pub(super) fn embed_image_from_path(
     raw_img: &str,
     assets: &mut AssetStore,
@@ -138,11 +206,44 @@ pub(super) fn build_node_from_input(
             } else {
                 None
             };
+            let frame = match spec.frame.as_deref() {
+                None => ImageFrame::default(),
+                Some(raw) => parse_image_frame(raw)?,
+            };
             (
                 NodeContent::Image {
                     asset: asset_key,
                     crop: None,
-                    frame: spec.frame.unwrap_or_default(),
+                    frame,
+                    markdown: spec.markdown.clone().unwrap_or_default(),
+                },
+                template.default_image_style.clone(),
+                0.0,
+            )
+        }
+        "video" => {
+            let frame = match spec.frame.as_deref() {
+                None => VideoFrame::default(),
+                Some(raw) => parse_video_frame(raw)?,
+            };
+            let playback = spec.playback.unwrap_or_default();
+            let muted = spec.muted.unwrap_or(true);
+            let (asset, poster, duration_ms) = if let Some(raw_vid) = spec.video_path.as_deref()
+                && !raw_vid.trim().is_empty()
+            {
+                let emb = embed_video_from_path(raw_vid, assets, image_dims)?;
+                (Some(emb.asset_key), Some(emb.poster_key), emb.duration_ms)
+            } else {
+                (None, None, 0)
+            };
+            (
+                NodeContent::Video {
+                    asset,
+                    poster,
+                    duration_ms,
+                    frame,
+                    playback,
+                    muted,
                     markdown: spec.markdown.clone().unwrap_or_default(),
                 },
                 template.default_image_style.clone(),
@@ -197,7 +298,16 @@ pub(super) fn build_node_from_input(
     };
     let w = spec
         .w
-        .unwrap_or_else(|| default_node_width_with_image(&content, img_dims))
+        .unwrap_or_else(|| match &content {
+            NodeContent::Video { poster, .. } => {
+                let dims = poster.as_deref().and_then(|k| image_dims.get(k).copied());
+                match dims {
+                    Some((vw, vh)) => recommended_video_card_width(vw, vh),
+                    None => recommended_video_card_width(0, 0),
+                }
+            }
+            _ => default_node_width_with_image(&content, img_dims),
+        })
         .max(min_w);
 
     Ok(Node {
@@ -508,6 +618,9 @@ pub(super) fn measure_node_height_accurate(
             NodeContent::Image { asset, .. } => {
                 asset.as_deref().and_then(|k| image_dims.get(k).copied())
             }
+            NodeContent::Video { poster, .. } => {
+                poster.as_deref().and_then(|k| image_dims.get(k).copied())
+            }
             _ => None,
         };
         return estimate_node_height(node, dims);
@@ -733,6 +846,57 @@ pub(super) fn measure_node_height_accurate(
                     scale: 2.0,
                 });
                 pad_y * 2.0 + th
+            }
+            NodeContent::Video {
+                poster,
+                frame,
+                markdown,
+                ..
+            } => {
+                let style = template.card_style(&node.style);
+                let m = &template.image_metrics;
+                let tm = &template.text_metrics;
+                let (pad_x, top_y, _, _, _) =
+                    frame.geometry(m.padding, style.radius, m.image_radius, false);
+                let inner_w = (node.w - pad_x * 2.0).max(20.0);
+                let dims = poster.as_deref().and_then(|k| image_dims.get(k).copied());
+                let media_h = match dims {
+                    Some((iw, ih)) if iw > 0 && ih > 0 => {
+                        (inner_w * (ih as f32 / iw as f32)).clamp(120.0, 960.0)
+                    }
+                    _ => (inner_w * 9.0 / 16.0).clamp(160.0, 420.0),
+                };
+                if matches!(frame, VideoFrame::Seamless) {
+                    media_h
+                } else {
+                    let md_h = if markdown.trim().is_empty() {
+                        0.0
+                    } else {
+                        measure_markdown_coretext(
+                            markdown,
+                            (inner_w - 12.0).max(20.0),
+                            tm.tag_size,
+                            m.caption_size,
+                            600.0,
+                            1.35,
+                            m.sub_size,
+                            1.4,
+                            1.4,
+                            5.0,
+                            4.0,
+                            22.0,
+                        )
+                    };
+                    let has_caption = md_h > 0.0;
+                    let (_, _, bottom_pad, _, _) =
+                        frame.geometry(m.padding, style.radius, m.image_radius, has_caption);
+                    let meta_h = if has_caption {
+                        m.block_gap + md_h + 4.0
+                    } else {
+                        0.0
+                    };
+                    top_y + media_h + meta_h + bottom_pad
+                }
             }
         };
         content_h

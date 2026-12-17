@@ -911,7 +911,7 @@ impl CanvasView {
             (lang.sc_disable_snap(), lang.sc_hold_cmd()),
         ];
 
-        let play_rows: [(&str, &str); 10] = [
+        let play_rows: [(&str, &str); 12] = [
             (lang.sc_play_start(), "⌘⏎"),
             (lang.sc_play_selected(), "⌥⌘⏎"),
             (lang.sc_next_step(), lang.sc_next_step_keys()),
@@ -919,6 +919,8 @@ impl CanvasView {
             (lang.sc_toggle_overview(), lang.sc_tap_f()),
             (lang.sc_hold_overview(), lang.sc_hold_f()),
             (lang.sc_toggle_presenter(), "P"),
+            (lang.sc_play_video_pause_replay(), "K / R"),
+            (lang.sc_play_video_mute(), "M"),
             (lang.sc_play_zoom_reset(), "+ / − / 0"),
             (lang.sc_home_end(), "Home / End"),
             (lang.sc_exit_play(), "Esc"),

@@ -986,8 +986,9 @@ pub fn open_new_empty_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
 pub fn open_sample_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
     let lang = current_lang(cx);
     let board = crate::model::sample::guide_board_for(lang);
+    let assets = AssetStore::from_embedded(crate::model::sample::guide_embedded_assets(lang));
     let session = DocumentSession::new_draft(0, Some(lang.guide_board_title().into()));
-    open_canvas_window(board, AssetStore::new(), session, cx)
+    open_canvas_window(board, assets, session, cx)
 }
 
 /// Open an existing `.telluma` file from disk in a Canvas window (focusing an existing window if

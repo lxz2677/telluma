@@ -150,6 +150,24 @@ pub fn underline_alpha_factor(rgba: [f32; 4]) -> f64 {
     }
 }
 
+/// Convert premultiplied RGBA8 bitmap bytes in-place into straight-alpha RGBA8 format.
+pub fn unpremultiply_rgba_in_place(bytes: &mut [u8]) {
+    for px in bytes.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else if a < 255 {
+            let a_u32 = a as u32;
+            let half = a_u32 >> 1;
+            px[0] = ((px[0] as u32 * 255 + half) / a_u32).min(255) as u8;
+            px[1] = ((px[1] as u32 * 255 + half) / a_u32).min(255) as u8;
+            px[2] = ((px[2] as u32 * 255 + half) / a_u32).min(255) as u8;
+        }
+    }
+}
+
 /// Convert premultiplied RGBA8 bitmap bytes in-place into GPUI's straight-alpha BGRA8 format.
 pub fn premultiplied_rgba_to_straight_bgra(bytes: &mut [u8]) {
     for px in bytes.chunks_exact_mut(4) {
@@ -194,6 +212,28 @@ pub fn empty_render_image(w: u32, h: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(img)]))
 }
 
+/// Wrap tightly packed straight-alpha BGRA8 pixel bytes (`w * h * 4`) into a GPUI [`RenderImage`].
+pub fn bgra_pixels_to_render_image(w: u32, h: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let img = RgbaImage::from_raw(w, h, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(img)])))
+}
+
+/// Encode straight-alpha RGBA8 pixel bytes (`w * h * 4`) into a standard PNG byte buffer.
+pub fn encode_rgba8_to_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || rgba.len() < (w as usize).saturating_mul(h as usize).saturating_mul(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((w * h) as usize / 4);
+    let encoder = PngEncoder::new(&mut out);
+    encoder
+        .write_image(rgba, w, h, ColorType::Rgba8.into())
+        .ok()?;
+    Some(out)
+}
+
 /// Encode a straight-alpha BGRA8 [`RenderImage`] (frame 0) directly into a standard RGBA8 PNG buffer.
 pub fn bgra_render_image_to_png(image: &RenderImage) -> Option<Vec<u8>> {
     let sz = image.size(0);
@@ -204,12 +244,7 @@ pub fn bgra_render_image_to_png(image: &RenderImage) -> Option<Vec<u8>> {
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    let mut out = Vec::with_capacity((w * h) as usize / 4);
-    let encoder = PngEncoder::new(&mut out);
-    encoder
-        .write_image(&rgba, w, h, ColorType::Rgba8.into())
-        .ok()?;
-    Some(out)
+    encode_rgba8_to_png(&rgba, w, h)
 }
 
 #[cfg(test)]
