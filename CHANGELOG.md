@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.1] - 2026-12-17
+
+### 中文
+- 新增桌面端「9:16 竖屏录屏模式」：菜单新增 `显示 › 调整为最大 9:16`（快捷键 `⇧⌥⌘R`），按精确 `9×16` 整数像素居中缩放窗口；「设置 › 播放」升级为三档画幅开关（`关闭 · 16:9 横屏 · 9:16 竖屏`），自动兼容旧配置
+- 竖屏专属聚焦镜头与离线 HTML 同步：检测到竖屏视口时自动将单卡铺满 86% 宽度并略微上移避开短视频底部字幕安全区；同时修复 16:9 ↔ 9:16 来回切换时的可逆缩放还原
+- 全面适配窄窗与演讲者竖屏预览：窄屏下底部播放条自动切换紧凑胶囊并将缩放重置按钮上提防重叠；编辑态顺序面板、浮动工具栏、搜索条与讲稿栏自动避让不溢出；演讲者副窗在竖屏播放时自动切为 9:16 并排双预览
+- 内置 MCP `render_preview` 新增 `aspect: "9:16"` 竖屏步态预览参数，方便 AI 创作竖屏画板时直接按手机视角视觉自检
+
+### English
+- Added desktop **9:16 Portrait Recording Mode**: new **View › Fit Window to 9:16** command (`⇧⌥⌘R`) sizing the content area to exact integer `9×16` multiples, plus a 3-way **Auto-fit window aspect on play** control (`Off · 16:9 · 9:16`) in **Settings › Playback** with seamless legacy config migration
+- Portrait-aware playback camera & offline HTML sync: automatically fills 86% viewport width on single-card vertical steps with an elevated safe focal band clear of short-video captions, and makes `16:9 ↔ 9:16` viewport resizing cleanly reversible
+- Narrow-window polish & portrait Presenter View: switches the bottom play HUD to a compact progress capsule with an elevated zoom reset pill below `720px`, keeps edit-mode panels, floating toolbars, search, and modals clear of overlaps in narrow portrait windows, and adapts Presenter View into side-by-side 9:16 live previews when recording vertically
+- Added optional `aspect: "9:16"` support to MCP `render_preview` for exact vertical step inspection
+
 ## [0.2.0] - 2026-12-17
 
 ### 中文
