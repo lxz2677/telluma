@@ -142,11 +142,19 @@ impl CanvasView {
 
         let now = self.now_secs();
         let saved_edit_camera = self.camera.sample(now);
-        let auto_16_9 = global_settings(cx)
-            .is_some_and(|s| s.read(cx).settings().playback.auto_resize_16_9);
-        let viewport = if auto_16_9
-            && let Some((w, h)) = platform::resize_window_to_max_16_9(window)
-        {
+        let auto_resize_mode = global_settings(cx)
+            .map(|s| s.read(cx).settings().playback.auto_resize_mode)
+            .unwrap_or_default();
+        let resized = match auto_resize_mode {
+            crate::model::AutoResizeMode::Off => None,
+            crate::model::AutoResizeMode::Landscape16By9 => {
+                platform::resize_window_to_max_16_9(window)
+            }
+            crate::model::AutoResizeMode::Portrait9By16 => {
+                platform::resize_window_to_max_9_16(window)
+            }
+        };
+        let viewport = if let Some((w, h)) = resized {
             Size2::new(w as f32, h as f32)
         } else {
             Self::viewport_size2(window)
@@ -199,7 +207,7 @@ impl CanvasView {
         let auto_open_presenter = global_settings(cx)
             .is_some_and(|s| s.read(cx).settings().playback.auto_open_presenter_if_notes);
         if auto_open_presenter && self.store.board().has_any_notes() {
-            self.open_presenter_view(window, cx);
+            self.open_presenter_view_with_portrait(Some(viewport.h > viewport.w), window, cx);
         }
         cx.notify();
     }
@@ -700,10 +708,20 @@ impl CanvasView {
             baked_cards,
             decoded_images,
             template: self.template.clone(),
+            stage_portrait: self.presenter_stage_portrait,
         })
     }
 
     pub(super) fn open_presenter_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_presenter_view_with_portrait(None, window, cx);
+    }
+
+    pub(super) fn open_presenter_view_with_portrait(
+        &mut self,
+        stage_portrait_override: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(player) = self.play.as_ref().map(|p| p.player.clone()) else {
             return;
         };
@@ -723,6 +741,8 @@ impl CanvasView {
             return;
         };
         let host_display_id = window.display(cx).map(|d| d.id());
+        let vp = Self::viewport_size2(window);
+        self.presenter_stage_portrait = stage_portrait_override.unwrap_or(vp.h > vp.w);
         let snapshot = self.build_presenter_snapshot();
         let board_title = self.doc_session.display_title_for(current_lang(cx));
         let weak_self = cx.entity().downgrade();

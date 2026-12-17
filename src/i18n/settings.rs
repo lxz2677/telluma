@@ -528,17 +528,38 @@ impl Lang {
         }
     }
 
-    pub const fn play_auto_16_9_title(self) -> &'static str {
+    pub const fn play_auto_resize_title(self) -> &'static str {
         match self {
-            Self::Zh => "进入播放时，自动把窗口调成最大 16:9",
-            Self::En => "Auto-fit window to max 16:9 on play",
+            Self::Zh => "进入播放时自动调整窗口比例",
+            Self::En => "Auto-fit window aspect on play",
         }
     }
 
-    pub const fn play_auto_16_9_desc(self) -> &'static str {
+    pub const fn play_auto_resize_desc(self) -> &'static str {
         match self {
-            Self::Zh => "默认关闭。也可以随时用「显示 › 调整为最大 16:9」（⌥⌘R）手动调整。",
-            Self::En => "Off by default. You can also trigger View › Fit Window to 16:9 (⌥⌘R) anytime.",
+            Self::Zh => "默认关闭。也可随时按 ⌥⌘R 调为最大 16:9，或按 ⇧⌥⌘R 调为最大 9:16。",
+            Self::En => "Off by default. Press ⌥⌘R for max 16:9 or ⇧⌥⌘R for max 9:16 anytime.",
+        }
+    }
+
+    pub const fn play_auto_resize_off(self) -> &'static str {
+        match self {
+            Self::Zh => "关闭",
+            Self::En => "Off",
+        }
+    }
+
+    pub const fn play_auto_resize_16_9(self) -> &'static str {
+        match self {
+            Self::Zh => "16:9 横屏",
+            Self::En => "16:9",
+        }
+    }
+
+    pub const fn play_auto_resize_9_16(self) -> &'static str {
+        match self {
+            Self::Zh => "9:16 竖屏",
+            Self::En => "9:16",
         }
     }
 

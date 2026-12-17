@@ -22,9 +22,9 @@ use crate::engine::{
     COMPACT_PRESENTER_HEIGHT, COMPACT_PRESENTER_WIDTH, DisplayRect, EdgeGeometry, EdgePlayVisual,
     FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, NodePlayVisual, PRESENTER_AUTO_SCROLL_LEAD_IN_SECS,
     PlayerState, PresenterLayoutMode, PresenterTimer, Rect, Size2, advance_presenter_scroll,
-    build_presenter_step_info, choose_initial_presenter_placement, format_presenter_scroll_speed,
-    next_presenter_scroll_speed, placement_for_compact_size, preview_camera_for_player,
-    simulated_next_player,
+    build_presenter_step_info, choose_initial_presenter_placement, compute_presenter_preview_boxes,
+    format_presenter_scroll_speed, next_presenter_scroll_speed, placement_for_compact_size,
+    preview_camera_for_player, simulated_next_player,
 };
 use crate::i18n::Lang;
 use crate::model::{
@@ -74,6 +74,9 @@ pub struct PresenterBoardSnapshot {
     pub baked_cards: HashMap<NodeId, BakedCard>,
     pub decoded_images: HashMap<String, (Arc<RenderImage>, u32, u32)>,
     pub template: Template,
+    /// `true` when the host playback window is taller than wide (`viewport.h > viewport.w`),
+    /// switching Full Presenter live previews to an exact `9:16` portrait virtual stage.
+    pub stage_portrait: bool,
 }
 
 /// Isolated cached miniature canvas preview (`Current` or `Up Next`) for Full Presenter mode.
@@ -162,7 +165,13 @@ fn render_live_preview_element(
 ) -> AnyElement {
     let board = &snap.board;
     let template = &snap.template;
-    let cam = preview_camera_for_player(board, &snap.node_rects, preview_player, preview_size);
+    let cam = preview_camera_for_player(
+        board,
+        &snap.node_rects,
+        preview_player,
+        preview_size,
+        snap.stage_portrait,
+    );
 
     // 1. Free elements (frames + foreground labels/ellipses) visible at this playback step.
     let visible_frees: Vec<_> = board
@@ -1330,22 +1339,14 @@ impl PresenterView {
             self.board_title.clone()
         };
 
-        // Compute clean exact 16:9 preview box dimensions that always fit inside the left column
-        // without crowding or overflowing across window sizes.
+        // Compute clean exact 16:9 (stacked) or 9:16 (side-by-side) preview box dimensions
+        // matching the host playback window's live orientation.
+        let stage_portrait = self.snapshot.stage_portrait;
         let body_h = (vh - 46.0 - 48.0 - 32.0).max(260.0);
         let left_col_w = ((vw - 48.0) * 0.45).clamp(270.0, 520.0);
-        // Reserve ~56px for the two section header rows + 16px gap between current & next boxes.
-        let avail_previews_h = (body_h - 64.0).max(180.0);
-        let cur_h_max = avail_previews_h * 0.60;
-        let cur_w = left_col_w.min(cur_h_max * (16.0 / 9.0)).max(160.0);
-        let cur_h = (cur_w * (9.0 / 16.0)).round();
-        let next_h_max = (avail_previews_h - cur_h - 14.0).max(88.0);
-        let next_w = (left_col_w * 0.86)
-            .min(next_h_max * (16.0 / 9.0))
-            .max(140.0);
-        let next_h = (next_w * (9.0 / 16.0)).round();
+        let (cur_size, next_size) =
+            compute_presenter_preview_boxes(left_col_w, body_h, stage_portrait);
 
-        let cur_size = Size2::new(cur_w.round(), cur_h);
         let snap_ref = self.snapshot.clone();
         let current_player = self.player.clone();
         self.current_preview_view.update(cx, |preview, cx| {
@@ -1357,7 +1358,6 @@ impl PresenterView {
             .cached(StyleRefinement::default().w(px(cur_size.w)).h(px(cur_size.h)))
             .into_any_element();
 
-        let next_size = Size2::new(next_w.round(), next_h);
         let next_player = simulated_next_player(&self.snapshot.board, &current_player);
         let next_preview: AnyElement = if let Some(np) = next_player {
             self.next_preview_view.update(cx, |preview, cx| {
@@ -1385,8 +1385,8 @@ impl PresenterView {
                 .into_any_element()
         } else {
             div()
-                .w(px(next_w.round()))
-                .h(px(next_h))
+                .w(px(next_size.w))
+                .h(px(next_size.h))
                 .rounded(px(9.0))
                 .bg(ui.panel)
                 .border_1()
@@ -1824,17 +1824,21 @@ impl PresenterView {
                     .gap(px(16.0))
                     .p(px(16.0))
                     // Left column: Current + Next live canvas previews
+                    // (stacked vertically in 16:9 landscape; placed side-by-side in 9:16 portrait)
                     .child(
                         div()
                             .w(px(left_col_w))
                             .flex_shrink_0()
                             .h_full()
                             .flex()
-                            .flex_col()
-                            .gap(px(14.0))
+                            .when(!stage_portrait, |el| el.flex_col().gap(px(14.0)))
+                            .when(stage_portrait, |el| {
+                                el.flex_row().items_start().gap(px(12.0))
+                            })
                             // Current preview block
                             .child(
                                 div()
+                                    .when(stage_portrait, |el| el.w(px(cur_size.w)))
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.0))
@@ -1857,6 +1861,7 @@ impl PresenterView {
                             // Up-next preview block
                             .child(
                                 div()
+                                    .when(stage_portrait, |el| el.w(px(next_size.w)))
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.0))

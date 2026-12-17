@@ -184,38 +184,121 @@ fn default_presenter_scroll_speed() -> u16 {
     DEFAULT_PRESENTER_SCROLL_SPEED
 }
 
+/// Automatic window aspect-ratio resize behavior when entering playback mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AutoResizeMode {
+    /// Leave the current window dimensions untouched on playback start.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// Resize & center the content area to the largest exact `16:9` landscape frame.
+    #[serde(rename = "landscape_16_9", alias = "landscape16_by9")]
+    Landscape16By9,
+    /// Resize & center the content area to the largest exact `9:16` portrait frame.
+    #[serde(rename = "portrait_9_16", alias = "portrait9_by16")]
+    Portrait9By16,
+}
+
+fn deserialize_auto_resize_mode_forgiving<'de, D>(
+    deserializer: D,
+) -> Result<Option<AutoResizeMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(val.and_then(|v| serde_json::from_value::<AutoResizeMode>(v).ok()))
+}
+
+/// Wire representation of [`PlaybackSettings`] providing seamless forward/backward compatibility
+/// between legacy `auto_resize_16_9: bool` configs and the 3-way [`AutoResizeMode`] enum.
+#[derive(Serialize, Deserialize)]
+struct PlaybackSettingsWire {
+    #[serde(default)]
+    always_hide_cursor: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_auto_resize_mode_forgiving"
+    )]
+    auto_resize_mode: Option<AutoResizeMode>,
+    #[serde(default)]
+    auto_resize_16_9: bool,
+    #[serde(default)]
+    auto_open_presenter_if_notes: bool,
+    #[serde(default = "default_true")]
+    presenter_stealth: bool,
+    #[serde(default = "default_presenter_font_size")]
+    presenter_font_size: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presenter_compact_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presenter_compact_height: Option<u16>,
+    #[serde(default = "default_presenter_scroll_speed")]
+    presenter_scroll_speed: u16,
+}
+
 /// Global playback preferences (`docs/app-shell.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PlaybackSettingsWire", into = "PlaybackSettingsWire")]
 pub struct PlaybackSettings {
-    #[serde(default)]
     pub always_hide_cursor: bool,
-    #[serde(default)]
-    pub auto_resize_16_9: bool,
+    /// Target aspect ratio to auto-resize the window to when entering playback mode.
+    pub auto_resize_mode: AutoResizeMode,
     /// Automatically open the independent Presenter window on playback start when the board has notes.
-    #[serde(default)]
     pub auto_open_presenter_if_notes: bool,
     /// Hide the Presenter window from macOS screen recording / screen sharing (`NSWindowSharingNone`).
-    #[serde(default = "default_true")]
     pub presenter_stealth: bool,
     /// Preferred speaker-notes font size (pt) in the Presenter window.
-    #[serde(default = "default_presenter_font_size")]
     pub presenter_font_size: u16,
     /// User-resized width (logical px) for the Compact presenter prompter bar (`None` = default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presenter_compact_width: Option<u16>,
     /// User-resized height (logical px) for the Compact presenter prompter bar (`None` = default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presenter_compact_height: Option<u16>,
     /// Preferred speaker-notes auto-scroll speed multiplier × 100 (`50`..=`200`, default `100` = `1.0×`).
-    #[serde(default = "default_presenter_scroll_speed")]
     pub presenter_scroll_speed: u16,
+}
+
+impl From<PlaybackSettingsWire> for PlaybackSettings {
+    fn from(wire: PlaybackSettingsWire) -> Self {
+        let auto_resize_mode = match wire.auto_resize_mode {
+            Some(mode) => mode,
+            None if wire.auto_resize_16_9 => AutoResizeMode::Landscape16By9,
+            None => AutoResizeMode::Off,
+        };
+        Self {
+            always_hide_cursor: wire.always_hide_cursor,
+            auto_resize_mode,
+            auto_open_presenter_if_notes: wire.auto_open_presenter_if_notes,
+            presenter_stealth: wire.presenter_stealth,
+            presenter_font_size: wire.presenter_font_size,
+            presenter_compact_width: wire.presenter_compact_width,
+            presenter_compact_height: wire.presenter_compact_height,
+            presenter_scroll_speed: wire.presenter_scroll_speed,
+        }
+    }
+}
+
+impl From<PlaybackSettings> for PlaybackSettingsWire {
+    fn from(pb: PlaybackSettings) -> Self {
+        Self {
+            always_hide_cursor: pb.always_hide_cursor,
+            auto_resize_mode: Some(pb.auto_resize_mode),
+            auto_resize_16_9: pb.auto_resize_mode == AutoResizeMode::Landscape16By9,
+            auto_open_presenter_if_notes: pb.auto_open_presenter_if_notes,
+            presenter_stealth: pb.presenter_stealth,
+            presenter_font_size: pb.presenter_font_size,
+            presenter_compact_width: pb.presenter_compact_width,
+            presenter_compact_height: pb.presenter_compact_height,
+            presenter_scroll_speed: pb.presenter_scroll_speed,
+        }
+    }
 }
 
 impl Default for PlaybackSettings {
     fn default() -> Self {
         Self {
             always_hide_cursor: false,
-            auto_resize_16_9: false,
+            auto_resize_mode: AutoResizeMode::Off,
             auto_open_presenter_if_notes: false,
             presenter_stealth: true,
             presenter_font_size: DEFAULT_PRESENTER_FONT_SIZE,
@@ -877,5 +960,90 @@ mod tests {
         assert!(!legacy.updates.auto_check);
         assert_eq!(legacy.updates.last_checked_epoch_secs, 42);
         assert_eq!(legacy.updates.last_seen_version, "0.1.6");
+    }
+
+    #[test]
+    fn playback_auto_resize_mode_roundtrips_and_migrates_legacy_16_9_flag() {
+        // Legacy settings.json with `auto_resize_16_9: true` and no `auto_resize_mode`
+        // migrates seamlessly to `AutoResizeMode::Landscape16By9`.
+        let legacy_on: AppSettings =
+            serde_json::from_str(r#"{"version":1,"playback":{"auto_resize_16_9":true}}"#)
+                .expect("parse legacy auto_resize_16_9=true");
+        assert_eq!(
+            legacy_on.playback.auto_resize_mode,
+            AutoResizeMode::Landscape16By9
+        );
+
+        // Legacy settings.json with `auto_resize_16_9: false` or empty playback stays `Off`.
+        let legacy_off: AppSettings =
+            serde_json::from_str(r#"{"version":1,"playback":{"auto_resize_16_9":false}}"#)
+                .expect("parse legacy auto_resize_16_9=false");
+        assert_eq!(legacy_off.playback.auto_resize_mode, AutoResizeMode::Off);
+
+        // Explicit `auto_resize_mode: "off"` overrides stale `auto_resize_16_9: true`.
+        let explicit_off: AppSettings = serde_json::from_str(
+            r#"{"version":1,"playback":{"auto_resize_mode":"off","auto_resize_16_9":true}}"#,
+        )
+        .expect("parse explicit off");
+        assert_eq!(explicit_off.playback.auto_resize_mode, AutoResizeMode::Off);
+
+        // Legacy serde aliases (`landscape16_by9`, `portrait9_by16`) deserialize seamlessly.
+        let alias_16_9: AppSettings = serde_json::from_str(
+            r#"{"version":1,"playback":{"auto_resize_mode":"landscape16_by9"}}"#,
+        )
+        .expect("parse landscape16_by9 alias");
+        assert_eq!(
+            alias_16_9.playback.auto_resize_mode,
+            AutoResizeMode::Landscape16By9
+        );
+        let alias_9_16: AppSettings = serde_json::from_str(
+            r#"{"version":1,"playback":{"auto_resize_mode":"portrait9_by16"}}"#,
+        )
+        .expect("parse portrait9_by16 alias");
+        assert_eq!(
+            alias_9_16.playback.auto_resize_mode,
+            AutoResizeMode::Portrait9By16
+        );
+
+        // Unrecognized future/corrupt values fall back cleanly without wiping other settings.
+        let unknown_mode: AppSettings = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "language": "en",
+                "recent_files": [{"path": "/tmp/demo.telluma", "name": "Demo", "last_opened_epoch_secs": 42}],
+                "playback": {"always_hide_cursor": true, "auto_resize_mode": "square_1_1"},
+                "signature": {"items": [{"platform": "bilibili", "name": "Creator", "handle": "@creator", "enabled": true}]}
+            }"#,
+        )
+        .expect("unknown auto_resize_mode must not wipe AppSettings");
+        assert_eq!(unknown_mode.playback.auto_resize_mode, AutoResizeMode::Off);
+        assert!(unknown_mode.playback.always_hide_cursor);
+        assert_eq!(unknown_mode.language, LanguagePreference::En);
+        assert_eq!(unknown_mode.recent_files.len(), 1);
+        assert_eq!(unknown_mode.recent_files[0].name, "Demo");
+        assert_eq!(unknown_mode.signature.items.len(), 1);
+        assert_eq!(unknown_mode.signature.items[0].name, "Creator");
+
+        // Roundtrip all three modes and verify clean wire names + synced legacy `auto_resize_16_9`.
+        for (mode, expected_wire, expected_legacy_flag) in [
+            (AutoResizeMode::Off, "off", false),
+            (AutoResizeMode::Landscape16By9, "landscape_16_9", true),
+            (AutoResizeMode::Portrait9By16, "portrait_9_16", false),
+        ] {
+            let mut cfg = AppSettings::default();
+            cfg.playback.auto_resize_mode = mode;
+            let json = serde_json::to_string(&cfg).expect("serialize");
+            let val: serde_json::Value = serde_json::from_str(&json).expect("parse json value");
+            assert_eq!(
+                val["playback"]["auto_resize_mode"].as_str(),
+                Some(expected_wire)
+            );
+            assert_eq!(
+                val["playback"]["auto_resize_16_9"].as_bool(),
+                Some(expected_legacy_flag)
+            );
+            let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded.playback.auto_resize_mode, mode);
+        }
     }
 }

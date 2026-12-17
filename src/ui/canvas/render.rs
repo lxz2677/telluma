@@ -5,10 +5,6 @@ use super::*;
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_caches(window, cx);
-        if self.presenter_snapshot_dirty {
-            self.presenter_snapshot_dirty = false;
-            self.sync_presenter_window(true, cx);
-        }
         self.sync_autosave(cx);
 
         let viewport = Self::viewport_size2(window);
@@ -46,6 +42,17 @@ impl Render for CanvasView {
                     .scale_for_viewport_resize(prev_viewport, viewport);
                 self.camera.snap_to(rescaled);
             }
+        }
+        if self.play.is_some() && self.presenter_window.is_some() {
+            let now_portrait = viewport.h > viewport.w;
+            if now_portrait != self.presenter_stage_portrait {
+                self.presenter_stage_portrait = now_portrait;
+                self.presenter_snapshot_dirty = true;
+            }
+        }
+        if self.presenter_snapshot_dirty {
+            self.presenter_snapshot_dirty = false;
+            self.sync_presenter_window(true, cx);
         }
 
         let now = self.now_secs();
@@ -644,6 +651,7 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::on_play_from_start))
             .on_action(cx.listener(Self::on_play_from_selected))
             .on_action(cx.listener(Self::on_resize_max_16_9))
+            .on_action(cx.listener(Self::on_resize_max_9_16))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_toggle_shortcuts))
             .on_action(cx.listener(Self::on_set_template_beige))
@@ -849,7 +857,7 @@ impl Render for CanvasView {
                 ));
             }
             let hud_op = play.anim.hud_opacity(now, &motion);
-            if hud_op > 0.005 {
+            if hud_op > 0.005 || play.player.free_camera {
                 let entity = cx.entity().downgrade();
                 let entity_prev = entity.clone();
                 let entity_next = entity.clone();
@@ -908,6 +916,7 @@ impl Render for CanvasView {
                     presenter_open,
                     video_controls,
                     zoom_percent,
+                    viewport.w,
                     hud_op,
                     &self.ui_theme,
                     lang,
@@ -992,10 +1001,21 @@ impl Render for CanvasView {
                 inset: false,
             }];
 
+            let narrow_edit = viewport.w < 600.0;
+            let order_panel_top = if narrow_edit {
+                ORDER_PANEL_TOP_NARROW
+            } else {
+                ORDER_PANEL_TOP
+            };
+            let title_max_w = if narrow_edit {
+                (viewport.w - 112.0).max(120.0)
+            } else {
+                (viewport.w - 460.0).max(140.0)
+            };
             // Edit-mode transparent titlebar drag region + clickable rename title + top-right cluster.
             let title_el = if let Some((rename_tf, _)) = &self.title_rename_field {
                 div()
-                    .w(px(220.0))
+                    .w(px(220.0_f32.min(title_max_w)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -1004,6 +1024,10 @@ impl Render for CanvasView {
             } else {
                 div()
                     .id("titlebar-board-name")
+                    .max_w(px(title_max_w))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(6.0))
@@ -1040,12 +1064,12 @@ impl Render for CanvasView {
                 .child(
                     div()
                         .absolute()
-                        .top(px(32.0))
-                        .right(px(36.0))
+                        .top(px(if narrow_edit { 44.0 } else { 32.0 }))
+                        .right(px(if narrow_edit { 16.0 } else { 36.0 }))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(if narrow_edit { 5.0 } else { 8.0 }))
                         // Undo / Redo pill group
                         .child(
                             div()
@@ -1474,6 +1498,7 @@ impl Render for CanvasView {
                     active_edit,
                     active_notes_step,
                     self.revisit_pick_after,
+                    order_panel_top,
                     self.order_layout.clone(),
                     &self.ui_theme,
                     lang,
@@ -1642,6 +1667,7 @@ impl Render for CanvasView {
                 let weak_open = cx.entity().downgrade();
                 root = root.child(render_order_toggle_pill(
                     board.steps.len(),
+                    order_panel_top,
                     &self.ui_theme,
                     lang,
                     move |window, cx| {
@@ -1705,12 +1731,12 @@ impl Render for CanvasView {
 
         // 6c. Centered keyboard-shortcuts cheatsheet overlay (`⌘/` or `帮助 › 快捷键一览`).
         if self.shortcuts_modal_open {
-            root = root.child(self.render_shortcuts_overlay(cx));
+            root = root.child(self.render_shortcuts_overlay(viewport, cx));
         }
 
         // 6d. Single-file HTML presentation export modal (`⇧⌘E` or `文件 › 导出为 HTML 演示…`).
         if self.export_modal_open {
-            root = root.child(self.render_export_html_modal(cx));
+            root = root.child(self.render_export_html_modal(viewport, cx));
         }
 
         // 7. Lightweight bottom-center toast notification (e.g. "已撤销" / "已重做").

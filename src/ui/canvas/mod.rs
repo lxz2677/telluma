@@ -85,10 +85,11 @@ use super::node::{
     render_snap_guides_layer, render_wire_preview_layer, video_preview_badge_screen_rect,
 };
 use super::order_panel::{
-    ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState,
-    OrderDropTarget, OrderEditTarget, OrderPanelCallbacks, OrderPanelLayout,
-    TOOL_STRIP_LEFT_CLOSED, TOOL_STRIP_LEFT_OPEN, render_order_drag_ghost, render_order_panel,
-    render_order_toggle_pill, render_revisit_pick_cursor,
+    ORDER_DRAG_THRESHOLD_PX, ORDER_PANEL_LEFT, ORDER_PANEL_TOP, ORDER_PANEL_TOP_NARROW,
+    ORDER_PANEL_WIDTH, OrderDragKind, OrderDragState, OrderDropTarget, OrderEditTarget,
+    OrderPanelCallbacks, OrderPanelLayout, TOOL_STRIP_LEFT_CLOSED, TOOL_STRIP_LEFT_OPEN,
+    render_order_drag_ghost, render_order_panel, render_order_toggle_pill,
+    render_revisit_pick_cursor,
 };
 use super::play_anim::PlayAnimState;
 use super::play_hud::{
@@ -136,6 +137,7 @@ actions!(
         PlayFromStart,
         PlayFromSelected,
         ResizeMax16By9,
+        ResizeMax9By16,
         ToggleFullscreen,
         EditUndo,
         EditRedo,
@@ -189,6 +191,7 @@ pub fn register_canvas_keybindings(cx: &mut App) {
         KeyBinding::new("shift-cmd-s", SaveBoardAs, Some("Canvas")),
         KeyBinding::new("shift-cmd-e", ExportHtml, Some("Canvas")),
         KeyBinding::new("alt-cmd-r", ResizeMax16By9, Some("Canvas")),
+        KeyBinding::new("shift-alt-cmd-r", ResizeMax9By16, Some("Canvas")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, Some("Canvas")),
         KeyBinding::new("cmd-f", OpenSearch, Some("Canvas")),
         KeyBinding::new("alt-cmd-n", ToggleSpeakerNotes, Some("Canvas")),
@@ -494,6 +497,8 @@ pub struct CanvasView {
     play: Option<PlayRuntime>,
     /// Linked independent Presenter window while open during playback (`Step C2`).
     presenter_window: Option<WindowHandle<PresenterView>>,
+    /// Most recent host portrait orientation (`viewport.h > viewport.w`) synced to PresenterWindow.
+    presenter_stage_portrait: bool,
     /// Set when Light/Dark theme or language changes during playback so Presenter previews refresh.
     presenter_snapshot_dirty: bool,
     /// Pending background `HighZoom` jobs for currently visible cards (not yet started).
@@ -603,6 +608,7 @@ impl CanvasView {
             _window_subs: Vec::new(),
             play: None,
             presenter_window: None,
+            presenter_stage_portrait: false,
             presenter_snapshot_dirty: false,
             high_zoom_queue: VecDeque::new(),
             high_zoom_active: None,
@@ -1227,9 +1233,8 @@ impl CanvasView {
     }
 
     fn compute_fit_camera(&self, viewport: Size2) -> Camera {
-        let left_inset = if self.order_panel_open { 330.0 } else { 80.0 };
         match self.board_bounds() {
-            Some(bounds) => Camera::fit_edit_bounds(viewport, bounds, left_inset),
+            Some(bounds) => compute_edit_fit_camera(viewport, bounds, self.order_panel_open),
             None => Camera::centered_origin(viewport),
         }
     }
@@ -1243,22 +1248,11 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         let viewport = Self::viewport_size2(window);
-        let left_inset = if self.order_panel_open {
-            ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0
-        } else {
-            0.0
-        };
-        let bottom_inset = if self.notes.is_some() { 184.0 } else { 0.0 };
-        let avail_w = (viewport.w - left_inset).max(200.0);
-        let avail_h = (viewport.h - bottom_inset).max(200.0);
-        let s = (avail_w * 0.60 / bounds.w.max(1.0))
-            .min(avail_h * 0.60 / bounds.h.max(1.0))
-            .clamp(crate::engine::MIN_ZOOM, 1.35);
-        let center = bounds.center();
-        let target = Camera::new(
-            s,
-            left_inset + avail_w * 0.5 - center.x * s,
-            avail_h * 0.5 - center.y * s,
+        let target = compute_edit_focus_camera(
+            viewport,
+            bounds,
+            self.order_panel_open,
+            self.notes.is_some(),
         );
         let now = self.now_secs();
         self.camera.animate_to_viewport(
@@ -1475,16 +1469,28 @@ impl CanvasView {
     }
 
     fn notes_bar_layout(&self, viewport: Size2) -> (f32, f32, f32) {
-        let left_clearance = if self.order_panel_open {
+        let pad = 16.0_f32;
+        let preferred_left = if self.order_panel_open {
             ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 56.0
         } else {
             68.0
         };
-        let right_clearance = 28.0_f32;
-        let avail_w = (viewport.w - left_clearance - right_clearance).max(300.0);
-        let bar_w = (avail_w - 24.0).clamp(320.0, 640.0);
-        let bar_left = left_clearance + ((avail_w - bar_w) * 0.5).max(0.0);
-        let wrap_w = (bar_w - 32.0).max(180.0);
+        let right_clearance = 24.0_f32;
+        let max_full_w = (viewport.w - pad * 2.0).max(200.0);
+        // When the window is narrow (e.g. 9:16 portrait) and left chrome leaves too little room,
+        // span cleanly inside the viewport instead of overflowing past the right edge.
+        let (left_clearance, avail_w) =
+            if viewport.w - preferred_left - right_clearance >= 280.0 {
+                (preferred_left, viewport.w - preferred_left - right_clearance)
+            } else {
+                (pad, max_full_w)
+            };
+        let bar_w = (avail_w - 16.0)
+            .clamp(240.0_f32.min(avail_w), 640.0)
+            .min(avail_w);
+        let bar_left = (left_clearance + (avail_w - bar_w) * 0.5)
+            .clamp(pad, (viewport.w - bar_w - pad).max(pad));
+        let wrap_w = (bar_w - 32.0).max(160.0);
         (bar_left, bar_w, wrap_w)
     }
 
@@ -1961,5 +1967,107 @@ fn paint_dot_grid(
             x += tile_extent;
         }
         y += tile_extent;
+    }
+}
+
+/// Minimum remaining horizontal canvas width (px) before the open Order Panel is treated as a
+/// floating drawer overlay instead of pushing edit-mode framing to the right.
+const ORDER_PANEL_MIN_CANVAS_W: f32 = 260.0;
+
+/// Compute the effective left inset for edit-mode fit (`⇧1`) or step focus.
+///
+/// On narrow portrait windows (e.g. `477×848`, `522×928`) where subtracting the open Order Panel
+/// leaves `< 260px`, treat the panel as a floating drawer overlay so cards stay centered inside
+/// the full viewport instead of being crushed or pushed past the right viewport edge.
+fn edit_order_panel_left_inset(
+    viewport_w: f32,
+    order_panel_open: bool,
+    open_inset: f32,
+    closed_inset: f32,
+    drawer_fallback_inset: f32,
+) -> f32 {
+    if !order_panel_open {
+        return closed_inset;
+    }
+    if viewport_w - open_inset < ORDER_PANEL_MIN_CANVAS_W {
+        drawer_fallback_inset
+    } else {
+        open_inset
+    }
+}
+
+fn compute_edit_fit_camera(viewport: Size2, bounds: Rect, order_panel_open: bool) -> Camera {
+    let left_inset = edit_order_panel_left_inset(viewport.w, order_panel_open, 330.0, 80.0, 24.0);
+    Camera::fit_edit_bounds(viewport, bounds, left_inset)
+}
+
+fn compute_edit_focus_camera(
+    viewport: Size2,
+    bounds: Rect,
+    order_panel_open: bool,
+    notes_open: bool,
+) -> Camera {
+    let open_inset = ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0;
+    let left_inset =
+        edit_order_panel_left_inset(viewport.w, order_panel_open, open_inset, 0.0, 0.0);
+    let bottom_inset = if notes_open { 184.0 } else { 0.0 };
+    let avail_w = (viewport.w - left_inset).max(200.0);
+    let avail_h = (viewport.h - bottom_inset).max(200.0);
+    let s = (avail_w * 0.60 / bounds.w.max(1.0))
+        .min(avail_h * 0.60 / bounds.h.max(1.0))
+        .clamp(crate::engine::MIN_ZOOM, 1.35);
+    let center = bounds.center();
+    Camera::new(
+        s,
+        left_inset + avail_w * 0.5 - center.x * s,
+        avail_h * 0.5 - center.y * s,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_portrait_edit_fit_and_focus_treat_open_order_panel_as_floating_drawer() {
+        let card = Rect::new(0.0, 0.0, 400.0, 260.0);
+
+        for vp in [Size2::new(477.0, 848.0), Size2::new(522.0, 928.0)] {
+            // Fit-to-window (`⇧1`): falls back to `left_inset = 24.0`, staying cleanly inside viewport.
+            let fit_cam = compute_edit_fit_camera(vp, card, true);
+            let fit_sr = fit_cam.world_rect_to_screen(card);
+            assert!(
+                fit_sr.x >= 23.5 && fit_sr.right() <= vp.w - 39.5,
+                "fit rect {fit_sr:?} must stay inside portrait viewport {vp:?}"
+            );
+            assert!(
+                fit_sr.w >= vp.w * 0.75,
+                "card must not be crushed in portrait fit: {fit_sr:?} in {vp:?}"
+            );
+
+            // Step focus jump: falls back to `left_inset = 0.0`, centering card in full viewport.
+            let focus_cam = compute_edit_focus_camera(vp, card, true, false);
+            let focus_sr = focus_cam.world_rect_to_screen(card);
+            let focus_cx = focus_sr.x + focus_sr.w * 0.5;
+            assert!(
+                (focus_cx - vp.w * 0.5).abs() < 1e-3,
+                "focus center {focus_cx} must match viewport center {} for {vp:?}",
+                vp.w * 0.5
+            );
+            assert!(
+                focus_sr.x > 0.0 && focus_sr.right() < vp.w,
+                "focus rect {focus_sr:?} must stay inside portrait viewport {vp:?}"
+            );
+        }
+
+        // Wide desktop window still reserves the open Order Panel inset on the left.
+        let wide_vp = Size2::new(1440.0, 900.0);
+        let wide_fit = compute_edit_fit_camera(wide_vp, card, true);
+        assert!(wide_fit.world_rect_to_screen(card).x >= 330.0);
+        let wide_focus = compute_edit_focus_camera(wide_vp, card, true, false);
+        let open_inset = ORDER_PANEL_LEFT + ORDER_PANEL_WIDTH + 16.0;
+        let expected_cx = open_inset + (wide_vp.w - open_inset) * 0.5;
+        let actual_cx = wide_focus.world_to_screen(card.center()).x;
+        assert!((actual_cx - expected_cx).abs() < 1e-3);
     }
 }

@@ -26,8 +26,8 @@ use crate::engine::{
 use crate::i18n::{Lang, LanguagePreference};
 use crate::mcp;
 use crate::model::{
-    AppSettings, AppearancePreference, Corner, SignatureItem, SignatureLayout, SignaturePlatform,
-    TextSize,
+    AppSettings, AppearancePreference, AutoResizeMode, Corner, SignatureItem, SignatureLayout,
+    SignaturePlatform, TextSize,
 };
 use crate::platform;
 use crate::theme::UiTheme;

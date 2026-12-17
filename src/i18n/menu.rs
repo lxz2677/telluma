@@ -231,6 +231,13 @@ impl Lang {
         }
     }
 
+    pub const fn menu_resize_9_16(self) -> &'static str {
+        match self {
+            Self::Zh => "调整为最大 9:16",
+            Self::En => "Fit Window to 9:16",
+        }
+    }
+
     pub const fn menu_toggle_fullscreen(self) -> &'static str {
         match self {
             Self::Zh => "进入 / 退出全屏",

@@ -47,6 +47,53 @@ impl SettingsView {
             );
         }
 
+        let active_resize_mode = pb.auto_resize_mode;
+        let auto_resize_options = [
+            (lang.play_auto_resize_off(), AutoResizeMode::Off),
+            (lang.play_auto_resize_16_9(), AutoResizeMode::Landscape16By9),
+            (lang.play_auto_resize_9_16(), AutoResizeMode::Portrait9By16),
+        ];
+        let mut auto_resize_seg = div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(ui.window_bg)
+            .gap(px(2.0));
+        for (idx, (lbl, mode)) in auto_resize_options.into_iter().enumerate() {
+            let active = active_resize_mode == mode;
+            auto_resize_seg = auto_resize_seg.child(
+                div()
+                    .id(("play-auto-resize", idx))
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .cursor(CursorStyle::PointingHand)
+                    .when(active, |el| el.bg(ui.control_bg).text_color(accent))
+                    .when(!active, |el| el.text_color(ui.text_2))
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.mutate_settings(cx, |cfg| {
+                                cfg.playback.auto_resize_mode = mode;
+                            });
+                        }),
+                    )
+                    .child(lbl),
+            );
+        }
+
         div()
             .w_full()
             .min_w_0()
@@ -69,19 +116,37 @@ impl SettingsView {
                         }),
                     ))
                     .child(div().w_full().h(px(1.0)).bg(ui.separator))
-                    .child(render_setting_toggle_row(
-                        "play-auto-16-9",
-                        lang.play_auto_16_9_title(),
-                        lang.play_auto_16_9_desc(),
-                        pb.auto_resize_16_9,
-                        ui,
-                        accent,
-                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.mutate_settings(cx, |cfg| {
-                                cfg.playback.auto_resize_16_9 = !cfg.playback.auto_resize_16_9;
-                            });
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ui.text)
+                                            .child(lang.play_auto_resize_title()),
+                                    )
+                                    .child(auto_resize_seg),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.5))
+                                    .text_color(ui.text_3)
+                                    .child(lang.play_auto_resize_desc()),
+                            ),
+                    )
                     .child(div().w_full().h(px(1.0)).bg(ui.separator))
                     .child(render_setting_toggle_row(
                         "play-auto-presenter",

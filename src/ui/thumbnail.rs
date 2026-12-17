@@ -123,18 +123,39 @@ fn compute_snapshot_framing(
     Some((fb.x + fb.w * 0.5, fb.y + fb.h * 0.5, scale))
 }
 
+/// Aspect ratio for [`PreviewMode::Step`] offscreen playback previews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewAspect {
+    /// Standard `16:9` landscape playback frame (default).
+    #[default]
+    Landscape16By9,
+    /// Vertical `9:16` portrait playback frame (short-video / mobile framing).
+    Portrait9By16,
+}
+
+impl PreviewAspect {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Landscape16By9 => "16:9",
+            Self::Portrait9By16 => "9:16",
+        }
+    }
+}
+
 /// Framing mode for offscreen high-resolution previews (`render_board_preview_png`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewMode {
     /// Fit the entire board cleanly (`16:10`), ideal for inspecting spatial layout, arrows & density.
     Overview,
-    /// Exact `16:9` playback camera framing for a specific 0-based `step_index`, computed through
-    /// Telluma's real `PlayerState::target_camera`.
+    /// Exact `16:9` or `9:16` playback camera framing for a specific 0-based `step_index`, computed
+    /// through Telluma's real `PlayerState::target_camera`.
     Step {
         step_index: usize,
         /// When `true`, renders all cards at that step's camera; when `false` (default), hides
         /// unrevealed steps just like live playback.
         show_all: bool,
+        /// Playback frame aspect ratio (`16:9` default or `9:16` portrait).
+        aspect: PreviewAspect,
     },
 }
 
@@ -171,7 +192,7 @@ fn compute_full_overview_framing(
 }
 
 /// Render an offscreen real-canvas PNG preview of `board` for MCP visual self-inspection or
-/// high-resolution PNG export (`Overview` 16:10 or playback `Step` 16:9).
+/// high-resolution PNG export (`Overview` 16:10 or playback `Step` 16:9 / 9:16).
 pub fn render_board_preview_png(
     board: &Board,
     assets: &AssetStore,
@@ -179,14 +200,39 @@ pub fn render_board_preview_png(
     mode: PreviewMode,
     pixel_width: u32,
 ) -> Option<BoardPreviewPng> {
-    let px_w = pixel_width.clamp(640, 2560);
-    let px_h = match mode {
-        PreviewMode::Step { .. } => ((px_w as f32 * 9.0 / 16.0).round() as u32).max(360),
-        PreviewMode::Overview => ((px_w as f32 * 10.0 / 16.0).round() as u32).max(400),
+    let (px_w, px_h, raster_scale, vw, vh) = match mode {
+        PreviewMode::Step {
+            aspect: PreviewAspect::Portrait9By16,
+            ..
+        } => {
+            // Snap to nearest multiple of 9 in [360, 1440] so height is an exact integer 9:16
+            // multiple (e.g. 720×1280, 1080×1920, 1440×2560).
+            let snapped_w = ((pixel_width.clamp(360, 1440) + 4) / 9) * 9;
+            let snapped_h = (snapped_w / 9) * 16;
+            let scale = (snapped_w as f32 / 720.0).max(1.0);
+            let (logical_w, logical_h) = if snapped_w >= 720 {
+                (720.0_f32, 1280.0_f32)
+            } else {
+                (snapped_w as f32, snapped_h as f32)
+            };
+            (snapped_w, snapped_h, scale, logical_w, logical_h)
+        }
+        PreviewMode::Step {
+            aspect: PreviewAspect::Landscape16By9,
+            ..
+        } => {
+            let w = pixel_width.clamp(640, 2560);
+            let h = ((w as f32 * 9.0 / 16.0).round() as u32).max(360);
+            let scale = (w as f32 / 1280.0).max(1.0);
+            (w, h, scale, w as f32 / scale, h as f32 / scale)
+        }
+        PreviewMode::Overview => {
+            let w = pixel_width.clamp(640, 2560);
+            let h = ((w as f32 * 10.0 / 16.0).round() as u32).max(400);
+            let scale = (w as f32 / 1280.0).max(1.0);
+            (w, h, scale, w as f32 / scale, h as f32 / scale)
+        }
     };
-    let raster_scale = (px_w as f32 / 1280.0).max(1.0);
-    let vw = px_w as f32 / raster_scale;
-    let vh = px_h as f32 / raster_scale;
 
     let image_dims = assets.image_dimensions();
     let node_rects: HashMap<NodeId, Rect> = board
@@ -207,6 +253,7 @@ pub fn render_board_preview_png(
         PreviewMode::Step {
             step_index,
             show_all,
+            ..
         } => {
             if let Some(player) = PlayerState::start(board, step_index) {
                 let cam = player.target_camera(board, &node_rects, Size2::new(vw, vh));

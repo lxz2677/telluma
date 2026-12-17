@@ -373,6 +373,13 @@ impl Lang {
         }
     }
 
+    pub const fn sc_max_9_16(self) -> &'static str {
+        match self {
+            Self::Zh => "调整窗口为最大 9:16",
+            Self::En => "Fit window to max 9:16",
+        }
+    }
+
     pub const fn sc_fullscreen(self) -> &'static str {
         match self {
             Self::Zh => "进入 / 退出全屏",
@@ -748,6 +755,20 @@ impl Lang {
         match self {
             Self::Zh => format!("窗口已调整为 {w}×{h}（16:9）"),
             Self::En => format!("Window fitted to {w}×{h} (16:9)"),
+        }
+    }
+
+    pub const fn toast_fullscreen_no_9_16(self) -> &'static str {
+        match self {
+            Self::Zh => "全屏状态下无需调整 9:16",
+            Self::En => "Already in full screen",
+        }
+    }
+
+    pub fn toast_resized_9_16(self, w: u32, h: u32) -> String {
+        match self {
+            Self::Zh => format!("已调为最大 9:16 ({w} × {h})"),
+            Self::En => format!("Resized to max 9:16 ({w} × {h})"),
         }
     }
 

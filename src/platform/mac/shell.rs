@@ -23,7 +23,7 @@ use objc2_foundation::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::platform::common::{compute_max_16_9_rect, compute_presenter_reframe_rect};
+use crate::platform::common::{compute_max_aspect_rect, compute_presenter_reframe_rect};
 use crate::platform::render_app_icon_png;
 
 /// Tracks balanced `NSCursor::hide()` / `NSCursor::unhide()` state for "播放时始终隐藏鼠标".
@@ -108,9 +108,7 @@ pub fn install_system_accent_observer(on_change: impl Fn() + Send + Sync + 'stat
     std::mem::forget(token);
 }
 
-/// Resize & center `window` on its current `NSScreen.visibleFrame` so its content area is the
-/// largest exact `16:9` frame (`⌥⌘R`, `docs/macos-and-gpui.md`).
-pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
+fn resize_window_to_max_aspect(window: &Window, ratio_w: u32, ratio_h: u32) -> Option<(u32, u32)> {
     let mtm = MainThreadMarker::new()?;
     let ns_window = ns_window_from_gpui(window)?;
 
@@ -122,24 +120,42 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     let screen = ns_window.screen().or_else(|| NSScreen::mainScreen(mtm))?;
     let visible = screen.visibleFrame();
 
-    // Measure any non-content window chrome delta so the *content* rect is strictly 16:9.
-    let probe = OCGRect::new(OCGPoint::new(0.0, 0.0), OCGSize::new(160.0, 90.0));
+    // Measure any non-content window chrome delta so the *content* rect is strictly `ratio_w:ratio_h`.
+    let rw = ratio_w.max(1) as f64;
+    let rh = ratio_h.max(1) as f64;
+    let probe = OCGRect::new(OCGPoint::new(0.0, 0.0), OCGSize::new(rw * 10.0, rh * 10.0));
     let probe_frame = ns_window.frameRectForContentRect(probe);
     let chrome_w = (probe_frame.size.width - probe.size.width).max(0.0);
     let chrome_h = (probe_frame.size.height - probe.size.height).max(0.0);
+    let chrome_left = (-probe_frame.origin.x).max(0.0);
+    let chrome_bottom = (-probe_frame.origin.y).max(0.0);
 
-    let avail_w = (visible.size.width - chrome_w).max(16.0);
-    let avail_h = (visible.size.height - chrome_h).max(9.0);
-    let (cx, cy, cw, ch) = compute_max_16_9_rect(
-        visible.origin.x + chrome_w * 0.5,
-        visible.origin.y + chrome_h * 0.5,
+    let avail_w = (visible.size.width - chrome_w).max(rw);
+    let avail_h = (visible.size.height - chrome_h).max(rh);
+    let (cx, cy, cw, ch) = compute_max_aspect_rect(
+        visible.origin.x + chrome_left,
+        visible.origin.y + chrome_bottom,
         avail_w,
         avail_h,
+        ratio_w,
+        ratio_h,
     );
     let content_rect = OCGRect::new(OCGPoint::new(cx, cy), OCGSize::new(cw, ch));
     let target_frame = ns_window.frameRectForContentRect(content_rect);
     defer_set_window_frame(ns_window, target_frame);
     Some((cw as u32, ch as u32))
+}
+
+/// Resize & center `window` on its current `NSScreen.visibleFrame` so its content area is the
+/// largest exact `16:9` frame (`⌥⌘R`, `docs/macos-and-gpui.md`).
+pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
+    resize_window_to_max_aspect(window, 16, 9)
+}
+
+/// Resize & center `window` on its current `NSScreen.visibleFrame` so its content area is the
+/// largest exact `9:16` portrait frame for vertical short-video recording.
+pub fn resize_window_to_max_9_16(window: &Window) -> Option<(u32, u32)> {
+    resize_window_to_max_aspect(window, 9, 16)
 }
 
 /// Apply native macOS screen-capture stealth (`NSWindowSharingNone`) and floating window level

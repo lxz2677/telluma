@@ -342,7 +342,7 @@ impl Camera {
             return self;
         }
         let world_center = self.screen_to_world(Point2::new(old_vp.w * 0.5, old_vp.h * 0.5));
-        let ratio = (new_vp.w / old_vp.w).min(new_vp.h / old_vp.h);
+        let ratio = ((new_vp.w * new_vp.h) / (old_vp.w * old_vp.h)).sqrt();
         let new_s = (self.s * ratio).clamp(MIN_ZOOM, MAX_ZOOM);
         Self {
             s: new_s,
@@ -434,9 +434,12 @@ impl Camera {
     /// Compute the play-mode focus camera framing `bounds` (`docs/play-mode.md`).
     ///
     /// Fits cleanly inside the full visible safe viewport (`safe_top = top + 20` when the chapter
-    /// progress bar is shown, otherwise `32px`; `safe_bottom = 32px` since the playback HUD
-    /// auto-hides during presentation), using `60%` width for single-card steps and `86%` width
-    /// for multi-card steps (capped at `1.6x`).
+    /// progress bar is shown, otherwise `32px`).
+    /// - Landscape (`vh <= vw`): `safe_bottom = 32px`, `60%` width for single-card steps and `86%`
+    ///   width for multi-card steps (capped at `1.6x`).
+    /// - Portrait (`vh > vw`): `safe_bottom = (vh * 0.12).clamp(48.0, 140.0)` (upper-middle golden
+    ///   zone leaving room for short-video captions and HUD), `86%` width for single-card steps and
+    ///   `90%` width for multi-card steps (capped at `1.6x`).
     pub fn focus_bounds(viewport: Size2, bounds: Rect, multi_node: bool) -> Self {
         Self::focus_bounds_with_top_inset(viewport, bounds, multi_node, 0.0)
     }
@@ -454,11 +457,22 @@ impl Camera {
         let top = top_inset.max(0.0);
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
+        let is_portrait = vh > vw;
 
         let safe_top = if top > 0.0 { top + 20.0 } else { 32.0 };
-        let safe_bottom = 32.0;
+        let safe_bottom = if is_portrait {
+            (vh * 0.12).clamp(48.0, 140.0)
+        } else {
+            32.0
+        };
         let avail_h = (vh - safe_top - safe_bottom).max(1.0);
-        let avail_w = if multi_node { vw * 0.86 } else { vw * 0.60 };
+        let avail_w = if is_portrait {
+            if multi_node { vw * 0.90 } else { vw * 0.86 }
+        } else if multi_node {
+            vw * 0.86
+        } else {
+            vw * 0.60
+        };
 
         let s = (avail_w / bw).min(avail_h / bh).min(1.6).max(MIN_ZOOM);
 
@@ -483,11 +497,14 @@ impl Camera {
         let top = top_inset.max(0.0);
         let bw = bounds.w.max(1.0);
         let bh = bounds.h.max(1.0);
+        let is_portrait = vh > vw;
 
-        let s = (vw * 0.86 / bw)
-            .min((vh - 140.0 - top).max(1.0) * 0.9 / bh)
-            .min(1.2)
-            .max(MIN_ZOOM);
+        let (avail_w, avail_h) = if is_portrait {
+            (vw * 0.90, (vh - 120.0 - top).max(1.0) * 0.88)
+        } else {
+            (vw * 0.86, (vh - 140.0 - top).max(1.0) * 0.9)
+        };
+        let s = (avail_w / bw).min(avail_h / bh).min(1.2).max(MIN_ZOOM);
 
         let center = bounds.center();
         Self {
@@ -752,7 +769,7 @@ mod tests {
         assert_eq!(cam.zoom_around(anchor, 100.0).s, MAX_ZOOM);
         assert_eq!(cam.zoom_around(anchor, 0.001).s, MIN_ZOOM);
 
-        // Proportional viewport resize keeps the viewport center locked and scales proportionally.
+        // Proportional viewport resize keeps the viewport center locked and scales by area geometric mean.
         let old_vp = Size2::new(1280.0, 800.0);
         let new_vp = Size2::new(1920.0, 1080.0);
         let old_center_world = zoomed.screen_to_world(Point2::new(old_vp.w * 0.5, old_vp.h * 0.5));
@@ -760,8 +777,34 @@ mod tests {
         let new_center_world = resized.screen_to_world(Point2::new(new_vp.w * 0.5, new_vp.h * 0.5));
         assert!(approx_eq(old_center_world.x, new_center_world.x));
         assert!(approx_eq(old_center_world.y, new_center_world.y));
-        let expected_ratio = (1920.0_f32 / 1280.0).min(1080.0 / 800.0);
+        let expected_ratio = ((1920.0_f32 * 1080.0) / (1280.0 * 800.0)).sqrt();
         assert!(approx_eq(resized.s, zoomed.s * expected_ratio));
+
+        // Uniform viewport scaling `new = k * old` yields exact scale factor `k`.
+        let uniform_vp = Size2::new(old_vp.w * 1.5, old_vp.h * 1.5);
+        let uniform_resized = zoomed.scale_for_viewport_resize(old_vp, uniform_vp);
+        assert!(approx_eq(uniform_resized.s, zoomed.s * 1.5));
+    }
+
+    #[test]
+    fn scale_for_viewport_resize_roundtrips_16_9_and_9_16_reversibly() {
+        let vp_16_9 = Size2::new(1504.0, 846.0);
+        let vp_9_16 = Size2::new(531.0, 944.0);
+        let start = Camera::new(1.15, 310.0, -120.0);
+        let start_center = start.screen_to_world(Point2::new(vp_16_9.w * 0.5, vp_16_9.h * 0.5));
+
+        let flipped = start.scale_for_viewport_resize(vp_16_9, vp_9_16);
+        let roundtrip = flipped.scale_for_viewport_resize(vp_9_16, vp_16_9);
+        let end_center = roundtrip.screen_to_world(Point2::new(vp_16_9.w * 0.5, vp_16_9.h * 0.5));
+
+        assert!(
+            (roundtrip.s - start.s).abs() < 1e-4,
+            "expected reversible 16:9 -> 9:16 -> 16:9 scale: start={} roundtrip={}",
+            start.s,
+            roundtrip.s
+        );
+        assert!((end_center.x - start_center.x).abs() < 1e-3);
+        assert!((end_center.y - start_center.y).abs() < 1e-3);
     }
 
     #[test]
@@ -815,6 +858,56 @@ mod tests {
         let screen_rect = cam_fit.world_rect_to_screen(single);
         assert!(screen_rect.x >= 330.0);
         assert!(screen_rect.y >= 70.0);
+    }
+
+    #[test]
+    fn portrait_focus_and_overview_use_generous_width_and_golden_zone_framing() {
+        // Exact 9:16 portrait desktop window on MacBook 14" (531×944).
+        let vp = Size2::new(531.0, 944.0);
+        let single = Rect::new(0.0, 0.0, 400.0, 250.0);
+
+        // Single-card portrait focus fills 86% width and centers in upper-middle golden zone.
+        let cam_single = Camera::focus_bounds(vp, single, false);
+        let expected_single_s = (vp.w * 0.86 / single.w).min(1.6);
+        assert!(approx_eq(cam_single.s, expected_single_s));
+        let safe_bottom = (vp.h * 0.12).clamp(48.0, 140.0);
+        let expected_cy = 32.0 + (vp.h - 32.0 - safe_bottom) * 0.5;
+        let single_center = cam_single.world_to_screen(single.center());
+        assert!(approx_eq(single_center.x, vp.w * 0.5));
+        assert!(approx_eq(single_center.y, expected_cy));
+        // Golden zone sits comfortably above geometric vertical midpoint (leaves room for captions/HUD).
+        assert!(single_center.y < vp.h * 0.5);
+
+        // Multi-card portrait focus widens to 90% horizontal fill and respects bottom safe margin.
+        let multi = Rect::new(0.0, 0.0, 600.0, 400.0);
+        let cam_multi = Camera::focus_bounds(vp, multi, true);
+        let expected_multi_s = (vp.w * 0.90 / multi.w).min(1.6);
+        assert!(approx_eq(cam_multi.s, expected_multi_s));
+        let multi_screen = cam_multi.world_rect_to_screen(multi);
+        assert!(approx_eq(multi_screen.w, vp.w * 0.90));
+
+        // Tall card in 1080×1920 clamps portrait safe_bottom at 140px and clears top progress inset.
+        let vp_1080 = Size2::new(1080.0, 1920.0);
+        let tall = Rect::new(0.0, 0.0, 420.0, 1600.0);
+        let cam_tall =
+            Camera::focus_bounds_with_top_inset(vp_1080, tall, false, PLAY_PROGRESS_TOP_INSET);
+        let tall_screen = cam_tall.world_rect_to_screen(tall);
+        assert!(tall_screen.y >= PLAY_PROGRESS_TOP_INSET + 19.5);
+        assert!(tall_screen.bottom() <= vp_1080.h - 139.5);
+
+        // Compact portrait clamps safe_bottom at 48px minimum.
+        let vp_small = Size2::new(300.0, 350.0);
+        let cam_small = Camera::focus_bounds(vp_small, Rect::new(0.0, 0.0, 200.0, 200.0), false);
+        let small_center = cam_small.world_to_screen(Point2::new(100.0, 100.0));
+        assert!(approx_eq(small_center.y, 32.0 + (350.0 - 32.0 - 48.0) * 0.5));
+
+        // Portrait overview uses 90% width and (vh - 120 - top) * 0.88 vertical fit.
+        let board_bounds = Rect::new(-100.0, -50.0, 900.0, 1800.0);
+        let cam_over = Camera::overview_bounds_with_top_inset(vp, board_bounds, 40.0);
+        let expected_over = (vp.w * 0.90 / board_bounds.w)
+            .min((vp.h - 120.0 - 40.0) * 0.88 / board_bounds.h)
+            .min(1.2);
+        assert!(approx_eq(cam_over.s, expected_over));
     }
 
     #[test]

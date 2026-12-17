@@ -26,9 +26,68 @@ pub const PRESENTER_BASE_SCROLL_PX_PER_SEC: f32 = 8.0;
 pub const FULL_PRESENTER_WIDTH: f32 = 980.0;
 pub const FULL_PRESENTER_HEIGHT: f32 = 640.0;
 
-/// Virtual 16:9 stage dimensions used to compute exact framing before scaling into mini previews.
-const VIRTUAL_PREVIEW_W: f32 = 1280.0;
-const VIRTUAL_PREVIEW_H: f32 = 720.0;
+/// Virtual 16:9 landscape stage dimensions used to compute exact framing before scaling into mini previews.
+pub const VIRTUAL_PREVIEW_W: f32 = 1280.0;
+pub const VIRTUAL_PREVIEW_H: f32 = 720.0;
+
+/// Virtual 9:16 portrait stage dimensions used when the host playback window is taller than wide.
+pub const VIRTUAL_PORTRAIT_PREVIEW_W: f32 = 720.0;
+pub const VIRTUAL_PORTRAIT_PREVIEW_H: f32 = 1280.0;
+
+/// Virtual stage dimensions used to compute miniature presenter preview framing.
+pub const fn presenter_virtual_stage_size(stage_portrait: bool) -> Size2 {
+    if stage_portrait {
+        Size2::new(VIRTUAL_PORTRAIT_PREVIEW_W, VIRTUAL_PORTRAIT_PREVIEW_H)
+    } else {
+        Size2::new(VIRTUAL_PREVIEW_W, VIRTUAL_PREVIEW_H)
+    }
+}
+
+/// Compute `(current_size, next_size)` preview box dimensions inside Full Presenter's left column:
+/// - Landscape (`stage_portrait == false`): stacked vertically in `16:9` aspect ratio.
+/// - Portrait (`stage_portrait == true`): placed side-by-side in `9:16` aspect ratio so both tall
+///   vertical previews stay crisp and unobstructed inside the column height.
+pub fn compute_presenter_preview_boxes(
+    left_col_w: f32,
+    body_h: f32,
+    stage_portrait: bool,
+) -> (Size2, Size2) {
+    if !stage_portrait {
+        // Reserve ~64px for the two section header rows + gap between stacked boxes.
+        let avail_previews_h = (body_h - 64.0).max(180.0);
+        let cur_h_max = avail_previews_h * 0.60;
+        let cur_w = left_col_w.min(cur_h_max * (16.0 / 9.0)).max(160.0);
+        let cur_h = (cur_w * (9.0 / 16.0)).round();
+        let next_h_max = (avail_previews_h - cur_h - 14.0).max(88.0);
+        let next_w = (left_col_w * 0.86)
+            .min(next_h_max * (16.0 / 9.0))
+            .max(140.0);
+        let next_h = (next_w * (9.0 / 16.0)).round();
+        return (
+            Size2::new(cur_w.round(), cur_h),
+            Size2::new(next_w.round(), next_h),
+        );
+    }
+
+    // Side-by-side 9:16 portrait boxes (`12px` horizontal gap, ~32px reserved for label header row).
+    let gap = 12.0_f32;
+    let avail_h = (body_h - 32.0).max(160.0);
+    let avail_w = (left_col_w - gap).max(180.0);
+
+    let cur_w_max = avail_w * 0.55;
+    let cur_h = (cur_w_max * (16.0 / 9.0)).min(avail_h).max(140.0).round();
+    let cur_w = (cur_h * (9.0 / 16.0)).round();
+
+    let next_w_max = (avail_w - cur_w).max(80.0);
+    let next_h_cap = (avail_h * 0.88).max(120.0);
+    let next_h = (next_w_max * (16.0 / 9.0))
+        .min(next_h_cap)
+        .max(112.0)
+        .round();
+    let next_w = (next_h * (9.0 / 16.0)).round();
+
+    (Size2::new(cur_w, cur_h), Size2::new(next_w, next_h))
+}
 
 /// Visual layout mode of the independent Presenter window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -394,20 +453,22 @@ pub fn simulated_next_player(board: &Board, current: &PlayerState) -> Option<Pla
 }
 
 /// Compute a mathematically faithful miniature camera for rendering a `preview_size` live canvas
-/// preview that matches Telluma's real 16:9 playback framing (preserving margins and HUD insets).
+/// preview that matches Telluma's real `16:9` landscape or `9:16` portrait playback framing
+/// (preserving margins, portrait upper-middle golden zone, and HUD insets).
 pub fn preview_camera_for_player(
     board: &Board,
     node_rects: &HashMap<NodeId, Rect>,
     player: &PlayerState,
     preview_size: Size2,
+    stage_portrait: bool,
 ) -> Camera {
-    let virtual_vp = Size2::new(VIRTUAL_PREVIEW_W, VIRTUAL_PREVIEW_H);
+    let virtual_vp = presenter_virtual_stage_size(stage_portrait);
     let base = player.target_camera(board, node_rects, virtual_vp);
     let pw = preview_size.w.max(1.0);
     let ph = preview_size.h.max(1.0);
-    let k = (pw / VIRTUAL_PREVIEW_W).min(ph / VIRTUAL_PREVIEW_H);
-    let offset_x = (pw - VIRTUAL_PREVIEW_W * k) * 0.5;
-    let offset_y = (ph - VIRTUAL_PREVIEW_H * k) * 0.5;
+    let k = (pw / virtual_vp.w).min(ph / virtual_vp.h);
+    let offset_x = (pw - virtual_vp.w * k) * 0.5;
+    let offset_y = (ph - virtual_vp.h * k) * 0.5;
     Camera {
         tx: base.tx * k + offset_x,
         ty: base.ty * k + offset_y,
@@ -529,10 +590,49 @@ mod tests {
         // Once on ending overview, there is no further next preview.
         assert!(simulated_next_player(&board, &next_end).is_none());
 
-        // Preview camera scales cleanly from 16:9 virtual stage.
+        // Preview camera scales cleanly from 16:9 landscape and 9:16 portrait virtual stages.
         let rects = node_rects_from_min_h(&board);
-        let cam = preview_camera_for_player(&board, &rects, &player, Size2::new(320.0, 180.0));
-        assert!(cam.s > 0.0 && cam.tx.is_finite() && cam.ty.is_finite());
+        let cam_land =
+            preview_camera_for_player(&board, &rects, &player, Size2::new(320.0, 180.0), false);
+        assert!(cam_land.s > 0.0 && cam_land.tx.is_finite() && cam_land.ty.is_finite());
+
+        let cam_port =
+            preview_camera_for_player(&board, &rects, &player, Size2::new(180.0, 320.0), true);
+        assert!(cam_port.s > 0.0 && cam_port.tx.is_finite() && cam_port.ty.is_finite());
+        assert_ne!(cam_land, cam_port);
+    }
+
+    #[test]
+    fn presenter_portrait_virtual_stage_and_preview_boxes_preserve_9_16_fit() {
+        let land_stage = presenter_virtual_stage_size(false);
+        assert_eq!(land_stage, Size2::new(1280.0, 720.0));
+        let port_stage = presenter_virtual_stage_size(true);
+        assert_eq!(port_stage, Size2::new(720.0, 1280.0));
+        assert!(port_stage.h > port_stage.w);
+
+        // Default Full Presenter left column (419 x 514):
+        let (cur_l, next_l) = compute_presenter_preview_boxes(419.0, 514.0, false);
+        assert!(cur_l.w > cur_l.h);
+        assert!(next_l.w > next_l.h);
+        assert!(cur_l.w <= 419.5 && next_l.w <= 419.5);
+
+        // Portrait side-by-side 9:16 boxes fit within column width & height.
+        let (cur_p, next_p) = compute_presenter_preview_boxes(419.0, 514.0, true);
+        assert!(cur_p.h > cur_p.w);
+        assert!(next_p.h > next_p.w);
+        assert!(cur_p.w + 12.0 + next_p.w <= 420.0);
+        assert!(cur_p.h <= 514.0 - 32.0 + 1.0);
+        assert!(next_p.h <= 514.0 - 32.0 + 1.0);
+        let cur_ratio = cur_p.w / cur_p.h;
+        let next_ratio = next_p.w / next_p.h;
+        assert!((cur_ratio - 9.0 / 16.0).abs() < 0.02);
+        assert!((next_ratio - 9.0 / 16.0).abs() < 0.02);
+
+        // Tighter window (680 x 460 -> left_col_w = 284, body_h = 334): still fits without overflow.
+        let (cur_small, next_small) = compute_presenter_preview_boxes(284.0, 334.0, true);
+        assert!(cur_small.w + 12.0 + next_small.w <= 286.0);
+        assert!(cur_small.h <= 303.0);
+        assert!(next_small.h <= 303.0);
     }
 
     #[test]

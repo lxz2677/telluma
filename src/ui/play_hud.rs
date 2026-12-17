@@ -22,6 +22,50 @@ use super::tooltip::hover_tooltip;
 /// into a compact progress capsule (prevents overflow on long decks and narrow windows).
 pub const HUD_DOTS_MAX_STEPS: usize = 24;
 
+/// Viewport width (logical px) below which the bottom playback HUD uses its compact layout
+/// (always showing a slim progress capsule, tighter buttons, and elevating the bottom-right zoom
+/// readout safely above the HUD bar so all controls fit cleanly on narrow/portrait windows).
+pub const HUD_COMPACT_VIEWPORT_W: f32 = 720.0;
+
+/// Bottom offset (logical px) of the zoom readout on wide viewports (aligned with the HUD bar).
+pub const HUD_ZOOM_BOTTOM_WIDE: f32 = 26.0;
+
+/// Bottom offset (logical px) of the zoom readout on narrow/portrait viewports (safely elevated
+/// above the centered HUD bar so it never collides or runs away under the user's pointer).
+pub const HUD_ZOOM_BOTTOM_NARROW: f32 = 74.0;
+
+/// Whether the bottom playback HUD should use its compact portrait-safe layout.
+pub fn hud_uses_compact_layout(viewport_w: f32) -> bool {
+    viewport_w < HUD_COMPACT_VIEWPORT_W
+}
+
+/// Whether the bottom playback HUD should render individual step dots instead of a progress capsule.
+pub fn hud_shows_step_dots(total_steps: usize, viewport_w: f32) -> bool {
+    total_steps <= HUD_DOTS_MAX_STEPS && !hud_uses_compact_layout(viewport_w)
+}
+
+/// Bottom offset (logical px) for the bottom-right zoom readout.
+///
+/// On narrow/portrait viewports (`viewport_w < HUD_COMPACT_VIEWPORT_W`), the readout sits at a
+/// fixed elevated position above the centered HUD bar so it never collides with the HUD and never
+/// unmounts or jumps away from the user's pointer.
+pub fn hud_zoom_readout_bottom_px(viewport_w: f32) -> f32 {
+    if hud_uses_compact_layout(viewport_w) {
+        HUD_ZOOM_BOTTOM_NARROW
+    } else {
+        HUD_ZOOM_BOTTOM_WIDE
+    }
+}
+
+/// Effective opacity for the bottom-right zoom readout given HUD opacity and whether free-camera
+/// zoom/pan is active.
+///
+/// Always stays mounted & clickable while `free_camera` is active or while the HUD is visible.
+pub fn hud_zoom_readout_opacity(hud_opacity: f32, free_camera: bool) -> f32 {
+    let hud_op = hud_opacity.clamp(0.0, 1.0);
+    if free_camera { 1.0 } else { hud_op }
+}
+
 /// Optional active-step video controls appended to the bottom playback HUD only when the
 /// current step contains ≥1 video card (and playback is not in overview).
 pub struct PlayHudVideoState {
@@ -60,6 +104,7 @@ pub fn render_play_hud(
     presenter_open: bool,
     video_controls: Option<PlayHudVideoState>,
     zoom_percent: i32,
+    viewport_w: f32,
     opacity: f32,
     ui: &UiTheme,
     ui_lang: Lang,
@@ -78,11 +123,19 @@ pub fn render_play_hud(
     } = callbacks;
     let on_hover_zoom = on_hover.clone();
 
+    let hud_op = opacity.clamp(0.0, 1.0);
+    let zoom_op = hud_zoom_readout_opacity(hud_op, player.free_camera);
+    let zoom_bottom = hud_zoom_readout_bottom_px(viewport_w);
+    let compact = hud_uses_compact_layout(viewport_w);
     let can_prev = player.can_prev();
     let page_num = format!("{:02}", player.step + 1);
-    let page_total = format!(" / {:02}", total_steps);
+    let page_total = if compact {
+        format!("/{:02}", total_steps)
+    } else {
+        format!(" / {:02}", total_steps)
+    };
 
-    let progress_indicator: AnyElement = if total_steps <= HUD_DOTS_MAX_STEPS {
+    let progress_indicator: AnyElement = if hud_shows_step_dots(total_steps, viewport_w) {
         let dots: Vec<AnyElement> = (0..total_steps)
             .map(|idx| {
                 let (width, color) = if idx == player.step {
@@ -110,13 +163,15 @@ pub fn render_play_hud(
             .into_any_element()
     } else {
         let frac = ((player.step + 1) as f32 / total_steps.max(1) as f32).clamp(0.0, 1.0);
+        let capsule_w = if compact { 52.0 } else { 120.0 };
+        let capsule_px = if compact { 4.0 } else { 6.0 };
         div()
-            .px(px(6.0))
+            .px(px(capsule_px))
             .flex()
             .items_center()
             .child(
                 div()
-                    .w(px(120.0))
+                    .w(px(capsule_w))
                     .h(px(5.0))
                     .rounded_full()
                     .bg(ui.progress_todo)
@@ -152,17 +207,22 @@ pub fn render_play_hud(
     let hover_bg = ui.hover;
     let pressed_bg = ui.pressed;
     let tip_ui = *ui;
-    let btn_size = 32.0;
-    let btn_radius = 7.0;
-    let icon_size = 15.0;
+    let btn_size = if compact { 28.0 } else { 32.0 };
+    let btn_radius = if compact { 6.5 } else { 7.0 };
+    let icon_size = if compact { 14.0 } else { 15.0 };
+    let bar_gap = if compact { 1.0 } else { 2.0 };
+    let bar_pad = if compact { 3.0 } else { 4.0 };
+    let div_mx = if compact { 2.0 } else { 3.0 };
+    let counter_px = if compact { 4.0 } else { 6.0 };
+    let counter_font = if compact { 11.5 } else { 12.0 };
 
     let bar = div()
         .id("telluma-play-hud")
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
-        .p(px(4.0))
+        .gap(px(bar_gap))
+        .p(px(bar_pad))
         .rounded(px(11.0))
         .bg(ui.panel.opacity(0.96))
         .border_1()
@@ -196,17 +256,17 @@ pub fn render_play_hud(
                 })
                 .child(icon_chevron_left(icon_size, ui.text)),
         )
-        // Progress dots (<= 24 steps) or compact progress capsule (25+ steps)
+        // Progress dots (<= 24 steps on wide viewports) or compact progress capsule
         .child(progress_indicator)
-        // Compact page counter ("01 / 08")
+        // Compact page counter ("01 / 08" or "01/08" in compact mode)
         .child(
             div()
-                .px(px(6.0))
+                .px(px(counter_px))
                 .flex()
                 .flex_row()
                 .justify_center()
                 .font_family(template.fonts.mono)
-                .text_size(px(12.0))
+                .text_size(px(counter_font))
                 .font_weight(FontWeight::MEDIUM)
                 .child(div().text_color(ui.text).child(page_num))
                 .child(div().text_color(ui.text_3).child(page_total)),
@@ -231,7 +291,7 @@ pub fn render_play_hud(
                 .child(icon_chevron_right(icon_size, ui.text)),
         )
         // Divider
-        .child(div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(ui.separator))
+        .child(div().w(px(1.0)).h(px(16.0)).mx(px(div_mx)).bg(ui.separator))
         // Overview toggle icon button
         .child(
             div()
@@ -331,7 +391,7 @@ pub fn render_play_hud(
                 on_replay,
                 on_toggle_mute,
             } = vc;
-            el.child(div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(ui.separator))
+            el.child(div().w(px(1.0)).h(px(16.0)).mx(px(div_mx)).bg(ui.separator))
                 .child(
                     div()
                         .id("hud-video-play-pause")
@@ -413,7 +473,7 @@ pub fn render_play_hud(
         .id("hud-zoom")
         .absolute()
         .right(px(16.0))
-        .bottom(px(26.0))
+        .bottom(px(zoom_bottom))
         .px(px(8.0))
         .py(px(4.0))
         .rounded(px(6.0))
@@ -442,21 +502,25 @@ pub fn render_play_hud(
         .left_0()
         .right_0()
         .bottom_0()
-        .h(px(90.0))
-        .opacity(opacity.clamp(0.0, 1.0))
-        // Bottom-center HUD bar
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(22.0))
-                .flex()
-                .justify_center()
-                .child(bar),
-        )
-        // Bottom-right clickable zoom percentage synced with HUD visibility (click to reset view)
-        .child(zoom_readout)
+        .h(px(if compact { 112.0 } else { 90.0 }))
+        // Bottom-center HUD bar (shown while HUD opacity > 0.005)
+        .when(hud_op > 0.005, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(22.0))
+                    .opacity(hud_op)
+                    .flex()
+                    .justify_center()
+                    .child(bar),
+            )
+        })
+        // Bottom-right clickable zoom percentage (elevated above HUD bar on narrow viewports)
+        .when(zoom_op > 0.005, |el| {
+            el.child(zoom_readout.opacity(zoom_op))
+        })
         .into_any_element()
 }
 
@@ -626,4 +690,44 @@ pub fn render_play_chapter_progress(
     }
 
     bar.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_portrait_hud_switches_to_compact_capsule_and_elevates_zoom_readout() {
+        // Wide desktop window (>= 720px): dots for <= 24 steps, capsule for > 24.
+        assert!(!hud_uses_compact_layout(1280.0));
+        assert!(!hud_uses_compact_layout(HUD_COMPACT_VIEWPORT_W));
+        assert!(hud_shows_step_dots(8, 1280.0));
+        assert!(hud_shows_step_dots(HUD_DOTS_MAX_STEPS, HUD_COMPACT_VIEWPORT_W));
+        assert!(!hud_shows_step_dots(HUD_DOTS_MAX_STEPS + 1, 1280.0));
+
+        // Narrow/portrait window (< 720px, including 640-719px): always compact capsule.
+        assert!(hud_uses_compact_layout(522.0));
+        assert!(hud_uses_compact_layout(640.0));
+        assert!(hud_uses_compact_layout(680.0));
+        assert!(hud_uses_compact_layout(719.0));
+        assert!(!hud_shows_step_dots(6, 522.0));
+        assert!(!hud_shows_step_dots(1, 719.0));
+
+        // Zoom readout NEVER unmounts on hover/HUD reveal and elevates safely above the HUD bar.
+        assert_eq!(hud_zoom_readout_bottom_px(522.0), HUD_ZOOM_BOTTOM_NARROW);
+        assert_eq!(hud_zoom_readout_bottom_px(680.0), HUD_ZOOM_BOTTOM_NARROW);
+        assert_eq!(hud_zoom_readout_bottom_px(719.0), HUD_ZOOM_BOTTOM_NARROW);
+        assert!(hud_zoom_readout_bottom_px(522.0) > 64.0);
+        assert_eq!(hud_zoom_readout_bottom_px(720.0), HUD_ZOOM_BOTTOM_WIDE);
+        assert_eq!(hud_zoom_readout_bottom_px(1280.0), HUD_ZOOM_BOTTOM_WIDE);
+
+        // Opacity stays 1.0 whenever free_camera is active (even while HUD is visible or hidden),
+        // and follows HUD opacity otherwise.
+        assert_eq!(hud_zoom_readout_opacity(1.0, false), 1.0);
+        assert_eq!(hud_zoom_readout_opacity(1.0, true), 1.0);
+        assert_eq!(hud_zoom_readout_opacity(0.6, false), 0.6);
+        assert_eq!(hud_zoom_readout_opacity(0.2, true), 1.0);
+        assert_eq!(hud_zoom_readout_opacity(0.0, true), 1.0);
+        assert_eq!(hud_zoom_readout_opacity(0.0, false), 0.0);
+    }
 }

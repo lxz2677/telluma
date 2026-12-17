@@ -82,6 +82,22 @@ impl CanvasView {
         }
     }
 
+    pub(super) fn on_resize_max_9_16(
+        &mut self,
+        _: &ResizeMax9By16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = current_lang(cx);
+        if window.is_fullscreen() {
+            self.show_toast(lang.toast_fullscreen_no_9_16(), cx);
+            return;
+        }
+        if let Some((w, h)) = platform::resize_window_to_max_9_16(window) {
+            self.show_toast(lang.toast_resized_9_16(w, h), cx);
+        }
+    }
+
     pub(super) fn on_toggle_fullscreen(
         &mut self,
         _: &ToggleFullscreen,
@@ -558,6 +574,9 @@ impl CanvasView {
     // =========================================================================
 
     pub(super) fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_modal_open || self.export_modal_open {
+            return;
+        }
         if let Some(play) = &mut self.play {
             let current = self.camera.sample(self.epoch.elapsed().as_secs_f64());
             let anchor = Point2::new(f32::from(event.position.x), f32::from(event.position.y));
@@ -604,6 +623,9 @@ impl CanvasView {
     }
 
     pub(super) fn on_pinch(&mut self, event: &PinchEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_modal_open || self.export_modal_open {
+            return;
+        }
         if let Some(play) = &mut self.play {
             let current = self.camera.sample(self.epoch.elapsed().as_secs_f64());
             let anchor = Point2::new(f32::from(event.position.x), f32::from(event.position.y));

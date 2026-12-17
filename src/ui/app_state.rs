@@ -26,7 +26,8 @@ use crate::theme::{UiTheme, ui::DEFAULT_ACCENT_HEX};
 use super::canvas::{
     CanvasView, EditCopy, EditDelete, EditDuplicate, EditPaste, EditRedo, EditUndo, ExportHtml,
     FitToWindow, NewBoard, OpenBoard, OpenSearch, PlayFromSelected, PlayFromStart, RenameBoard,
-    ResizeMax16By9, SaveBoard, SaveBoardAs, SelectAll, SetTemplateBeige, SetTemplateEditorial,
+    ResizeMax16By9, ResizeMax9By16, SaveBoard, SaveBoardAs, SelectAll, SetTemplateBeige,
+    SetTemplateEditorial,
     SetTemplateSlate, ToggleFullscreen, ToggleOrderPanel, TogglePresenterView, ToggleSpeakerNotes,
     ZoomIn, ZoomOut,
 };
@@ -288,6 +289,7 @@ pub fn sync_app_menus(cx: &mut App) {
             ])),
             MenuItem::separator(),
             MenuItem::action(lang.menu_resize_16_9(), ResizeMax16By9),
+            MenuItem::action(lang.menu_resize_9_16(), ResizeMax9By16),
             MenuItem::action(lang.menu_toggle_fullscreen(), ToggleFullscreen),
         ]),
         Menu::new(lang.menu_play()).items([

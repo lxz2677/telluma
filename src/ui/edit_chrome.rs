@@ -616,13 +616,17 @@ pub fn render_floating_toolbar(
     ui_lang: Lang,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
-    let toolbar_h = 30.0_f32;
+    let narrow_viewport = viewport.w < 600.0;
+    let wraps_two_rows =
+        narrow_viewport && matches!(kind, FloatingToolbarKind::SingleText { .. });
+    let toolbar_h = if wraps_two_rows { 58.0_f32 } else { 30.0_f32 };
+    let min_top = if narrow_viewport { 84.0_f32 } else { 60.0_f32 };
     let clearance = port_clearance_px.max(10.0);
     let mut top = target_screen_rect.y - (toolbar_h + clearance);
-    if top < 60.0 {
+    if top < min_top {
         top = target_screen_rect.bottom() + clearance;
     }
-    top = top.clamp(60.0, (viewport.h - toolbar_h - 16.0).max(60.0));
+    top = top.clamp(min_top, (viewport.h - toolbar_h - 16.0).max(min_top));
 
     let raw_cx = target_screen_rect.x + target_screen_rect.w * 0.5;
     let clamp_half_w = match &kind {
@@ -817,9 +821,17 @@ pub fn render_floating_toolbar(
     ];
 
     let bar_h = 30.0_f32;
+    let max_bar_w = (viewport.w - 24.0).max(240.0);
     let mut bar = div()
         .id("floating-selection-toolbar")
-        .h(px(bar_h))
+        .when(!narrow_viewport, |el| el.h(px(bar_h)))
+        .when(narrow_viewport, |el| {
+            el.min_h(px(bar_h))
+                .py(px(3.0))
+                .max_w(px(max_bar_w))
+                .flex_wrap()
+                .justify_center()
+        })
         .px(px(4.0))
         .rounded(px(9.0))
         .bg(ui.panel.opacity(0.96))
@@ -1415,13 +1427,15 @@ pub fn render_floating_toolbar(
         }
     }
 
-    // Wide transparent centering container so the auto-sized pill centers accurately on `center_x`
-    // while clicks outside the panel pass through cleanly to the canvas.
+    // Wide transparent centering container clamped inside `viewport` so the auto-sized pill
+    // centers accurately on `center_x` without ever overflowing past narrow portrait edges.
+    let container_w = viewport.w.min(640.0).max(240.0);
+    let container_left = (center_x - container_w * 0.5).clamp(0.0, (viewport.w - container_w).max(0.0));
     div()
         .absolute()
         .top(px(top))
-        .left(px(center_x - 320.0))
-        .w(px(640.0))
+        .left(px(container_left))
+        .w(px(container_w))
         .flex()
         .justify_center()
         .child(bar)

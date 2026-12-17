@@ -1168,10 +1168,13 @@
   }
   function focusBoundsCamera(vp, b, multiNode) {
     const top = topProgressInset(vp);
+    const isPortrait = vp.h > vp.w;
     const safeTop = top > 0 ? top + 20 : 32;
-    const safeBottom = 32;
+    const safeBottom = isPortrait ? clamp(vp.h * 0.12, 48, 140) : 32;
     const availH = Math.max(1, vp.h - safeTop - safeBottom);
-    const availW = multiNode ? vp.w * 0.86 : vp.w * 0.60;
+    const availW = isPortrait
+      ? (multiNode ? vp.w * 0.90 : vp.w * 0.86)
+      : (multiNode ? vp.w * 0.86 : vp.w * 0.60);
     const s = Math.max(MIN_ZOOM, Math.min(1.6, Math.min(availW / b.w, availH / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
     const targetCy = safeTop + availH * 0.5;
@@ -1179,7 +1182,12 @@
   }
   function overviewBoundsCamera(vp, b) {
     const top = topProgressInset(vp);
-    const s = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(vp.w * 0.86 / b.w, Math.max(1, vp.h - 140 - top) * 0.9 / b.h)));
+    const isPortrait = vp.h > vp.w;
+    const availW = isPortrait ? vp.w * 0.90 : vp.w * 0.86;
+    const availH = isPortrait
+      ? Math.max(1, vp.h - 120 - top) * 0.88
+      : Math.max(1, vp.h - 140 - top) * 0.9;
+    const s = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(availW / b.w, availH / b.h)));
     const cx = b.x + b.w * 0.5, cy = b.y + b.h * 0.5;
     return { s, tx: vp.w * 0.5 - cx * s, ty: (vp.h * 0.5 + top * 0.5 - 10) - cy * s };
   }
@@ -2849,7 +2857,9 @@
       const cur = sampleCam(nowSecs());
       const wcX = (lastViewport.w * 0.5 - cur.tx) / cur.s;
       const wcY = (lastViewport.h * 0.5 - cur.ty) / cur.s;
-      const ratio = Math.min(newVp.w / Math.max(1, lastViewport.w), newVp.h / Math.max(1, lastViewport.h));
+      const oldArea = Math.max(1, lastViewport.w) * Math.max(1, lastViewport.h);
+      const newArea = Math.max(1, newVp.w) * Math.max(1, newVp.h);
+      const ratio = Math.sqrt(newArea / oldArea);
       const newS = clamp(cur.s * ratio, MIN_ZOOM, MAX_ZOOM);
       snapCamTo({ s: newS, tx: newVp.w * 0.5 - wcX * newS, ty: newVp.h * 0.5 - wcY * newS });
     } else {

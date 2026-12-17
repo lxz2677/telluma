@@ -16,6 +16,32 @@ pub const MAX_TEXTURE_DIM: usize = 4096;
 /// Quarter-circle cubic-Bezier constant `4 * (sqrt(2) - 1) / 3` for smooth rounded rectangles & ellipses.
 pub const KAPPA: f64 = 0.552_284_749_8;
 
+/// Compute the largest exact integer-pixel `ratio_w:ratio_h` rectangle centered inside a screen's
+/// usable area.
+///
+/// Floors to an integer multiple of `ratio_w × ratio_h` logical pixels so window recording tools
+/// (OBS, Screen Studio) capture a mathematically exact aspect ratio with zero 1px rounding artifacts.
+pub fn compute_max_aspect_rect(
+    visible_x: f64,
+    visible_y: f64,
+    visible_w: f64,
+    visible_h: f64,
+    ratio_w: u32,
+    ratio_h: u32,
+) -> (f64, f64, f64, f64) {
+    let rw = ratio_w.max(1) as f64;
+    let rh = ratio_h.max(1) as f64;
+    let k = (visible_w / rw)
+        .floor()
+        .min((visible_h / rh).floor())
+        .max(1.0);
+    let w = rw * k;
+    let h = rh * k;
+    let x = (visible_x + (visible_w - w) * 0.5).round();
+    let y = (visible_y + (visible_h - h) * 0.5).round();
+    (x, y, w, h)
+}
+
 /// Compute the largest exact integer-pixel `16:9` rectangle centered inside a screen's usable area.
 ///
 /// Floors to an integer multiple of `16 × 9` logical pixels so window recording tools (OBS, Screen
@@ -26,15 +52,21 @@ pub fn compute_max_16_9_rect(
     visible_w: f64,
     visible_h: f64,
 ) -> (f64, f64, f64, f64) {
-    let k = (visible_w / 16.0)
-        .floor()
-        .min((visible_h / 9.0).floor())
-        .max(1.0);
-    let w = 16.0 * k;
-    let h = 9.0 * k;
-    let x = (visible_x + (visible_w - w) * 0.5).round();
-    let y = (visible_y + (visible_h - h) * 0.5).round();
-    (x, y, w, h)
+    compute_max_aspect_rect(visible_x, visible_y, visible_w, visible_h, 16, 9)
+}
+
+/// Compute the largest exact integer-pixel `9:16` portrait rectangle centered inside a screen's
+/// usable area.
+///
+/// Floors to an integer multiple of `9 × 16` logical pixels so vertical short-video recording tools
+/// capture a mathematically exact `9:16` frame with zero 1px rounding artifacts.
+pub fn compute_max_9_16_rect(
+    visible_x: f64,
+    visible_y: f64,
+    visible_w: f64,
+    visible_h: f64,
+) -> (f64, f64, f64, f64) {
+    compute_max_aspect_rect(visible_x, visible_y, visible_w, visible_h, 9, 16)
 }
 
 /// Compute top-down `(offset_x, offset_y_from_top, width, height)` for reframing the Presenter
@@ -92,9 +124,9 @@ pub fn rotated_surface_padding(world_w: f32, world_h: f32, rotation_deg: f32) ->
 /// Clamp logical `(world_w × world_h)` at `scale` into GPU-safe pixel dimensions (`<= MAX_TEXTURE_DIM`)
 /// while preserving exact aspect ratio, returning `(px_w, px_h, eff_scale_x, eff_scale_y)`.
 pub fn clamped_bitmap_dimensions(world_w: f32, world_h: f32, scale: f32) -> (usize, usize, f64, f64) {
-    let raw_w = (world_w * scale).ceil().max(1.0);
-    let raw_h = (world_h * scale).ceil().max(1.0);
-    let clamp_ratio = (MAX_TEXTURE_DIM as f32 / raw_w.max(raw_h)).min(1.0);
+    let raw_w = ((world_w as f64 * scale as f64) - 1e-4).ceil().max(1.0);
+    let raw_h = ((world_h as f64 * scale as f64) - 1e-4).ceil().max(1.0);
+    let clamp_ratio = (MAX_TEXTURE_DIM as f64 / raw_w.max(raw_h)).min(1.0);
     let px_w = ((raw_w * clamp_ratio).round() as usize).clamp(1, MAX_TEXTURE_DIM);
     let px_h = ((raw_h * clamp_ratio).round() as usize).clamp(1, MAX_TEXTURE_DIM);
     let eff_scale_x = px_w as f64 / world_w as f64;
@@ -273,6 +305,43 @@ mod tests {
     }
 
     #[test]
+    fn compute_max_9_16_rect_fits_and_centers_exact_ratio_across_display_shapes() {
+        // 16:10 MacBook 14" usable area (1512x944) -> height-limited exact 9:16 (531x944).
+        let (x, y, w, h) = compute_max_9_16_rect(0.0, 40.0, 1512.0, 944.0);
+        assert_eq!((w as u32, h as u32), (531, 944));
+        assert_eq!(w as u32 * 16, h as u32 * 9);
+        assert_eq!(x, 491.0);
+        assert_eq!(y, 40.0);
+        assert!(x >= 0.0 && x + w <= 1512.0);
+        assert!(y >= 40.0 && y + h <= 40.0 + 944.0);
+
+        // Ultrawide / 4K usable area (3440x1415) -> height-limited exact 9:16 (792x1408).
+        let (ux, uy, uw, uh) = compute_max_9_16_rect(0.0, 25.0, 3440.0, 1415.0);
+        assert_eq!((uw as u32, uh as u32), (792, 1408));
+        assert_eq!(uw as u32 * 16, uh as u32 * 9);
+        assert_eq!(ux, 1324.0);
+        assert_eq!(uy, 29.0);
+        assert!(ux >= 0.0 && ux + uw <= 3440.0);
+        assert!(uy >= 25.0 && uy + uh <= 25.0 + 1415.0);
+
+        // Vertical display (1080x1895, menu bar/dock trimmed) -> height-limited exact 9:16 (1062x1888).
+        let (vx, vy, vw, vh) = compute_max_9_16_rect(0.0, 0.0, 1080.0, 1895.0);
+        assert_eq!((vw as u32, vh as u32), (1062, 1888));
+        assert_eq!(vw as u32 * 16, vh as u32 * 9);
+        assert_eq!(vx, 9.0);
+        assert_eq!(vy, 4.0);
+        assert!(vx >= 0.0 && vx + vw <= 1080.0);
+        assert!(vy >= 0.0 && vy + vh <= 1895.0);
+
+        // Tall narrow vertical display (1080x2200) -> width-limited exact 9:16 (1080x1920).
+        let (tx, ty, tw, th) = compute_max_9_16_rect(0.0, 0.0, 1080.0, 2200.0);
+        assert_eq!((tw as u32, th as u32), (1080, 1920));
+        assert_eq!(tw as u32 * 16, th as u32 * 9);
+        assert_eq!(tx, 0.0);
+        assert_eq!(ty, 140.0);
+    }
+
+    #[test]
     fn compute_presenter_reframe_rect_anchors_compact_and_full_cleanly() {
         let (cx, cy, cw, ch) = compute_presenter_reframe_rect(1512.0, 944.0, 680.0, 118.0, true);
         assert_eq!((cw, ch), (680.0, 118.0));
@@ -309,5 +378,22 @@ mod tests {
 
         assert_eq!(utf8_to_utf16_offset("A中😀", "A中".len()), 2);
         assert_eq!(utf8_to_utf16_offset("A中😀", "A中😀".len()), 4);
+    }
+
+    #[test]
+    fn clamped_bitmap_dimensions_avoids_f32_ulp_ceil_drift_for_exact_9_16_scales() {
+        for target_w in (360usize..=1440).step_by(9) {
+            let scale = target_w as f32 / 720.0_f32;
+            let (px_w, px_h, _, _) = clamped_bitmap_dimensions(720.0, 1280.0, scale);
+            assert_eq!(
+                px_w, target_w,
+                "expected exact width {target_w} for scale {scale}, got {px_w}"
+            );
+            assert_eq!(
+                px_w * 16,
+                px_h * 9,
+                "expected exact 9:16 bitmap for target_w={target_w}, got {px_w}x{px_h}"
+            );
+        }
     }
 }

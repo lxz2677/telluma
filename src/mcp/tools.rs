@@ -1750,6 +1750,8 @@ struct RenderPreviewInput {
     #[serde(default = "default_preview_mode")]
     mode: String,
     #[serde(default)]
+    aspect: Option<String>,
+    #[serde(default)]
     step_index: Option<usize>,
     #[serde(default)]
     show_all: bool,
@@ -1793,6 +1795,14 @@ pub(super) fn tool_render_preview(args: Value) -> Result<ToolReply, String> {
         }
     };
 
+    let aspect = match input.aspect.as_deref() {
+        None | Some("16:9") => PreviewAspect::Landscape16By9,
+        Some("9:16") => PreviewAspect::Portrait9By16,
+        Some(other) => {
+            return Err(format!("不支持的 aspect: {other}（可选: 16:9 / 9:16）"));
+        }
+    };
+
     let (mode_str, preview_mode, resolved_step) = match input.mode.as_str() {
         "overview" => ("overview", PreviewMode::Overview, None),
         "step" => {
@@ -1812,6 +1822,7 @@ pub(super) fn tool_render_preview(args: Value) -> Result<ToolReply, String> {
                 PreviewMode::Step {
                     step_index: idx,
                     show_all: input.show_all,
+                    aspect,
                 },
                 Some(idx),
             )
@@ -1822,7 +1833,13 @@ pub(super) fn tool_render_preview(args: Value) -> Result<ToolReply, String> {
     };
 
     let template = Template::resolve(archive.board.template, theme_mode);
-    let target_w = input.width.unwrap_or(1280);
+    let target_w = input.width.unwrap_or(match preview_mode {
+        PreviewMode::Step {
+            aspect: PreviewAspect::Portrait9By16,
+            ..
+        } => 720,
+        _ => 1280,
+    });
     let preview = render_board_preview_png(
         &archive.board,
         &archive.assets,
@@ -1868,6 +1885,7 @@ pub(super) fn tool_render_preview(args: Value) -> Result<ToolReply, String> {
     });
     if let Some(idx) = resolved_step {
         meta["step_index"] = json!(idx);
+        meta["aspect"] = json!(aspect.as_str());
     }
     if let Some(out) = saved_path {
         meta["output_path"] = json!(out.to_string_lossy());

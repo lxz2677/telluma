@@ -386,7 +386,7 @@ pub(super) fn build_tools_schema() -> Value {
         }),
         json!({
             "name": "render_preview",
-            "description": "离屏真实渲染 .telluma 画布为高清 PNG（返回内嵌图片供视觉自检，并可选保存到本地 output_path 作封面或文章配图）。支持全图总览（overview，16:10）与指定步骤的真实 16:9 播放视角（step），支持浅/深主题与自定义分辨率。",
+            "description": "离屏真实渲染 .telluma 画布为高清 PNG（返回内嵌图片供视觉自检，并可选保存到本地 output_path 作封面或文章配图）。支持全图总览（overview，16:10）与指定步骤的真实 16:9 横屏 / 9:16 竖屏播放视角（step），支持浅/深主题与自定义分辨率。",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -396,7 +396,13 @@ pub(super) fn build_tools_schema() -> Value {
                         "type": "string",
                         "enum": ["overview", "step"],
                         "default": "overview",
-                        "description": "预览模式：overview（完整全图 16:10，检查整体结构与连线）或 step（按指定 step_index 的真实 16:9 播放镜头渲染）"
+                        "description": "预览模式：overview（完整全图 16:10，不受 aspect 影响，检查整体结构与连线）或 step（按指定 step_index 的真实播放镜头渲染，支持 16:9 横屏与 9:16 竖屏）"
+                    },
+                    "aspect": {
+                        "type": "string",
+                        "enum": ["16:9", "9:16"],
+                        "default": "16:9",
+                        "description": "仅 mode=step 有效：播放视角画幅比例（默认 16:9 横屏；传 9:16 按真实竖屏播放镜头渲染；overview 模式保持 16:10 不受影响）"
                     },
                     "step_index": {
                         "type": "integer",
@@ -416,10 +422,9 @@ pub(super) fn build_tools_schema() -> Value {
                     },
                     "width": {
                         "type": "integer",
-                        "minimum": 640,
+                        "minimum": 360,
                         "maximum": 2560,
-                        "default": 1280,
-                        "description": "输出 PNG 宽度像素（640~2560，默认 1280；导出高清水印/网页配图可传 1920 或 2560）"
+                        "description": "输出 PNG 宽度像素（mode=step 且 aspect=9:16 时默认 720，范围 360~1440，导出高清竖屏可传 1080；其余默认 1280，范围 640~2560，导出高清横屏可传 1920 或 2560）"
                     },
                     "output_path": {
                         "type": "string",

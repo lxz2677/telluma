@@ -53,7 +53,7 @@ use crate::model::{
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
 use crate::ui::thumbnail::{
-    PreviewMode, render_board_preview_png, render_board_thumbnail_png,
+    PreviewAspect, PreviewMode, render_board_preview_png, render_board_thumbnail_png,
 };
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -1497,6 +1497,99 @@ mod tests {
         assert!(html.contains("data:video/mp4;base64,"));
         assert!(html.contains("data:image/png;base64,"));
         assert!(html.contains("Attention 权重弧线"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_render_preview_supports_9_16_portrait_step_png() {
+        let tmp_dir = std::env::temp_dir().join(format!("telluma-mcp-portrait-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let board_path = tmp_dir.join("portrait-demo.telluma");
+
+        let created = call_tool_json(
+            "create_board",
+            json!({
+                "path": board_path.to_string_lossy(),
+                "layout": "flow_vertical",
+                "nodes": [
+                    { "key": "hook", "kind": "text", "size": "l", "style": "soft", "markdown": "# 竖屏开场\n9:16 短视频视角" },
+                    { "key": "detail", "kind": "text", "markdown": "# 核心要点\n- 自动居中黄金区" }
+                ],
+                "steps": [["hook"], ["detail"]]
+            }),
+        );
+        assert_eq!(created["ok"], true);
+
+        // Default portrait step render (720×1280, exact 9:16).
+        let portrait_png = tmp_dir.join("step0-portrait.png");
+        let resp = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "step",
+                    "step_index": 0,
+                    "aspect": "9:16",
+                    "output_path": portrait_png.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(resp["result"]["isError"], false, "portrait preview failed: {resp}");
+        assert_eq!(resp["result"]["content"][1]["mimeType"], "image/png");
+        let meta: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["aspect"], "9:16");
+        let (w, h) = sniff_image_dimensions(&fs::read(&portrait_png).unwrap())
+            .expect("valid PNG dimensions");
+        assert!(h > w, "expected portrait PNG (h > w), got {w}x{h}");
+        assert_eq!(w * 16, h * 9, "expected exact 9:16 ratio, got {w}x{h}");
+        assert_eq!((w, h), (720, 1280));
+        assert_eq!(meta["width"], 720);
+        assert_eq!(meta["height"], 1280);
+
+        // Custom 1080p vertical portrait render (1080×1920, exact 9:16).
+        let hd_portrait_png = tmp_dir.join("step1-portrait-1080.png");
+        let resp_hd = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "step",
+                    "step_index": 1,
+                    "aspect": "9:16",
+                    "width": 1080,
+                    "output_path": hd_portrait_png.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(resp_hd["result"]["isError"], false);
+        assert_eq!(
+            sniff_image_dimensions(&fs::read(&hd_portrait_png).unwrap()),
+            Some((1080, 1920))
+        );
+
+        // Overview keeps 16:10 unaffected.
+        let ov_png = tmp_dir.join("overview.png");
+        let resp_ov = call_mcp(
+            "tools/call",
+            json!({
+                "name": "render_preview",
+                "arguments": {
+                    "path": board_path.to_string_lossy(),
+                    "mode": "overview",
+                    "aspect": "9:16",
+                    "output_path": ov_png.to_string_lossy()
+                }
+            }),
+        );
+        assert_eq!(resp_ov["result"]["isError"], false);
+        assert_eq!(
+            sniff_image_dimensions(&fs::read(&ov_png).unwrap()),
+            Some((1280, 800))
+        );
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

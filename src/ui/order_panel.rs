@@ -23,6 +23,9 @@ pub const ORDER_PANEL_LEFT: f32 = 16.0;
 pub const ORDER_PANEL_WIDTH: f32 = 280.0;
 /// Top offset of the playback order panel (clears macOS traffic lights).
 pub const ORDER_PANEL_TOP: f32 = 52.0;
+/// Top offset of the playback order panel on narrow edit viewports (`viewport.w < 600px`),
+/// clearing the lowered top-right action cluster (`y = 44..78`).
+pub const ORDER_PANEL_TOP_NARROW: f32 = 84.0;
 /// Left offset of the vertical creation tool strip when the panel is collapsed.
 pub const TOOL_STRIP_LEFT_CLOSED: f32 = 20.0;
 /// Left offset of the vertical creation tool strip when the panel is expanded.
@@ -236,6 +239,7 @@ pub struct OrderPanelCallbacks {
 /// Render the compact top-left toggle pill when the Playback Order panel is collapsed.
 pub fn render_order_toggle_pill(
     step_count: usize,
+    top_offset: f32,
     ui: &UiTheme,
     lang: Lang,
     on_open: impl Fn(&mut Window, &mut App) + 'static,
@@ -253,7 +257,7 @@ pub fn render_order_toggle_pill(
         .id("order-panel-open-pill")
         .absolute()
         .left(px(ORDER_PANEL_LEFT))
-        .top(px(ORDER_PANEL_TOP))
+        .top(px(top_offset))
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(9.0))
@@ -307,6 +311,7 @@ pub fn render_order_panel(
     active_edit: Option<(OrderEditTarget, Entity<TextField>)>,
     active_notes_step: Option<usize>,
     revisit_pick_after: Option<usize>,
+    top_offset: f32,
     layout: Rc<RefCell<OrderPanelLayout>>,
     ui: &UiTheme,
     lang: Lang,
@@ -1470,7 +1475,7 @@ pub fn render_order_panel(
         .id("playback-order-panel")
         .absolute()
         .left(px(ORDER_PANEL_LEFT))
-        .top(px(ORDER_PANEL_TOP))
+        .top(px(top_offset))
         .bottom(px(16.0))
         .w(px(ORDER_PANEL_WIDTH))
         .rounded(px(ui.panel_radius))

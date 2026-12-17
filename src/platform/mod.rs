@@ -22,7 +22,9 @@ mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
 
-pub use common::{compute_max_16_9_rect, decode_raster_image};
+pub use common::{
+    compute_max_9_16_rect, compute_max_16_9_rect, compute_max_aspect_rect, decode_raster_image,
+};
 pub use icon::render_app_icon_png;
 
 /// Styled span within a rasterized text block (UTF-8 byte range).
@@ -609,6 +611,22 @@ pub fn resize_window_to_max_16_9(window: &Window) -> Option<(u32, u32)> {
     #[cfg(target_os = "macos")]
     {
         mac::resize_window_to_max_16_9(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Resize and center `window` on its current screen so its **content area** (excluding any window
+/// chrome) is the largest exact `9:16` portrait frame fitting inside the usable display area.
+///
+/// Returns `Some((content_w, content_h))` on success, or `None` if unsupported or in fullscreen.
+pub fn resize_window_to_max_9_16(window: &Window) -> Option<(u32, u32)> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::resize_window_to_max_9_16(window)
     }
     #[cfg(not(target_os = "macos"))]
     {

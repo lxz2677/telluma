@@ -15,8 +15,15 @@ impl CanvasView {
         let has_query = !search.query.trim().is_empty();
         let total = search.matches.len();
         let can_step = total > 1;
-        let bar_w = 344.0_f32;
-        let bar_left = ((viewport.w - bar_w) * 0.5).max(16.0);
+        let bar_w = (viewport.w - 32.0).clamp(220.0, 344.0);
+        let bar_left = ((viewport.w - bar_w) * 0.5).clamp(16.0, (viewport.w - bar_w - 16.0).max(16.0));
+        let bar_top = if viewport.w < 600.0 {
+            84.0
+        } else if viewport.w < 1080.0 {
+            74.0
+        } else {
+            30.0
+        };
         let bar_shadow = vec![
             BoxShadow {
                 color: gpui::black().opacity(0.06),
@@ -37,7 +44,7 @@ impl CanvasView {
         let mut bar = div()
             .id("canvas-search-bar")
             .absolute()
-            .top(px(30.0))
+            .top(px(bar_top))
             .left(px(bar_left))
             .w(px(bar_w))
             .h(px(36.0))
@@ -639,9 +646,10 @@ impl CanvasView {
                 m.inset_y
             }
         } else {
+            let narrow_edit = viewport.w < 600.0;
             match corner {
-                Corner::TopLeft => 92.0_f32.max(m.inset_y),
-                Corner::TopRight => 76.0_f32.max(m.inset_y),
+                Corner::TopLeft => (if narrow_edit { 124.0_f32 } else { 92.0_f32 }).max(m.inset_y),
+                Corner::TopRight => (if narrow_edit { 86.0_f32 } else { 76.0_f32 }).max(m.inset_y),
                 _ => m.inset_y,
             }
         };
@@ -841,7 +849,11 @@ impl CanvasView {
     }
 
     /// Render the centered keyboard-shortcuts cheatsheet modal (`⌘/` or `帮助 › 快捷键一览`).
-    pub(super) fn render_shortcuts_overlay(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn render_shortcuts_overlay(
+        &self,
+        viewport: Size2,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let ui = self.ui_theme;
         let hover_bg = ui.hover;
         let modal_shadow = vec![BoxShadow {
@@ -926,12 +938,13 @@ impl CanvasView {
             (lang.sc_exit_play(), "Esc"),
         ];
 
-        let view_rows: [(&str, &str); 7] = [
+        let view_rows: [(&str, &str); 8] = [
             (lang.sc_zoom(), "⌘+ / ⌘−"),
             (lang.sc_fit_all(), "⇧1"),
             (lang.sc_toggle_order(), "⌘\\"),
             (lang.sc_toggle_notes(), "⌥⌘N"),
             (lang.sc_max_16_9(), "⌥⌘R"),
+            (lang.sc_max_9_16(), "⇧⌥⌘R"),
             (lang.sc_fullscreen(), "⌃⌘F"),
             (lang.sc_toggle_shortcuts(), "⌘/"),
         ];
@@ -946,6 +959,10 @@ impl CanvasView {
             (lang.sc_open_settings(), "⌘,"),
             (lang.sc_quit(), "⌘Q"),
         ];
+
+        let narrow_modal = viewport.w < 680.0;
+        let modal_w = (viewport.w - 32.0).clamp(320.0, 740.0);
+        let modal_max_h = (viewport.h - 48.0).max(260.0);
 
         div()
             .id("shortcuts-modal-backdrop")
@@ -970,8 +987,10 @@ impl CanvasView {
             .child(
                 div()
                     .id("shortcuts-modal-card")
-                    .w(px(740.0))
-                    .max_w(px(740.0))
+                    .w(px(modal_w))
+                    .max_w(px(modal_w))
+                    .max_h(px(modal_max_h))
+                    .overflow_hidden()
                     .rounded(px(14.0))
                     .bg(ui.panel)
                     .border_1()
@@ -993,6 +1012,7 @@ impl CanvasView {
                             .flex_row()
                             .items_center()
                             .justify_between()
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .flex()
@@ -1043,38 +1063,57 @@ impl CanvasView {
                                     .child(icon_close(14.0, ui.text_2)),
                             ),
                     )
-                    // 2x2 Grid Body
+                    // 2x2 Grid Body (stacks into a clean scrollable column on narrow portrait windows)
                     .child(
                         div()
+                            .id("shortcuts-modal-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .p(px(22.0))
                             .flex()
                             .flex_col()
                             .gap(px(20.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(28.0))
-                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_edit(), &edit_rows)))
-                                    .child(div().w(px(1.0)).bg(ui.separator))
-                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_play(), &play_rows))),
-                            )
-                            .child(div().w_full().h(px(1.0)).bg(ui.separator))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(28.0))
-                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_view(), &view_rows)))
-                                    .child(div().w(px(1.0)).bg(ui.separator))
-                                    .child(div().flex_1().child(render_section(lang.shortcuts_sec_file(), &file_rows))),
-                            ),
+                            .when(!narrow_modal, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(28.0))
+                                        .child(div().flex_1().child(render_section(lang.shortcuts_sec_edit(), &edit_rows)))
+                                        .child(div().w(px(1.0)).bg(ui.separator))
+                                        .child(div().flex_1().child(render_section(lang.shortcuts_sec_play(), &play_rows))),
+                                )
+                                .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(28.0))
+                                        .child(div().flex_1().child(render_section(lang.shortcuts_sec_view(), &view_rows)))
+                                        .child(div().w(px(1.0)).bg(ui.separator))
+                                        .child(div().flex_1().child(render_section(lang.shortcuts_sec_file(), &file_rows))),
+                                )
+                            })
+                            .when(narrow_modal, |el| {
+                                el.child(render_section(lang.shortcuts_sec_edit(), &edit_rows))
+                                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                                    .child(render_section(lang.shortcuts_sec_play(), &play_rows))
+                                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                                    .child(render_section(lang.shortcuts_sec_view(), &view_rows))
+                                    .child(div().w_full().h(px(1.0)).bg(ui.separator))
+                                    .child(render_section(lang.shortcuts_sec_file(), &file_rows))
+                            }),
                     ),
             )
     }
 
     /// 渲染单文件播放模式 HTML 导出确认弹窗（`文件 › 导出为 HTML 演示…` / `⇧⌘E`）。
-    pub(super) fn render_export_html_modal(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn render_export_html_modal(
+        &self,
+        viewport: Size2,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let lang = current_lang(cx);
         let ui = self.ui_theme;
         let accent = ui.accent;
@@ -1281,8 +1320,8 @@ impl CanvasView {
             .child(
                 div()
                     .id("export-html-modal-card")
-                    .w(px(440.0))
-                    .max_w(px(440.0))
+                    .w(px((viewport.w - 32.0).clamp(320.0, 440.0)))
+                    .max_w(px((viewport.w - 32.0).clamp(320.0, 440.0)))
                     .rounded(px(14.0))
                     .bg(ui.panel)
                     .border_1()
