@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.0] - 2026-12-17
+
+### 中文
+- 新增原生「视频卡片」（macOS AVFoundation 硬件解码）：支持左侧 `+` 弹层新建与 Finder 拖入/粘贴 `.mp4/.mov/.m4v`，提供「无框融底 / 卡片 / 窗口」三档外框与「播完定格 / 循环」模式，导入自动抽 95% 末帧高清封面
+- 演播与导出全打通：播放态支持 `R` 重播、`K` 暂停/继续、`M` 临时静音、底部自动隐藏 HUD 条件按钮与演讲者窗同步遥控，单文件离线 HTML 导出 1:1 复刻（兼容 Chrome / Firefox / Safari）
+- 体验与性能打磨：重绘「结论卡（Callout）」为 100% 不透明哑光柔色卡片（去除左竖杠与播放态双框），自动保存与视频导入全面移至后台线程（零拷贝资产快照），播放进场预取第 0 帧消除末帧剧透
+- 升级内置中英双语「使用指南」，内嵌单幕融底 Remotion 动效演示步骤；内置 MCP `list_templates` 新增 3 套模板浅/深色精确设计 Token 并全面支持视频卡读写与预览
+
+### English
+- Added native **Video Cards** powered by macOS AVFoundation hardware decoding: create via `+` menu or drag/paste `.mp4/.mov/.m4v`, choose **Seamless / Card / Window** frames and **Hold / Loop** playback with automatic 95% end-frame posters
+- Full playback & offline export parity: control active video steps cleanly with `R` (replay), `K` (pause/resume), `M` (temporary mute), conditional bottom HUD controls, and Presenter View key forwarding, with 1:1 single-file offline HTML export (Chrome / Firefox / Safari compatible)
+- Visual & performance polish: refined **Callout** cards into clean opaque matte tinted surfaces (no left bar or double focus ring), moved autosave and video import off the main thread with zero-copy asset snapshots, and pre-decoded frame 0 on step entry to prevent end-frame spoiler flashes
+- Upgraded the built-in bilingual **User Guide** with an embedded single-beat Remotion motion clip, and enhanced MCP `list_templates` with exact Light/Dark template design tokens plus full video card support
+
 ## [0.1.7] - 2026-12-16
 
 ### 中文
