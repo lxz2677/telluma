@@ -4,6 +4,16 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.3] - 2026-12-18
+
+### 中文
+- 新增「播放态实时编辑讲稿」：在紧凑提词条与双屏完整演讲者视图中，均可通过双击讲稿区、点击顶栏铅笔图标、按 `E` 或在主播放窗按 `⌥⌘N` 原位编辑当前步讲稿，排练与改稿无需退出播放模式
+- 流畅排练体验：编辑时自动暂停自动滚动并隔离翻页快捷键（完整支持中文 IME），支持 `⌥⌘[` / `⌥⌘]` 边切步边连续修改，`Esc` / `⌘⏎` 退出编辑而不退出播放；所有修改实时写入画板、自动保存并支持单步 `⌘Z` 撤销
+
+### English
+- Added **Live Speaker Notes Editing during Playback**: double-click the notes area, click the edit icon, press `E` in Presenter View (both Compact and Full modes), or press `⌥⌘N` from the main playback canvas to edit the current step's script without leaving Play Mode
+- Rehearsal-friendly editing: pauses auto-scroll and isolates navigation keys while typing (with full native IME support), supports `⌥⌘[` / `⌥⌘]` to step and keep editing, exits editing cleanly on `Esc` / `⌘⏎` without leaving Play Mode, and syncs live to autosave with atomic `⌘Z` undo
+
 ## [0.2.2] - 2026-12-18
 
 ### 中文
