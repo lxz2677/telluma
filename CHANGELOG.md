@@ -4,6 +4,18 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.2] - 2026-12-18
+
+### 中文
+- 优化编辑态视频卡交互：浮动工具栏上的播放按钮改为「原地预览/停止视频」，不再误触发整张画板进入播放模式（「从此播放」保留在右键菜单与 `⌥⌘⏎`）
+- 修复多屏与悬浮提词条光标隐身问题：开启「播放时始终隐藏鼠标」后，光标仅在停留于未被遮挡的主播放画布内隐藏，移入另一块屏幕的演讲者窗口或悬浮提词条时立刻恢复可见
+- 退出播放自动恢复演讲讲稿栏：在编辑态展开底部讲稿栏后按 `⌘⏎` 预览播放，按 `Esc` 返回编辑态时自动重新展开原讲稿栏，无需再次手动打开
+
+### English
+- Refined video card editing: replaced the floating toolbar play button on Video cards with an in-place video preview/stop toggle instead of jumping the entire board into Play Mode (Play from here remains in the context menu and `⌥⌘⏎`)
+- Fixed multi-screen cursor hiding: with **Always hide mouse cursor in Play mode** enabled, the cursor now hides only while hovering the unobstructed main playback canvas and immediately reappears over Presenter View (both secondary-screen and floating Compact prompter)
+- Restored Speaker Notes after previewing playback: if the bottom Speaker Notes bar was open in Edit mode before entering Play mode, exiting with `Esc` now automatically reopens it at the previous step
+
 ## [0.2.1] - 2026-12-17
 
 ### 中文
