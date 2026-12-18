@@ -367,6 +367,7 @@ impl CanvasView {
 
     pub(super) fn flush_current_before_switch(&mut self, cx: &mut Context<Self>) {
         self.finish_notes_tx();
+        self.finish_presenter_notes_tx();
         if self.store.is_editing_transaction() {
             self.store.finish_edit();
         }

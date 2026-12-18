@@ -1720,6 +1720,13 @@ impl Lang {
         }
     }
 
+    pub const fn presenter_live_empty_note_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "这一步还没有写讲稿（双击此处或按 E 直接编写）",
+            Self::En => "No speaker notes yet (double-click or press E to write)",
+        }
+    }
+
     pub const fn presenter_ending_overview_title(self) -> &'static str {
         match self {
             Self::Zh => "片尾全景",
@@ -1821,6 +1828,15 @@ impl Lang {
         match self {
             Self::Zh => "切换自动滚动速度",
             Self::En => "Cycle auto-scroll speed",
+        }
+    }
+
+    pub const fn tip_presenter_edit_notes(self, editing: bool) -> &'static str {
+        match (self, editing) {
+            (Self::Zh, true) => "完成编辑讲稿",
+            (Self::Zh, false) => "编辑当前步讲稿",
+            (Self::En, true) => "Finish editing notes",
+            (Self::En, false) => "Edit speaker notes",
         }
     }
 

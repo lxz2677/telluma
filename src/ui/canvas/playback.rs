@@ -125,6 +125,7 @@ impl CanvasView {
         self.commit_inline_edit(window, cx);
         let saved_notes_step = self.notes.as_ref().map(|n| n.step_index);
         self.finish_notes_tx();
+        self.finish_presenter_notes_tx();
         self.search = None;
         self.notes = None;
         if self.store.is_editing_transaction() {
@@ -218,7 +219,9 @@ impl CanvasView {
         let Some(play) = self.play.take() else {
             return;
         };
+        self.finish_presenter_notes_tx();
         self.close_presenter_window(cx);
+        self.sync_autosave(cx);
         platform::set_cursor_always_hidden(false);
         window.set_native_titlebar_visibility(true);
 
@@ -720,7 +723,7 @@ impl CanvasView {
     }
 
     pub(super) fn open_presenter_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_presenter_view_with_portrait(None, window, cx);
+        self.open_presenter_view_inner(None, false, window, cx);
     }
 
     pub(super) fn open_presenter_view_with_portrait(
@@ -729,13 +732,34 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_presenter_view_inner(stage_portrait_override, false, window, cx);
+    }
+
+    pub(super) fn open_presenter_for_note_editing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_presenter_view_inner(None, true, window, cx);
+    }
+
+    fn open_presenter_view_inner(
+        &mut self,
+        stage_portrait_override: Option<bool>,
+        start_editing_notes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(player) = self.play.as_ref().map(|p| p.player.clone()) else {
             return;
         };
         if let Some(existing) = self.presenter_window {
             let still_open = existing
-                .update(cx, |_, win, _| {
+                .update(cx, |presenter, win, cx| {
                     win.activate_window();
+                    if start_editing_notes {
+                        presenter.enter_note_editing(win, cx);
+                    }
                 })
                 .is_ok();
             if still_open {
@@ -761,6 +785,7 @@ impl CanvasView {
                 snapshot,
                 player,
                 board_title,
+                start_editing_notes,
                 cx,
             ) else {
                 return;
@@ -782,10 +807,13 @@ impl CanvasView {
         if let Some(handle) = self.presenter_window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |presenter, win, cx| {
+                    presenter.flush_note_editor(cx);
                     presenter.save_compact_size_if_needed(win, cx);
                     win.remove_window();
                 });
             });
+            self.finish_presenter_notes_tx();
+            self.sync_autosave(cx);
             cx.notify();
         }
     }
@@ -800,8 +828,8 @@ impl CanvasView {
         let weak_self = cx.entity().downgrade();
         cx.defer(move |cx| {
             if handle
-                .update(cx, |presenter, _, cx| {
-                    presenter.sync_from_host(player, snapshot, board_title, cx);
+                .update(cx, |presenter, win, cx| {
+                    presenter.sync_from_host(player, snapshot, board_title, win, cx);
                 })
                 .is_err()
             {
@@ -835,18 +863,55 @@ impl CanvasView {
 
     /// Invoked when the user closes the linked Presenter window directly (red button, `⌘W`, or `P`).
     pub fn on_presenter_window_closed(&mut self, cx: &mut Context<Self>) {
+        self.finish_presenter_notes_tx();
+        self.sync_autosave(cx);
         if self.presenter_window.take().is_some() {
             cx.notify();
         }
     }
 
-    /// Execute a live playback navigation command originating from the linked Presenter window.
+    /// Execute a live playback navigation or note-editing command originating from the linked Presenter window.
     pub fn handle_presenter_command(
         &mut self,
         cmd: PresenterCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match cmd {
+            PresenterCommand::SetStepNote { step_index, text } => {
+                let canonical = if text.trim().is_empty() {
+                    ""
+                } else {
+                    text.as_str()
+                };
+                if self.store.board().step_note(step_index) != canonical {
+                    let prev_rev = self.store.revision();
+                    if !self.presenter_notes_tx {
+                        self.store.begin_edit();
+                        self.presenter_notes_tx = true;
+                    }
+                    self.store.set_step_note(step_index, text);
+                    // Speaker notes do not alter card/edge geometry or GPU textures; keep derived
+                    // caches aligned so live typing in PresenterWindow triggers zero canvas rebuilds.
+                    if self.caches_rev == prev_rev {
+                        self.caches_rev = self.store.revision();
+                    }
+                    if self.play.is_none() && self.notes.is_some() {
+                        self.refresh_notes_after_board_change(window, cx);
+                    }
+                }
+                self.sync_autosave(cx);
+                return;
+            }
+            PresenterCommand::CommitStepNote => {
+                self.finish_presenter_notes_tx();
+                self.sync_autosave(cx);
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+
         if self.play.is_none() {
             return;
         }
@@ -894,6 +959,7 @@ impl CanvasView {
             PresenterCommand::ReplayVideo => self.replay_active_play_videos(cx),
             PresenterCommand::ToggleVideoPause => self.toggle_pause_active_play_videos(cx),
             PresenterCommand::ToggleVideoMute => self.toggle_mute_active_play_videos(cx),
+            PresenterCommand::SetStepNote { .. } | PresenterCommand::CommitStepNote => {}
         }
     }
 }

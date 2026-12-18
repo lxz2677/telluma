@@ -38,22 +38,24 @@ use crate::theme::{Template, UiTheme};
 use super::app_state::{
     current_lang, current_ui_theme, global_settings, global_ui_theme, refresh_ui_theme,
 };
-use super::canvas::{CanvasView, TogglePresenterView};
+use super::canvas::{CanvasView, TogglePresenterView, ToggleSpeakerNotes};
 use super::card_cache::{BakedCard, CardTextureCache, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::icons::{
-    icon_chevron_left, icon_chevron_right, icon_close, icon_eye, icon_eye_off,
-    icon_layout_compact, icon_layout_full, icon_overview, icon_pause, icon_play, icon_reset,
+    icon_check, icon_chevron_left, icon_chevron_right, icon_close, icon_eye, icon_eye_off,
+    icon_layout_compact, icon_layout_full, icon_overview, icon_pause, icon_pencil, icon_play,
+    icon_reset,
 };
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
 };
+use super::text_field::{EnterMode, TextField, TextFieldConfig, TextFieldEvent};
 use super::tooltip::hover_tooltip;
 
 const COMPACT_TOOLBAR_HEIGHT: f32 = 34.0;
 
 /// Playback commands dispatched from [`PresenterView`] back to its host [`CanvasView`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenterCommand {
     Next,
     Prev,
@@ -64,6 +66,17 @@ pub enum PresenterCommand {
     ReplayVideo,
     ToggleVideoPause,
     ToggleVideoMute,
+    SetStepNote { step_index: usize, text: String },
+    CommitStepNote,
+}
+
+/// Active inline speaker-notes editing session inside [`PresenterView`].
+struct PresenterNoteEditor {
+    step_index: usize,
+    field: Entity<TextField>,
+    _sub: Subscription,
+    last_font_size: u16,
+    last_wrap_w: f32,
 }
 
 /// Immutable board + pre-baked GPU texture snapshot shared between `CanvasView` and `PresenterView`.
@@ -303,6 +316,10 @@ fn render_live_preview_element(
 pub struct PresenterView {
     host_window: WindowHandle<CanvasView>,
     snapshot: Arc<PresenterBoardSnapshot>,
+    /// Local mirror of `Board::step_notes`, updated live during Play-Mode editing so
+    /// `self.snapshot` stays pointer-stable and cached GPU previews never re-bake on typing.
+    step_notes: Vec<String>,
+    note_editor: Option<PresenterNoteEditor>,
     player: PlayerState,
     board_title: String,
     mode: PresenterLayoutMode,
@@ -362,9 +379,17 @@ impl PresenterView {
                 let new_font = pb.clamped_presenter_font_size();
                 let new_speed = pb.clamped_presenter_scroll_speed();
                 if this.lang != new_lang || this.font_size != new_font || this.scroll_speed != new_speed {
+                    let lang_changed = this.lang != new_lang;
                     this.lang = new_lang;
                     this.font_size = new_font;
                     this.scroll_speed = new_speed;
+                    if lang_changed
+                        && let Some(editor) = &this.note_editor
+                    {
+                        editor.field.update(cx, |f, cx| {
+                            f.set_placeholder(new_lang.notes_bar_placeholder(), cx);
+                        });
+                    }
                     if this.auto_scroll {
                         this.auto_scroll_pending_check = true;
                     }
@@ -375,7 +400,20 @@ impl PresenterView {
 
         let theme_sub = global_ui_theme(cx).map(|store| {
             cx.observe(&store, |this, store, cx| {
-                this.ui_theme = store.read(cx).theme();
+                let ui = store.read(cx).theme();
+                this.ui_theme = ui;
+                if let Some(editor) = &this.note_editor {
+                    editor.field.update(cx, |f, cx| {
+                        f.update_colors(
+                            ui.text,
+                            ui.text_3,
+                            ui.accent,
+                            gpui::transparent_black(),
+                            gpui::transparent_black(),
+                            cx,
+                        );
+                    });
+                }
                 cx.notify();
             })
         });
@@ -420,9 +458,12 @@ impl PresenterView {
             cx.new(move |_| PresenterPreviewView::new(snap, p, false, ui_theme))
         };
 
+        let step_notes = snapshot.board.step_notes.clone();
         Self {
             host_window,
             snapshot,
+            step_notes,
+            note_editor: None,
             player,
             board_title,
             mode,
@@ -460,18 +501,42 @@ impl PresenterView {
         player: PlayerState,
         snapshot: Option<Arc<PresenterBoardSnapshot>>,
         board_title: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let step_changed = self.player.step != player.step
             || self.player.ending_overview != player.ending_overview;
         self.player = player;
         if let Some(snap) = snapshot {
+            let active_edit = self
+                .note_editor
+                .as_ref()
+                .map(|e| (e.step_index, e.field.read(cx).text().to_string()));
             self.snapshot = snap;
+            self.step_notes = self.snapshot.board.step_notes.clone();
+            // Never clobber an actively edited step's live TextField cursor or IME composition.
+            if !step_changed
+                && let Some((idx, live_text)) = active_edit
+            {
+                self.set_local_step_note(idx, live_text);
+            }
         }
         self.board_title = board_title;
         if step_changed {
             self.reset_notes_scroll();
-            if self.auto_scroll && !self.player.ending_overview {
+            if self.note_editor.is_some() {
+                self.flush_note_editor(cx);
+                if let Some(new_step) = self.current_step_index() {
+                    let editor = self.create_note_editor(new_step, window, cx);
+                    let fh = editor.field.focus_handle(cx);
+                    self.note_editor = Some(editor);
+                    window.focus(&fh, cx);
+                } else {
+                    self.note_editor = None;
+                    window.focus(&self.focus_handle, cx);
+                }
+            }
+            if self.auto_scroll && !self.player.ending_overview && self.note_editor.is_none() {
                 self.auto_scroll_delay_until =
                     Some(self.now_secs() + PRESENTER_AUTO_SCROLL_LEAD_IN_SECS);
                 self.auto_scroll_pending_check = true;
@@ -481,6 +546,204 @@ impl PresenterView {
             }
         }
         cx.notify();
+    }
+
+    fn current_step_index(&self) -> Option<usize> {
+        let total = self.snapshot.board.steps.len();
+        if self.player.ending_overview || total == 0 {
+            return None;
+        }
+        Some(self.player.step.min(total - 1))
+    }
+
+    fn step_note(&self, step_index: usize) -> &str {
+        self.step_notes
+            .get(step_index)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    fn set_local_step_note(&mut self, step_index: usize, text: String) {
+        if text.trim().is_empty() {
+            if let Some(slot) = self.step_notes.get_mut(step_index) {
+                slot.clear();
+            }
+        } else {
+            if self.step_notes.len() <= step_index {
+                self.step_notes.resize(step_index + 1, String::new());
+            }
+            self.step_notes[step_index] = text;
+        }
+    }
+
+    fn note_editor_wrap_width(&self, window: &Window) -> f32 {
+        let vp = window.viewport_size();
+        if self.mode.is_compact() {
+            (f32::from(vp.width) - 44.0).max(120.0)
+        } else {
+            let vw = f32::from(vp.width).max(680.0);
+            let left_col_w = ((vw - 48.0) * 0.45).clamp(270.0, 520.0);
+            (vw - left_col_w - 90.0).max(160.0)
+        }
+    }
+
+    fn create_note_editor(
+        &self,
+        step_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PresenterNoteEditor {
+        let ui = self.ui_theme;
+        let compact = self.mode.is_compact();
+        let wrap_w = self.note_editor_wrap_width(window);
+        let initial = self.step_note(step_index).to_string();
+        let cfg = TextFieldConfig {
+            placeholder: self.lang.notes_bar_placeholder().into(),
+            multiline: true,
+            enter_mode: EnterMode::Newline,
+            tab_spaces: None,
+            font_family: self.snapshot.template.fonts.sans,
+            font_size_px: self.font_size as f32,
+            font_weight: if compact {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            },
+            line_height_ratio: if compact { 1.52 } else { 1.58 },
+            text_color: ui.text,
+            placeholder_color: ui.text_3,
+            accent_color: ui.accent,
+            borderless: true,
+            field_bg: gpui::transparent_black(),
+            field_border: gpui::transparent_black(),
+            wrap_width_px: Some(wrap_w),
+            markdown_theme: None,
+        };
+        let field = cx.new(|cx| TextField::new(initial, cfg, cx));
+        let sub = cx.subscribe_in(&field, window, move |this, _tf, ev, window, cx| match ev {
+            TextFieldEvent::Changed(val) => {
+                let Some(active_step) = this.note_editor.as_ref().map(|e| e.step_index) else {
+                    return;
+                };
+                if active_step != step_index {
+                    return;
+                }
+                this.set_local_step_note(step_index, val.clone());
+                this.send_command(
+                    PresenterCommand::SetStepNote {
+                        step_index,
+                        text: val.clone(),
+                    },
+                    cx,
+                );
+                cx.notify();
+            }
+            TextFieldEvent::CommitEdit => {
+                this.commit_and_close_note_editor(window, cx);
+            }
+            TextFieldEvent::SubmitEnter | TextFieldEvent::SubmitShiftEnter => {}
+        });
+        PresenterNoteEditor {
+            step_index,
+            field,
+            _sub: sub,
+            last_font_size: self.font_size,
+            last_wrap_w: wrap_w,
+        }
+    }
+
+    /// Enter live inline speaker-notes editing for the current playback step.
+    pub fn enter_note_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step_index) = self.current_step_index() else {
+            return;
+        };
+        if let Some(editor) = &self.note_editor
+            && editor.step_index == step_index
+        {
+            let fh = editor.field.focus_handle(cx);
+            window.focus(&fh, cx);
+            cx.notify();
+            return;
+        }
+        self.flush_note_editor(cx);
+        let editor = self.create_note_editor(step_index, window, cx);
+        let fh = editor.field.focus_handle(cx);
+        self.note_editor = Some(editor);
+        self.auto_scroll_last_tick = None;
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn focus_note_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.note_editor {
+            let fh = editor.field.focus_handle(cx);
+            window.focus(&fh, cx);
+        }
+    }
+
+    /// Flush the active note editor's latest text and finish the host undo transaction.
+    pub fn flush_note_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.note_editor else {
+            return;
+        };
+        let step_index = editor.step_index;
+        let text = editor.field.read(cx).text().to_string();
+        let canonical = if text.trim().is_empty() { "" } else { text.as_str() };
+        if self.step_note(step_index) != canonical {
+            self.set_local_step_note(step_index, text.clone());
+            self.send_command(
+                PresenterCommand::SetStepNote {
+                    step_index,
+                    text,
+                },
+                cx,
+            );
+        }
+        self.send_command(PresenterCommand::CommitStepNote, cx);
+    }
+
+    fn commit_and_close_note_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_editor.is_none() {
+            return;
+        }
+        self.flush_note_editor(cx);
+        self.note_editor = None;
+        if self.auto_scroll && !self.player.ending_overview {
+            self.auto_scroll_last_tick = Some(self.now_secs());
+            self.auto_scroll_pending_check = true;
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn toggle_note_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note_editor.is_some() {
+            self.commit_and_close_note_editor(window, cx);
+        } else {
+            self.enter_note_editing(window, cx);
+        }
+    }
+
+    fn sync_note_editor_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let wrap_w = self.note_editor_wrap_width(window);
+        let font_size = self.font_size;
+        if let Some(editor) = &mut self.note_editor
+            && (editor.last_font_size != font_size || (editor.last_wrap_w - wrap_w).abs() > 1.0)
+        {
+            editor.last_font_size = font_size;
+            editor.last_wrap_w = wrap_w;
+            editor.field.update(cx, |f, cx| {
+                f.sync_metrics(font_size as f32, Some(wrap_w), None);
+                cx.notify();
+            });
+        }
+    }
+
+    fn step_nav(&mut self, cmd: PresenterCommand, cx: &mut Context<Self>) {
+        if self.note_editor.is_some() {
+            self.flush_note_editor(cx);
+        }
+        self.send_command(cmd, cx);
     }
 
     fn now_secs(&self) -> f64 {
@@ -516,7 +779,9 @@ impl PresenterView {
     }
 
     /// Close this Presenter window cleanly and notify its host canvas so the HUD icon updates.
-    pub fn close_self(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_self(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_note_editor(cx);
+        self.note_editor = None;
         self.save_compact_size_if_needed(window, cx);
         let host = self.host_window;
         cx.defer(move |cx| {
@@ -659,7 +924,11 @@ impl PresenterView {
 
     fn tick_auto_scroll(&mut self, window: &Window) {
         let notes_paused = self.notes_hovered && !self.toolbar_hovered;
-        if !self.auto_scroll || notes_paused || self.player.ending_overview {
+        if !self.auto_scroll
+            || notes_paused
+            || self.player.ending_overview
+            || self.note_editor.is_some()
+        {
             self.auto_scroll_last_tick = None;
             return;
         }
@@ -829,11 +1098,91 @@ impl PresenterView {
             )
     }
 
+    fn render_edit_notes_button(
+        &self,
+        compact: bool,
+        can_edit: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let ui = self.ui_theme;
+        let lang = self.lang;
+        let hover_bg = ui.hover;
+        let is_editing = self.note_editor.is_some();
+        let id = if compact {
+            "presenter-compact-edit-notes"
+        } else {
+            "presenter-full-edit-notes"
+        };
+        let shortcut = if is_editing { "Esc" } else { "E" };
+
+        div()
+            .id(id)
+            .w(px(24.0))
+            .h(px(24.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(if can_edit {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::Arrow
+            })
+            .opacity(if can_edit { 1.0 } else { 0.32 })
+            .when(is_editing, |b| b.bg(ui.accent_soft_bg()))
+            .when(can_edit, |b| b.hover(move |s| s.bg(hover_bg)))
+            .tooltip(hover_tooltip(
+                lang.tip_presenter_edit_notes(is_editing),
+                Some(shortcut),
+                ui,
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if can_edit {
+                        this.toggle_note_editing(window, cx);
+                    }
+                }),
+            )
+            .child(if is_editing {
+                icon_check(13.0, ui.accent)
+            } else {
+                icon_pencil(13.0, ui.text_2)
+            })
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
 
         if mods.platform {
+            if mods.alt && !mods.control && !mods.shift {
+                match key {
+                    "[" => {
+                        if self.note_editor.is_some() {
+                            cx.stop_propagation();
+                            if self.player.can_prev() {
+                                self.step_nav(PresenterCommand::Prev, cx);
+                            }
+                        }
+                        return;
+                    }
+                    "]" => {
+                        if self.note_editor.is_some() {
+                            cx.stop_propagation();
+                            self.step_nav(PresenterCommand::Next, cx);
+                        }
+                        return;
+                    }
+                    "n" => {
+                        cx.stop_propagation();
+                        self.toggle_note_editing(window, cx);
+                        return;
+                    }
+                    _ => return,
+                }
+            }
             match key {
                 "=" | "+" => {
                     self.adjust_font_size(2, cx);
@@ -847,8 +1196,22 @@ impl PresenterView {
                     self.close_self(window, cx);
                     return;
                 }
+                "enter" if self.note_editor.is_some() => {
+                    cx.stop_propagation();
+                    self.commit_and_close_note_editor(window, cx);
+                    return;
+                }
                 _ => return,
             }
+        }
+
+        // While editing speaker notes, never let playback shortcuts hijack typing.
+        if self.note_editor.is_some() {
+            if key == "escape" && !mods.control && !mods.alt {
+                cx.stop_propagation();
+                self.commit_and_close_note_editor(window, cx);
+            }
+            return;
         }
 
         if mods.control || mods.alt {
@@ -876,6 +1239,9 @@ impl PresenterView {
             }
             "p" => {
                 self.close_self(window, cx);
+            }
+            "e" => {
+                self.enter_note_editing(window, cx);
             }
             "s" => {
                 self.toggle_auto_scroll(cx);
@@ -942,7 +1308,9 @@ impl PresenterView {
         let can_prev = self.player.can_prev();
         let can_dec_font = self.font_size > MIN_PRESENTER_FONT_SIZE;
         let can_inc_font = self.font_size < MAX_PRESENTER_FONT_SIZE;
-        let show_controls = self.compact_hovered;
+        let is_editing = self.note_editor.is_some();
+        let can_edit_notes = !info.is_ending_overview && info.total_steps > 0;
+        let show_controls = self.compact_hovered || is_editing;
         let mono_font = self.snapshot.template.fonts.mono;
 
         let step_label = format!(
@@ -967,10 +1335,15 @@ impl PresenterView {
         let notes_body = if info.is_ending_overview {
             self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), true)
         } else {
-            self.render_notes_paragraphs(&info.note, lang.presenter_empty_note_hint(), true)
+            self.render_notes_paragraphs(
+                self.step_note(info.step_index),
+                lang.presenter_live_empty_note_hint(),
+                true,
+            )
         };
 
         let stealth = self.stealth;
+        let edit_notes_btn = self.render_edit_notes_button(true, can_edit_notes, cx);
         let auto_scroll_controls = self.render_auto_scroll_controls(true, cx);
 
         let toolbar = self
@@ -1061,9 +1434,11 @@ impl PresenterView {
                             .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.send_command(PresenterCommand::Prev, cx);
+                                    if can_prev {
+                                        this.step_nav(PresenterCommand::Prev, cx);
+                                    }
                                 }),
                             )
                             .child(icon_chevron_left(13.0, ui.text_2)),
@@ -1084,12 +1459,13 @@ impl PresenterView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.send_command(PresenterCommand::Next, cx);
+                                    this.step_nav(PresenterCommand::Next, cx);
                                 }),
                             )
                             .child(icon_chevron_right(13.0, ui.text_2)),
                     )
                     .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .child(edit_notes_btn)
                     .child(auto_scroll_controls)
                     .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
                     .child(
@@ -1301,8 +1677,37 @@ impl PresenterView {
                     cx.notify();
                 }
             }))
-            // 1. Full-bleed scrollable speaker-notes body (zero layout shift on toolbar hover)
-            .child(
+            // 1. Full-bleed scrollable speaker-notes body (or live inline editor below pinned toolbar)
+            .child(if let Some(editor) = &self.note_editor {
+                div()
+                    .size_full()
+                    .pt(px(COMPACT_TOOLBAR_HEIGHT + 8.0))
+                    .px(px(8.0))
+                    .pb(px(8.0))
+                    .child(
+                        div()
+                            .id("presenter-compact-notes")
+                            .track_scroll(&self.compact_notes_scroll)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .rounded(px(8.0))
+                            .bg(ui.window_bg)
+                            .border_1()
+                            .border_color(ui.accent.opacity(0.65))
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .cursor(CursorStyle::IBeam)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_note_editor(window, cx);
+                                }),
+                            )
+                            .child(editor.field.clone()),
+                    )
+                    .into_any_element()
+            } else {
                 div()
                     .id("presenter-compact-notes")
                     .track_scroll(&self.compact_notes_scroll)
@@ -1310,9 +1715,19 @@ impl PresenterView {
                     .overflow_y_scroll()
                     .px(px(20.0))
                     .py(px(18.0))
-                    .child(notes_body),
-            )
-            // 2. Hover-revealed overlay toolbar
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if event.click_count >= 2 && can_edit_notes {
+                                cx.stop_propagation();
+                                this.enter_note_editing(window, cx);
+                            }
+                        }),
+                    )
+                    .child(notes_body)
+                    .into_any_element()
+            })
+            // 2. Hover-revealed (or edit-pinned) overlay toolbar
             .when(show_controls, |el| el.child(toolbar))
             .into_any_element()
     }
@@ -1386,7 +1801,7 @@ impl PresenterView {
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.send_command(PresenterCommand::Next, cx);
+                        this.step_nav(PresenterCommand::Next, cx);
                     }),
                 )
                 .child(preview)
@@ -1416,15 +1831,22 @@ impl PresenterView {
             info.next_step_title.clone().unwrap_or_default()
         };
 
+        let is_editing = self.note_editor.is_some();
+        let can_edit_notes = !info.is_ending_overview && info.total_steps > 0;
         let notes_body = if info.is_ending_overview {
             self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), false)
         } else {
-            self.render_notes_paragraphs(&info.note, lang.presenter_empty_note_hint(), false)
+            self.render_notes_paragraphs(
+                self.step_note(info.step_index),
+                lang.presenter_live_empty_note_hint(),
+                false,
+            )
         };
 
         let mono_font = self.snapshot.template.fonts.mono;
         let can_dec_font = self.font_size > MIN_PRESENTER_FONT_SIZE;
         let can_inc_font = self.font_size < MAX_PRESENTER_FONT_SIZE;
+        let edit_notes_btn = self.render_edit_notes_button(false, can_edit_notes, cx);
         let auto_scroll_controls = self.render_auto_scroll_controls(false, cx);
 
         let full_header = self
@@ -1916,7 +2338,11 @@ impl PresenterView {
                             .rounded(px(11.0))
                             .bg(ui.panel)
                             .border_1()
-                            .border_color(ui.border)
+                            .border_color(if is_editing {
+                                ui.accent.opacity(0.65)
+                            } else {
+                                ui.border
+                            })
                             .overflow_hidden()
                             .child(
                                 div()
@@ -1941,6 +2367,13 @@ impl PresenterView {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
+                                            .child(edit_notes_btn)
+                                            .child(
+                                                div()
+                                                    .w(px(1.0))
+                                                    .h(px(12.0))
+                                                    .bg(ui.separator),
+                                            )
                                             .child(auto_scroll_controls)
                                             .child(
                                                 div()
@@ -1957,7 +2390,34 @@ impl PresenterView {
                                             ),
                                     ),
                             )
-                            .child(
+                            .child(if let Some(editor) = &self.note_editor {
+                                div()
+                                    .id("presenter-full-notes-scroll")
+                                    .track_scroll(&self.full_notes_scroll)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .px(px(20.0))
+                                    .py(px(16.0))
+                                    .cursor(CursorStyle::IBeam)
+                                    .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if !this.notes_hovered {
+                                            this.notes_hovered = true;
+                                            this.auto_scroll_last_tick = None;
+                                        }
+                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_note_editor(window, cx);
+                                        }),
+                                    )
+                                    .child(editor.field.clone())
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .id("presenter-full-notes-scroll")
                                     .track_scroll(&self.full_notes_scroll)
@@ -1974,8 +2434,18 @@ impl PresenterView {
                                             this.auto_scroll_last_tick = None;
                                         }
                                     }))
-                                    .child(notes_body),
-                            ),
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                            if event.click_count >= 2 && can_edit_notes {
+                                                cx.stop_propagation();
+                                                this.enter_note_editing(window, cx);
+                                            }
+                                        }),
+                                    )
+                                    .child(notes_body)
+                                    .into_any_element()
+                            }),
                     ),
             )
             // 3. Bottom Navigation Controls Bar (48px)
@@ -1995,7 +2465,7 @@ impl PresenterView {
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child("← / →  ·  Space  ·  S  ·  F  ·  P"),
+                            .child("← / →  ·  Space  ·  E  ·  S  ·  F  ·  P"),
                     )
                     .child(
                         div()
@@ -2026,9 +2496,11 @@ impl PresenterView {
                                     .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.send_command(PresenterCommand::Prev, cx);
+                                            if can_prev {
+                                                this.step_nav(PresenterCommand::Prev, cx);
+                                            }
                                         }),
                                     )
                                     .child(icon_chevron_left(14.0, ui.text)),
@@ -2097,7 +2569,7 @@ impl PresenterView {
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.send_command(PresenterCommand::Next, cx);
+                                            this.step_nav(PresenterCommand::Next, cx);
                                         }),
                                     )
                                     .child(icon_chevron_right(14.0, gpui::white())),
@@ -2118,6 +2590,7 @@ impl Focusable for PresenterView {
 
 impl Render for PresenterView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_note_editor_layout(window, cx);
         self.tick_auto_scroll(window);
         let body = match self.mode {
             PresenterLayoutMode::Compact => self.render_compact(cx),
@@ -2140,11 +2613,16 @@ impl Render for PresenterView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus_handle, cx);
+                    if this.note_editor.is_none() {
+                        window.focus(&this.focus_handle, cx);
+                    }
                 }),
             )
             .on_action(cx.listener(|this, _: &TogglePresenterView, window, cx| {
                 this.close_self(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSpeakerNotes, window, cx| {
+                this.toggle_note_editing(window, cx);
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(body)
@@ -2180,6 +2658,7 @@ pub fn open_presenter_window(
     snapshot: Arc<PresenterBoardSnapshot>,
     player: PlayerState,
     board_title: String,
+    start_editing_notes: bool,
     cx: &mut gpui::App,
 ) -> Option<WindowHandle<PresenterView>> {
     let displays = cx.displays();
@@ -2250,9 +2729,9 @@ pub fn open_presenter_window(
                 px(MIN_COMPACT_PRESENTER_WIDTH as f32),
                 px(MIN_COMPACT_PRESENTER_HEIGHT as f32),
             )),
-            // Keep keyboard focus on the main playback window when opening so playback flow never
-            // hitches; keep full display refresh rate for smooth auto-scroll even while unfocused.
-            focus: false,
+            // Keep keyboard focus on the main playback window when opening normally so playback flow never
+            // hitches; activate immediately when opened specifically for live note editing (`⌥⌘N`).
+            focus: start_editing_notes,
             inactive_frame_interval: None,
             ..Default::default()
         },
@@ -2272,6 +2751,11 @@ pub fn open_presenter_window(
                     cx,
                 )
             });
+            if start_editing_notes {
+                view.update(cx, |this, cx| {
+                    this.enter_note_editing(window, cx);
+                });
+            }
             window
                 .observe_window_appearance(|_, cx| {
                     refresh_ui_theme(cx);
@@ -2280,6 +2764,8 @@ pub fn open_presenter_window(
             let view_for_close = view.clone();
             window.on_window_should_close(cx, move |win, cx| {
                 let _ = view_for_close.update(cx, |this, cx| {
+                    this.flush_note_editor(cx);
+                    this.note_editor = None;
                     this.save_compact_size_if_needed(win, cx);
                 });
                 cx.defer(move |cx| {

@@ -137,4 +137,22 @@ mod tests {
         assert_eq!(Lang::En.toast_connected_edges(1), "Connected 1 link");
         assert_eq!(Lang::En.toast_connected_edges(2), "Connected 2 links in order");
     }
+
+    #[test]
+    fn presenter_edit_notes_copy_is_bilingual_and_non_empty() {
+        assert!(!Lang::Zh.tip_presenter_edit_notes(false).is_empty());
+        assert!(!Lang::Zh.tip_presenter_edit_notes(true).is_empty());
+        assert_ne!(
+            Lang::Zh.tip_presenter_edit_notes(false),
+            Lang::Zh.tip_presenter_edit_notes(true)
+        );
+        assert!(!Lang::En.tip_presenter_edit_notes(false).is_empty());
+        assert!(!Lang::En.tip_presenter_edit_notes(true).is_empty());
+        assert_ne!(
+            Lang::En.tip_presenter_edit_notes(false),
+            Lang::En.tip_presenter_edit_notes(true)
+        );
+        assert!(!Lang::Zh.presenter_live_empty_note_hint().is_empty());
+        assert!(!Lang::En.presenter_live_empty_note_hint().is_empty());
+    }
 }

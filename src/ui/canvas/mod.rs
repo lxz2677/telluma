@@ -502,6 +502,8 @@ pub struct CanvasView {
     presenter_stage_portrait: bool,
     /// Set when Light/Dark theme or language changes during playback so Presenter previews refresh.
     presenter_snapshot_dirty: bool,
+    /// `true` while live speaker-notes typing from `PresenterWindow` holds an open undo transaction.
+    presenter_notes_tx: bool,
     /// Pending background `HighZoom` jobs for currently visible cards (not yet started).
     high_zoom_queue: VecDeque<CardBakeJob>,
     /// Node currently being rasterized on the background thread (at most one at a time).
@@ -611,6 +613,7 @@ impl CanvasView {
             presenter_window: None,
             presenter_stage_portrait: false,
             presenter_snapshot_dirty: false,
+            presenter_notes_tx: false,
             high_zoom_queue: VecDeque::new(),
             high_zoom_active: None,
             _high_zoom_worker: None,
@@ -1471,6 +1474,13 @@ impl CanvasView {
         }
     }
 
+    pub(super) fn finish_presenter_notes_tx(&mut self) {
+        if self.presenter_notes_tx {
+            self.store.finish_edit();
+            self.presenter_notes_tx = false;
+        }
+    }
+
     fn notes_bar_layout(&self, viewport: Size2) -> (f32, f32, f32) {
         let pad = 16.0_f32;
         let preferred_left = if self.order_panel_open {
@@ -1599,6 +1609,7 @@ impl CanvasView {
 
     pub(super) fn toggle_speaker_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.play.is_some() {
+            self.open_presenter_for_note_editing(window, cx);
             return;
         }
         if self.notes.is_some() {
