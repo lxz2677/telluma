@@ -20,7 +20,8 @@ use super::icons::{
     icon_align_bottom, icon_align_center_h, icon_align_center_v, icon_align_left,
     icon_align_right, icon_align_text_center, icon_align_top, icon_code, icon_cursor,
     icon_distribute_h, icon_distribute_v, icon_ellipse, icon_frame, icon_frame_none,
-    icon_frame_polaroid, icon_frame_window, icon_image, icon_lock, icon_play, icon_reverse,
+    icon_frame_polaroid, icon_frame_window, icon_image, icon_lock, icon_pause, icon_play,
+    icon_reverse,
     icon_sticky, icon_surface_callout, icon_surface_outline, icon_surface_plain,
     icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock,
     icon_video_frame_seamless, icon_video_hold, icon_video_loop, icon_volume_off, icon_volume_on,
@@ -548,6 +549,8 @@ pub enum FloatingToolbarKind {
         frame: VideoFrame,
         playback: VideoPlayback,
         muted: bool,
+        has_asset: bool,
+        is_previewing: bool,
     },
     SingleCode {
         node_id: NodeId,
@@ -588,6 +591,7 @@ pub struct ToolbarCallbacks {
     pub on_set_video_frame: Box<dyn Fn(NodeId, VideoFrame, &mut Window, &mut App)>,
     pub on_set_video_playback: Box<dyn Fn(NodeId, VideoPlayback, &mut Window, &mut App)>,
     pub on_set_video_muted: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
+    pub on_toggle_video_preview: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
     pub on_set_edge_sides: Box<dyn Fn(EdgeId, Side, Side, &mut Window, &mut App)>,
@@ -1011,11 +1015,14 @@ pub fn render_floating_toolbar(
             frame,
             playback,
             muted,
+            has_asset,
+            is_previewing,
         } => {
             let on_pick = Rc::new(cb.on_pick_video);
             let on_frame = Rc::new(cb.on_set_video_frame);
             let on_playback = Rc::new(cb.on_set_video_playback);
             let on_mute = Rc::new(cb.on_set_video_muted);
+            let on_preview = Rc::new(cb.on_toggle_video_preview);
 
             // Hide color palette swatches in Seamless mode to keep the toolbar ultra-clean.
             if frame != VideoFrame::Seamless {
@@ -1080,9 +1087,23 @@ pub fn render_floating_toolbar(
                     ui_lang.tip_video_mute(muted),
                     None,
                     Rc::new(move |window, cx| on_mute(node_id, !muted, window, cx)),
-                ))
-                .child(sep())
-                .child(play_btn());
+                ));
+
+            if has_asset {
+                let preview_icon = if is_previewing {
+                    icon_pause(13.5, accent)
+                } else {
+                    icon_play(13.0, text_primary)
+                };
+                bar = bar.child(sep()).child(icon_btn(
+                    "ftb-video-preview",
+                    is_previewing,
+                    preview_icon,
+                    ui_lang.tip_video_preview(is_previewing),
+                    None,
+                    Rc::new(move |window, cx| on_preview(node_id, window, cx)),
+                ));
+            }
         }
         FloatingToolbarKind::SingleCode {
             node_id,

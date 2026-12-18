@@ -1144,6 +1144,9 @@ impl CanvasView {
     ) {
         self.last_pointer_screen = Some(event.position);
         if self.play.is_some() {
+            if self.playback_always_hide_cursor(cx) {
+                self.sync_play_cursor_visibility(window, cx);
+            }
             // Left-button drag to freely pan in playback mode (matches offline HTML player).
             if self.play.as_ref().is_some_and(|p| p.drag.is_some()) {
                 if !event.dragging() {

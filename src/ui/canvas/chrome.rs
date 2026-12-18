@@ -599,17 +599,28 @@ impl CanvasView {
                                 rotation: node.rotation,
                             },
                             NodeContent::Video {
+                                asset,
                                 frame,
                                 playback,
                                 muted,
                                 ..
-                            } => FloatingToolbarKind::SingleVideo {
-                                node_id: nid,
-                                style: node.style.clone(),
-                                frame: *frame,
-                                playback: *playback,
-                                muted: *muted,
-                            },
+                            } => {
+                                let is_previewing =
+                                    self.edit_video_preview.as_ref().is_some_and(|v| {
+                                        v.node_id == nid
+                                            && !v.player.is_paused()
+                                            && !v.player.has_ended()
+                                    });
+                                FloatingToolbarKind::SingleVideo {
+                                    node_id: nid,
+                                    style: node.style.clone(),
+                                    frame: *frame,
+                                    playback: *playback,
+                                    muted: *muted,
+                                    has_asset: asset.is_some(),
+                                    is_previewing,
+                                }
+                            }
                             NodeContent::Image { frame, .. } => FloatingToolbarKind::SingleImage {
                                 node_id: nid,
                                 style: node.style.clone(),
@@ -683,6 +694,7 @@ impl CanvasView {
         let e_vid_frame = entity.clone();
         let e_vid_playback = entity.clone();
         let e_vid_mute = entity.clone();
+        let e_vid_preview = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
         let e_sides = entity.clone();
@@ -778,6 +790,11 @@ impl CanvasView {
                         view.store.set_video_muted(nid, muted);
                         view.sync_edit_video_preview_settings(nid);
                         cx.notify();
+                    });
+                }),
+                on_toggle_video_preview: Box::new(move |nid, _window, cx| {
+                    let _ = e_vid_preview.update(cx, |view, cx| {
+                        view.toggle_edit_video_preview(nid, cx);
                     });
                 }),
                 on_set_code_lang: Box::new(move |nid, lang, _window, cx| {

@@ -95,7 +95,8 @@ impl CanvasView {
             && !self.shortcuts_modal_open
             && !self.export_modal_open
             && window.is_window_active()
-            && self.playback_always_hide_cursor(cx);
+            && self.playback_always_hide_cursor(cx)
+            && platform::is_cursor_over_window(window);
         platform::set_cursor_always_hidden(hide);
     }
 
@@ -122,6 +123,7 @@ impl CanvasView {
         self.commit_title_rename(window, cx);
         self.commit_order_edit(window, cx);
         self.commit_inline_edit(window, cx);
+        let saved_notes_step = self.notes.as_ref().map(|n| n.step_index);
         self.finish_notes_tx();
         self.search = None;
         self.notes = None;
@@ -163,9 +165,6 @@ impl CanvasView {
         let mut anim = PlayAnimState::new(self.store.board(), &self.node_rects_cache, &player, now);
 
         window.set_native_titlebar_visibility(false);
-        if self.playback_always_hide_cursor(cx) && window.is_window_active() {
-            platform::set_cursor_always_hidden(true);
-        }
 
         let pointer_near_bottom =
             f32::from(window.mouse_position().y) >= (viewport.h - HUD_TRIGGER_BOTTOM_PX);
@@ -177,6 +176,7 @@ impl CanvasView {
             player,
             anim,
             saved_edit_camera,
+            saved_notes_step,
             hud_hovered: false,
             pointer_near_bottom,
             f_down: false,
@@ -189,6 +189,7 @@ impl CanvasView {
             active_videos: Vec::new(),
             video_session_muted: None,
         });
+        self.sync_play_cursor_visibility(window, cx);
         self.sync_play_videos(false);
 
         let duration = saved_edit_camera.recommended_play_duration(
@@ -230,6 +231,12 @@ impl CanvasView {
             self.template.motion.camera_edit_secs,
             self.template.motion.camera_easing,
         );
+        if let Some(step_idx) = play.saved_notes_step
+            && !self.store.board().steps.is_empty()
+        {
+            self.open_speaker_notes_at(Some(step_idx), false, false, window, cx);
+        }
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

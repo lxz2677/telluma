@@ -364,6 +364,7 @@ struct PlayRuntime {
     player: PlayerState,
     anim: PlayAnimState,
     saved_edit_camera: Camera,
+    saved_notes_step: Option<usize>,
     hud_hovered: bool,
     pointer_near_bottom: bool,
     f_down: bool,
@@ -636,7 +637,9 @@ impl CanvasView {
                 if this.play.is_some() {
                     let always_hide = global_settings(cx)
                         .is_some_and(|s| s.read(cx).settings().playback.always_hide_cursor);
-                    platform::set_cursor_always_hidden(always_hide);
+                    if !always_hide {
+                        platform::set_cursor_always_hidden(false);
+                    }
                 }
                 cx.notify();
             });

@@ -696,6 +696,20 @@ pub fn set_cursor_always_hidden(hidden: bool) {
     }
 }
 
+/// Returns `true` when the OS pointer is currently directly over `window` (and not occluded by
+/// another window such as the floating Presenter window, Settings, or another app).
+pub fn is_cursor_over_window(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::is_cursor_over_window(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// Open (or focus & hot-reload) a `.telluma` board file in the desktop Telluma app.
 pub fn open_file_in_telluma(path: &Path) {
     #[cfg(target_os = "macos")]

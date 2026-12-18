@@ -330,6 +330,7 @@ pub struct PresenterView {
     _timer_task: Task<()>,
     _settings_sub: Option<Subscription>,
     _theme_sub: Option<Subscription>,
+    _activation_sub: Subscription,
 }
 
 impl PresenterView {
@@ -377,6 +378,12 @@ impl PresenterView {
                 this.ui_theme = store.read(cx).theme();
                 cx.notify();
             })
+        });
+
+        let activation_sub = cx.observe_window_activation(window, |_, window, _| {
+            if window.is_window_active() {
+                platform::set_cursor_always_hidden(false);
+            }
         });
 
         // Gentle ticker that ONLY repaints when the whole-second stopwatch readout actually advances.
@@ -443,6 +450,7 @@ impl PresenterView {
             _timer_task: timer_task,
             _settings_sub: settings_sub,
             _theme_sub: theme_sub,
+            _activation_sub: activation_sub,
         }
     }
 
@@ -2117,9 +2125,18 @@ impl Render for PresenterView {
         };
 
         div()
+            .id("presenter-root")
             .size_full()
             .relative()
             .track_focus(&self.focus_handle)
+            .on_hover(|hovered, _, _| {
+                if *hovered {
+                    platform::set_cursor_always_hidden(false);
+                }
+            })
+            .on_mouse_move(|_, _, _| {
+                platform::set_cursor_always_hidden(false);
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {

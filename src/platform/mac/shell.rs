@@ -13,7 +13,7 @@ use gpui::{Hsla, Rgba, Window};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSColor, NSColorSpace, NSCursor, NSFloatingWindowLevel, NSImage,
+    NSApplication, NSColor, NSColorSpace, NSCursor, NSEvent, NSFloatingWindowLevel, NSImage,
     NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
     NSWindowSharingType, NSWindowStyleMask,
 };
@@ -250,6 +250,20 @@ pub fn set_cursor_always_hidden(hidden: bool) {
     } else if CURSOR_ALWAYS_HIDDEN.swap(false, Ordering::SeqCst) {
         NSCursor::unhide();
     }
+}
+
+/// Returns `true` iff the macOS pointer is currently directly over `window` (and not occluded by
+/// another window such as a floating PresenterWindow, Settings, menu bar, Dock, or another app).
+pub fn is_cursor_over_window(window: &Window) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(ns_window) = ns_window_from_gpui(window) else {
+        return false;
+    };
+    let mouse_loc = NSEvent::mouseLocation();
+    let hit_win_num = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(mouse_loc, 0, mtm);
+    hit_win_num == ns_window.windowNumber()
 }
 
 /// Launch or focus desktop Telluma on macOS to open (or hot-reload) a `.telluma` board file.

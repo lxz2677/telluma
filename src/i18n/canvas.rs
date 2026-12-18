@@ -2389,6 +2389,15 @@ impl Lang {
         }
     }
 
+    pub const fn tip_video_preview(self, previewing: bool) -> &'static str {
+        match (self, previewing) {
+            (Self::Zh, true) => "停止预览视频",
+            (Self::Zh, false) => "原地预览视频",
+            (Self::En, true) => "Stop video preview",
+            (Self::En, false) => "Preview video in place",
+        }
+    }
+
     pub const fn tip_hud_video_play_pause(self, playing: bool) -> &'static str {
         match (self, playing) {
             (Self::Zh, true) => "暂停视频",
