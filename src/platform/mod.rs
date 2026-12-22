@@ -322,6 +322,19 @@ pub fn probe_video_file(path: &Path) -> Result<ProbedVideo, String> {
     }
 }
 
+/// Extract a single sRGB PNG poster frame at `time_ms` from a local video file.
+pub fn extract_video_frame_png(path: &Path, time_ms: u32) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::extract_video_frame_png(path, time_ms)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, time_ms);
+        Err("当前平台暂不支持原生视频帧提取".into())
+    }
+}
+
 /// Cross-platform facade for real-time hardware-decoded video playback into GPUI [`RenderImage`]s.
 pub struct VideoPlayer {
     #[cfg(target_os = "macos")]
@@ -456,6 +469,52 @@ impl VideoPlayer {
         #[cfg(not(target_os = "macos"))]
         {
             self.muted
+        }
+    }
+
+    pub fn set_rate(&mut self, rate: f32) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_rate(rate);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = rate;
+        }
+    }
+
+    pub fn set_trim(&mut self, trim_start_ms: u32, trim_end_ms: u32) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_trim(trim_start_ms, trim_end_ms);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (trim_start_ms, trim_end_ms);
+        }
+    }
+
+    pub fn seek_paused_to_ms(&mut self, time_ms: u32) -> Option<Arc<RenderImage>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.seek_paused_to_ms(time_ms)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = time_ms;
+            self.paused = true;
+            None
+        }
+    }
+
+    pub fn current_time_ms(&self) -> u32 {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.current_time_ms()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0
         }
     }
 

@@ -48,7 +48,8 @@ use crate::model::{
     AppSettings, BOARD_VERSION, BarItem, Board, CanvasSignature, CardSurface, Chapter, ChapterId,
     CodeLang, Edge, EdgeId, FreeContent, FreeElement, FreeId, ImageFrame, MarkdownBlock, Node,
     NodeContent, NodeId, ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode,
-    VideoFrame, VideoPlayback, parse_card_markdown,
+    VideoFrame, VideoPlayback, VideoSpeed, is_video_trimmed, normalize_video_trim,
+    parse_card_markdown, video_poster_target_ms,
 };
 use crate::platform::{self, TextRasterSpec};
 use crate::theme::Template;
@@ -1369,7 +1370,7 @@ mod tests {
             }
         }
 
-        // 3. edit_board: update frame/playback/caption/rotation + add second card with same MP4 (SHA-256 dedup) + relayout
+        // 3. edit_board: update frame/playback/speed/trim/caption/rotation + add second card with same MP4 (SHA-256 dedup) + relayout
         let edited = call_tool_json(
             "edit_board",
             json!({
@@ -1378,6 +1379,9 @@ mod tests {
                     "id": anim_id,
                     "frame": "window",
                     "playback": "loop",
+                    "speed": "1.5x",
+                    "trim_start_ms": 400,
+                    "trim_end_ms": 2200,
                     "muted": false,
                     "rotation": -1.5,
                     "markdown": "# Attention 权重弧线\n95% 末帧即完整终态"
@@ -1387,6 +1391,7 @@ mod tests {
                     "kind": "video",
                     "video_path": mp4_path.to_string_lossy(),
                     "frame": "card",
+                    "speed": 2.0,
                     "markdown": "# 卡片外框模式"
                 }],
                 "relayout": "chapter_map"
@@ -1403,17 +1408,30 @@ mod tests {
         let f_copy = &f_nodes[3];
         assert_eq!(f_anim["frame"], "window");
         assert_eq!(f_anim["playback"], "loop");
+        assert_eq!(f_anim["speed"], "1.5x");
+        assert_eq!(f_anim["trim_start_ms"], 400);
+        assert_eq!(f_anim["trim_end_ms"], 2200);
         assert_eq!(f_anim["muted"], false);
         assert_eq!(f_anim["rotation"], -1.5);
         assert_eq!(f_anim["markdown"], "# Attention 权重弧线\n95% 末帧即完整终态");
         assert!(f_anim["asset"].as_str().unwrap().starts_with("assets/"));
         assert!(f_anim["poster"].as_str().unwrap().starts_with("assets/"));
-        // SHA-256 deduplication ensures both video nodes share the exact same asset & poster keys
+        assert_eq!(f_copy["speed"], "2x");
+        assert_eq!(f_copy["trim_start_ms"], 0);
+        assert_eq!(f_copy["trim_end_ms"], 0);
+        // SHA-256 deduplication ensures both video nodes share the exact same asset key,
+        // while trimming updates `f_anim`'s poster cleanly to the trimmed end-frame.
         assert_eq!(f_anim["asset"], f_copy["asset"]);
-        assert_eq!(f_anim["poster"], f_copy["poster"]);
+        assert_ne!(f_anim["poster"], f_copy["poster"]);
         assert!(
             f_anim["h"].as_f64().unwrap() > anim_h_seamless + 40.0,
             "window frame + caption must enlarge measured height"
+        );
+
+        let tpl_list = call_tool_json("list_templates", json!({}));
+        assert_eq!(
+            tpl_list["video_speeds"],
+            json!(["1x", "1.25x", "1.5x", "2x"])
         );
 
         // Zero overlap after chapter_map relayout

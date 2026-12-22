@@ -26,8 +26,9 @@ pub use settings::{
     format_relative_time, format_relative_time_for, unix_now_secs,
 };
 pub use types::{
-    AppearancePreference, BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame, ShapeKind,
-    Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode, VideoFrame, VideoPlayback,
-    extract_first_number, format_bar_lines, format_bar_number, next_micro_tilt, parse_bar_lines,
-    stat_value_font_size,
+    AppearancePreference, BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame,
+    MIN_VIDEO_TRIM_SPAN_MS, ShapeKind, Side, StyleId, TemplateId, TextAlign, TextSize, ThemeMode,
+    VideoFrame, VideoPlayback, VideoSpeed, effective_video_trim_range, extract_first_number,
+    format_bar_lines, format_bar_number, format_video_time_ms, is_video_trimmed, next_micro_tilt,
+    normalize_video_trim, parse_bar_lines, stat_value_font_size, video_poster_target_ms,
 };

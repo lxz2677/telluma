@@ -74,6 +74,9 @@ pub(super) fn build_tools_schema() -> Value {
         "video_path": { "type": "string", "description": "仅 video 卡片有效：本地视频绝对路径（.mp4 / .mov / .m4v），自动探测尺寸、时长与 95% 末帧封面 PNG 并内嵌进 .telluma" },
         "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"], "description": "image 外框（none 默认 / window / polaroid）或 video 外框（seamless 无框融底默认 / card 圆角卡片 / window macOS 顶栏窗口）" },
         "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效：播放模式（hold 播完定格末帧默认 / loop 停留期间无缝循环）" },
+        "speed": { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"], "description": "仅 video 卡片有效：播放倍速预设（默认 1x；也兼容数值 1 / 1.25 / 1.5 / 2）" },
+        "trim_start_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损掐头起播时间（毫秒，默认 0）" },
+        "trim_end_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损去尾结束时间（毫秒，0 表示播到原视频结尾）" },
         "muted": { "type": "boolean", "description": "仅 video 卡片有效：是否静音播放（默认 true）" },
         "label": { "type": "string", "description": "仅 stat 卡片有效：顶部指标眉标（如 渲染帧率）" },
         "value": { "type": "string", "description": "仅 stat 卡片有效：超大核心数字（如 120 FPS、99.8%、3.2x）" },
@@ -103,6 +106,9 @@ pub(super) fn build_tools_schema() -> Value {
         "video_path": { "type": "string", "description": "仅 video 卡片有效：替换内嵌本地视频路径（.mp4/.mov/.m4v，传空字符串清空视频与封面）" },
         "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"] },
         "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效" },
+        "speed": { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"], "description": "仅 video 卡片有效：播放倍速预设（1x / 1.25x / 1.5x / 2x）" },
+        "trim_start_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损掐头起播时间（毫秒，0 还原开头）" },
+        "trim_end_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损去尾结束时间（毫秒，0 还原结尾）" },
         "muted": { "type": "boolean", "description": "仅 video 卡片有效" },
         "label": { "type": "string", "description": "仅 stat 卡片有效" },
         "value": { "type": "string", "description": "仅 stat 卡片有效" },
@@ -119,7 +125,7 @@ pub(super) fn build_tools_schema() -> Value {
     Value::Array(vec![
         json!({
             "name": "list_templates",
-            "description": "查询当前 Telluma 支持的所有模板及其浅/深色精确设计 Token（themes.light / themes.dark 含 canvas_bg、dot_color、highlight、edge、card_styles、code_theme，便于制作无缝融底的 Remotion/Manim 视频动效卡）、卡片类型（含 video、video_frames、video_playbacks）、代码语言、自由元素、自动布局模式与 Markdown 语法。创建画布或动效前建议先调用一次。",
+            "description": "查询当前 Telluma 支持的所有模板及其浅/深色精确设计 Token（themes.light / themes.dark 含 canvas_bg、dot_color、highlight、edge、card_styles、code_theme，便于制作无缝融底的 Remotion/Manim 视频动效卡）、卡片类型（含 video、video_frames、video_playbacks、video_speeds）、代码语言、自由元素、自动布局模式与 Markdown 语法。创建画布或动效前建议先调用一次。",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -216,7 +222,7 @@ pub(super) fn build_tools_schema() -> Value {
                     },
                     "steps": {
                         "type": "array",
-                        "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示；同一张卡可在后续步骤再次出现（重访聚焦，平滑飞回该卡而不重新隐藏）。省略时按节点顺序一人一步。",
+                        "description": "播放顺序：二维卡片 key 数组，同一步内的多张卡将同屏揭示；同一张卡可在后续步骤再次出现（重访聚焦，平滑飞回该卡而不重新隐藏）。镜头节奏建议：单步口播控制在 10–20 秒；对需要逐一详讲的并列卡片优先先单卡逐个展开，再在后续步用多卡重访合框对比，避免把多张长内容卡塞进同一步导致镜头久停。省略时按节点顺序一人一步。",
                         "items": { "type": "array", "items": { "type": "string" } }
                     },
                     "step_layouts": step_layouts_schema.clone(),
@@ -337,7 +343,7 @@ pub(super) fn build_tools_schema() -> Value {
                     },
                     "set_steps": {
                         "type": "array",
-                        "description": "可选：重新指定完整播放顺序（元素为节点 UUID 或本次 add_nodes 的 key；允许同一节点在不同步骤重访聚焦，未提及的现有节点自动补在末尾）",
+                        "description": "可选：重新指定完整播放顺序（元素为节点 UUID 或本次 add_nodes 的 key；允许同一节点在不同步骤重访聚焦，建议对需逐一详讲的并列卡片先单卡展开再多卡重访合框；未提及的现有节点自动补在末尾）",
                         "items": { "type": "array", "items": { "type": "string" } }
                     },
                     "set_step_names": {

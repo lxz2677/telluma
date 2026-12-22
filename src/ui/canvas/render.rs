@@ -1686,6 +1686,11 @@ impl Render for CanvasView {
                 root = root.child(toolbar);
             }
 
+            // Minimal non-destructive Start/End trim bar below the selected video card when open.
+            if let Some(trim_bar) = self.build_video_trim_bar(cam, viewport, cx) {
+                root = root.child(trim_bar);
+            }
+
             // Lightweight floating canvas search bar (`⌘F`, edit mode only).
             if let Some(search_bar) = self.render_search_bar_overlay(viewport, cx) {
                 root = root.child(search_bar);

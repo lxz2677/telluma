@@ -731,11 +731,30 @@
     if (n.kind === 'video') {
       el.querySelectorAll('video.video-media').forEach((v) => {
         allVideoEls.push(v);
-        v.addEventListener('play', () => updateVideoHud());
+        v.addEventListener('play', () => {
+          v.dataset.trimEnded = '';
+          ensureVideoTrimRaf();
+          updateVideoHud();
+        });
         v.addEventListener('pause', () => updateVideoHud());
-        v.addEventListener('ended', () => updateVideoHud());
+        v.addEventListener('ended', () => {
+          const trim = getVideoTrim(v);
+          const playback = v.dataset.videoPlayback || 'hold';
+          if (playback === 'loop' && trim.start > 0) {
+            v.dataset.trimEnded = '';
+            try { v.currentTime = trim.start; } catch (_e) {}
+            playVideoSafe(v);
+            return;
+          }
+          updateVideoHud();
+        });
+        v.addEventListener('timeupdate', () => enforceVideoTrimBounds(v));
         v.addEventListener('volumechange', () => updateVideoHud());
         v.addEventListener('loadedmetadata', () => {
+          const trim = getVideoTrim(v);
+          if (trim.start > 0 && v.currentTime < trim.start - 0.05) {
+            try { v.currentTime = trim.start; } catch (_e) {}
+          }
           const slot = v.closest('.video-slot');
           if (slot && !slot.dataset.hasDims && v.videoWidth > 0 && v.videoHeight > 0) {
             const innerW = Math.max(20, slot.clientWidth || n.w);
@@ -1928,6 +1947,66 @@
     return vids;
   }
 
+  let videoTrimRafId = null;
+
+  function getVideoTrim(v) {
+    const start = parseFloat(v.dataset.videoTrimStart || '0');
+    const end = parseFloat(v.dataset.videoTrimEnd || '0');
+    return {
+      start: (Number.isFinite(start) && start > 0) ? start : 0,
+      end: (Number.isFinite(end) && end > 0) ? end : 0,
+    };
+  }
+
+  function getVideoSpeed(v) {
+    const rate = parseFloat(v.dataset.videoSpeed || '1');
+    return (Number.isFinite(rate) && rate >= 0.25 && rate <= 4) ? rate : 1;
+  }
+
+  function isVideoEnded(v) {
+    return v.ended || v.dataset.trimEnded === '1';
+  }
+
+  function enforceVideoTrimBounds(v) {
+    if (v.paused) return;
+    const trim = getVideoTrim(v);
+    if (trim.end > 0 && v.currentTime >= trim.end - 0.03) {
+      const playback = v.dataset.videoPlayback || 'hold';
+      if (playback === 'loop') {
+        v.dataset.trimEnded = '';
+        try { v.currentTime = trim.start; } catch (_e) {}
+        playVideoSafe(v);
+      } else {
+        v.dataset.trimEnded = '1';
+        try { v.pause(); } catch (_e) {}
+        try { v.currentTime = trim.end; } catch (_e) {}
+        updateVideoHud();
+      }
+    }
+  }
+
+  function ensureVideoTrimRaf() {
+    if (videoTrimRafId !== null) return;
+    const tick = () => {
+      videoTrimRafId = null;
+      const activeVideos = getActiveStepVideos();
+      let needNext = false;
+      for (const v of activeVideos) {
+        const trim = getVideoTrim(v);
+        if (trim.end > 0 && !v.paused && !isVideoEnded(v)) {
+          enforceVideoTrimBounds(v);
+          if (!v.paused && !isVideoEnded(v)) {
+            needNext = true;
+          }
+        }
+      }
+      if (needNext) {
+        videoTrimRafId = requestAnimationFrame(tick);
+      }
+    };
+    videoTrimRafId = requestAnimationFrame(tick);
+  }
+
   function pauseAllVideos(exceptSet) {
     for (const v of allVideoEls) {
       if (exceptSet && exceptSet.has(v)) continue;
@@ -1940,12 +2019,22 @@
   function configureVideoEl(v) {
     const playback = v.dataset.videoPlayback || 'hold';
     const defaultMuted = v.dataset.videoMuted !== '0';
-    v.loop = (playback === 'loop');
+    const trim = getVideoTrim(v);
+    const speed = getVideoSpeed(v);
+    v.loop = (playback === 'loop' && trim.start <= 0 && trim.end <= 0);
     v.muted = (videoSessionMuteOverride !== null) ? videoSessionMuteOverride : defaultMuted;
+    try {
+      v.defaultPlaybackRate = speed;
+      v.playbackRate = speed;
+    } catch (_e) {}
   }
 
   function playVideoSafe(v) {
     try {
+      const trim = getVideoTrim(v);
+      if (trim.start > 0 && v.readyState >= 1 && v.currentTime < trim.start - 0.05) {
+        try { v.currentTime = trim.start; } catch (_e0) {}
+      }
       const p = v.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
@@ -1971,7 +2060,7 @@
       return;
     }
     hudVideoGroup.hidden = false;
-    const isPlaying = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !v.ended);
+    const isPlaying = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !isVideoEnded(v));
     const isMuted = activeVideos.every((v) => v.muted);
     if (vidPlayIco && vidPauseIco) {
       vidPlayIco.style.display = isPlaying ? 'none' : 'block';
@@ -2016,9 +2105,11 @@
     }
 
     for (const v of activeVideos) {
+      const trim = getVideoTrim(v);
+      v.dataset.trimEnded = '';
       configureVideoEl(v);
       try { v.pause(); } catch (_e) {}
-      try { v.currentTime = 0; } catch (_e) {}
+      try { v.currentTime = trim.start; } catch (_e) {}
     }
 
     const startNowFn = () => {
@@ -2045,8 +2136,10 @@
     if (activeVideos.length === 0) return;
     clearVideoLeadTimer();
     for (const v of activeVideos) {
+      const trim = getVideoTrim(v);
+      v.dataset.trimEnded = '';
       configureVideoEl(v);
-      try { v.currentTime = 0; } catch (_e) {}
+      try { v.currentTime = trim.start; } catch (_e) {}
       playVideoSafe(v);
     }
     updateVideoHud();
@@ -2055,7 +2148,7 @@
   function doTogglePauseVideo() {
     const activeVideos = getActiveStepVideos();
     if (activeVideos.length === 0) return;
-    const anyRunning = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !v.ended);
+    const anyRunning = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !isVideoEnded(v));
     clearVideoLeadTimer();
     if (anyRunning) {
       for (const v of activeVideos) {
@@ -2063,9 +2156,11 @@
       }
     } else {
       for (const v of activeVideos) {
+        const trim = getVideoTrim(v);
         configureVideoEl(v);
-        if (v.ended) {
-          try { v.currentTime = 0; } catch (_e) {}
+        if (isVideoEnded(v) || (trim.end > 0 && v.currentTime >= trim.end - 0.04)) {
+          v.dataset.trimEnded = '';
+          try { v.currentTime = trim.start; } catch (_e) {}
         }
         playVideoSafe(v);
       }

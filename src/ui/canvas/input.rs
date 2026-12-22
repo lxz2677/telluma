@@ -228,6 +228,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.trimming_video_node.is_some() {
+            self.close_video_trim_bar();
+            cx.notify();
+            return;
+        }
         if self.stop_edit_video_preview() {
             cx.notify();
             return;
@@ -821,6 +826,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.trimming_video_node.is_some() {
+            self.close_video_trim_bar();
+            cx.notify();
+            return;
+        }
 
         // Active revisit-target pick mode: clicking an earlier canvas card inserts a revisit step
         // right after `after_step`; clicking empty space exits pick mode.
@@ -1143,6 +1153,14 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.last_pointer_screen = Some(event.position);
+        if self.video_trim_drag.is_some() {
+            if !event.dragging() {
+                self.finish_video_trim_drag(cx);
+            } else {
+                self.update_video_trim_drag(f32::from(event.position.x), cx);
+            }
+            return;
+        }
         if self.play.is_some() {
             if self.playback_always_hide_cursor(cx) {
                 self.sync_play_cursor_visibility(window, cx);
@@ -1591,6 +1609,10 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.video_trim_drag.is_some() {
+            self.finish_video_trim_drag(cx);
+            return;
+        }
         if self.play.is_some() {
             let Some(drag) = self.play.as_mut().and_then(|p| p.drag.take()) else {
                 return;

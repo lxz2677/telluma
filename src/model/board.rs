@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::types::{
     BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame, ShapeKind, Side, StyleId,
-    TemplateId, TextAlign, TextSize, VideoFrame, VideoPlayback,
+    TemplateId, TextAlign, TextSize, VideoFrame, VideoPlayback, VideoSpeed,
 };
 
 /// Current supported board file format version.
@@ -254,6 +254,12 @@ pub enum NodeContent {
         frame: VideoFrame,
         #[serde(default, skip_serializing_if = "VideoPlayback::is_default")]
         playback: VideoPlayback,
+        #[serde(default, skip_serializing_if = "VideoSpeed::is_default")]
+        speed: VideoSpeed,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        trim_start_ms: u32,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        trim_end_ms: u32,
         #[serde(default = "default_true", skip_serializing_if = "is_true")]
         muted: bool,
         #[serde(default)]
@@ -1317,19 +1323,25 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Seamless,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 ref markdown,
             } if markdown.is_empty()
         ));
         assert_eq!(board.nodes[0].display_name(), "");
 
-        // Default fields (`poster`, `duration_ms`, `frame`, `playback`, `muted`) are omitted on serialization.
+        // Default fields (`poster`, `duration_ms`, `frame`, `playback`, `speed`, `trim_*`, `muted`) are omitted on serialization.
         let default_json = board.to_json_pretty().unwrap();
         assert!(default_json.contains("\"kind\": \"video\""));
         assert!(!default_json.contains("\"poster\""));
         assert!(!default_json.contains("\"duration_ms\""));
         assert!(!default_json.contains("\"frame\""));
         assert!(!default_json.contains("\"playback\""));
+        assert!(!default_json.contains("\"speed\""));
+        assert!(!default_json.contains("\"trim_start_ms\""));
+        assert!(!default_json.contains("\"trim_end_ms\""));
         assert!(!default_json.contains("\"muted\""));
 
         // Non-default values round-trip cleanly and derive display_name from markdown.
@@ -1339,6 +1351,9 @@ mod tests {
             duration_ms: 6000,
             frame: VideoFrame::Window,
             playback: VideoPlayback::Loop,
+            speed: VideoSpeed::X1_5,
+            trim_start_ms: 1200,
+            trim_end_ms: 4800,
             muted: false,
             markdown: "# Attention 动画演示\n自动播放说明".into(),
         };
@@ -1350,6 +1365,9 @@ mod tests {
         assert!(custom_json.contains("\"duration_ms\": 6000"));
         assert!(custom_json.contains("\"frame\": \"window\""));
         assert!(custom_json.contains("\"playback\": \"loop\""));
+        assert!(custom_json.contains("\"speed\": \"1.5x\""));
+        assert!(custom_json.contains("\"trim_start_ms\": 1200"));
+        assert!(custom_json.contains("\"trim_end_ms\": 4800"));
         assert!(custom_json.contains("\"muted\": false"));
 
         let decoded = Board::from_json_str(&custom_json).unwrap();

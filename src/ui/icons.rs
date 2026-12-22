@@ -1880,6 +1880,29 @@ pub fn icon_volume_off(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Minimalist video trim brackets icon (`|===|`) representing start/end clip trimming.
+pub fn icon_video_trim(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Left trim bracket `[`
+        pb.move_to(norm(b, 8.2, 6.0));
+        pb.line_to(norm(b, 5.2, 6.0));
+        pb.line_to(norm(b, 5.2, 18.0));
+        pb.line_to(norm(b, 8.2, 18.0));
+        // Right trim bracket `]`
+        pb.move_to(norm(b, 15.8, 6.0));
+        pb.line_to(norm(b, 18.8, 6.0));
+        pb.line_to(norm(b, 18.8, 18.0));
+        pb.line_to(norm(b, 15.8, 18.0));
+        // Center clip bar
+        pb.move_to(norm(b, 9.2, 12.0));
+        pb.line_to(norm(b, 14.8, 12.0));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Minimalist palette icon for the top-right canvas template switcher button.
 pub fn icon_palette(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {

@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::model::{
     BarItem, Board, CardSurface, Chapter, ChapterId, CodeLang, Corner, Edge, EdgeId, FreeContent,
     FreeElement, FreeId, ImageFrame, Node, NodeContent, NodeId, Side, StyleId, TemplateId,
-    TextAlign, TextSize, VideoFrame, VideoPlayback, format_bar_lines,
+    TextAlign, TextSize, VideoFrame, VideoPlayback, VideoSpeed, format_bar_lines,
+    normalize_video_trim,
 };
 
 use super::camera::{Point2, Rect};
@@ -659,6 +660,9 @@ impl BoardStore {
     }
 
     /// Update the embedded video asset, poster PNG, duration, and optional card width of a `Video` card (undoable).
+    ///
+    /// Resets any previous clip trim bounds (`trim_start_ms = 0`, `trim_end_ms = 0`) because they
+    /// belonged to the old media asset.
     pub fn set_video_media(
         &mut self,
         id: NodeId,
@@ -673,12 +677,16 @@ impl BoardStore {
                     asset: asset_slot,
                     poster: poster_slot,
                     duration_ms: dur_slot,
+                    trim_start_ms,
+                    trim_end_ms,
                     ..
                 } = &mut node.content
             {
                 *asset_slot = asset;
                 *poster_slot = poster;
                 *dur_slot = duration_ms;
+                *trim_start_ms = 0;
+                *trim_end_ms = 0;
                 if let Some(w) = width
                     && w.is_finite()
                 {
@@ -686,6 +694,76 @@ impl BoardStore {
                 }
             }
         });
+    }
+
+    /// Change the playback speed preset (`1×` / `1.25×` / `1.5×` / `2×`) of a `Video` card (undoable).
+    pub fn set_video_speed(&mut self, id: NodeId, speed: VideoSpeed) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content: NodeContent::Video { speed: slot, .. },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                *slot = speed;
+            }
+        });
+    }
+
+    /// Update non-destructive playback trim bounds (`trim_start_ms`, `trim_end_ms`) on a `Video`
+    /// card (undoable). Bounds are normalized against `duration_ms` (`trim_end_ms == 0` means full end).
+    pub fn set_video_trim(&mut self, id: NodeId, trim_start_ms: u32, trim_end_ms: u32) {
+        self.mutate(|board| {
+            if let Some(Node {
+                content:
+                    NodeContent::Video {
+                        duration_ms,
+                        trim_start_ms: start_slot,
+                        trim_end_ms: end_slot,
+                        ..
+                    },
+                ..
+            }) = board.nodes.iter_mut().find(|n| n.id == id)
+            {
+                let (norm_start, norm_end) =
+                    normalize_video_trim(*duration_ms, trim_start_ms, trim_end_ms);
+                *start_slot = norm_start;
+                *end_slot = norm_end;
+            }
+        });
+    }
+
+    /// Update a `Video` card's derived poster asset key in-place without pushing an extra undo
+    /// snapshot, only if the node's `(asset, trim_start_ms, trim_end_ms)` still match the async
+    /// extraction request. Returns `true` if updated.
+    pub fn update_video_poster_if_matching(
+        &mut self,
+        id: NodeId,
+        expected_asset: &str,
+        expected_start_ms: u32,
+        expected_end_ms: u32,
+        poster_key: String,
+    ) -> bool {
+        if let Some(Node {
+            content:
+                NodeContent::Video {
+                    asset: Some(asset),
+                    poster: poster_slot,
+                    trim_start_ms,
+                    trim_end_ms,
+                    ..
+                },
+            ..
+        }) = self.board.nodes.iter_mut().find(|n| n.id == id)
+            && asset == expected_asset
+            && *trim_start_ms == expected_start_ms
+            && *trim_end_ms == expected_end_ms
+            && poster_slot.as_deref() != Some(poster_key.as_str())
+        {
+            *poster_slot = Some(poster_key);
+            self.revision = self.revision.wrapping_add(1);
+            return true;
+        }
+        false
     }
 
     /// Change the visual frame style (`Seamless` / `Card` / `Window`) of a `Video` card (undoable).
@@ -2807,6 +2885,9 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Seamless,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: String::new(),
             },
@@ -2828,6 +2909,8 @@ mod tests {
         );
         store.set_video_frame(v_id, VideoFrame::Window);
         store.set_video_playback(v_id, VideoPlayback::Loop);
+        store.set_video_speed(v_id, VideoSpeed::X1_5);
+        store.set_video_trim(v_id, 1000, 4500);
         store.set_video_muted(v_id, false);
         store.set_video_markdown(v_id, "# 注意力机制动效".into());
 
@@ -2842,9 +2925,41 @@ mod tests {
                 duration_ms: 6000,
                 frame: VideoFrame::Window,
                 playback: VideoPlayback::Loop,
+                speed: VideoSpeed::X1_5,
+                trim_start_ms: 1000,
+                trim_end_ms: 4500,
                 muted: false,
                 markdown,
             } if a == &vid_key && p == &poster_key && markdown == "# 注意力机制动效"
+        ));
+
+        // In-place poster refresh respects matching trim bounds and does not pollute undo history.
+        let trimmed_poster_key = assets.insert_bytes(b"trimmed-poster".to_vec(), "png");
+        assert!(!store.update_video_poster_if_matching(
+            v_id,
+            &vid_key,
+            999,
+            4500,
+            trimmed_poster_key.clone()
+        ));
+        assert!(store.update_video_poster_if_matching(
+            v_id,
+            &vid_key,
+            1000,
+            4500,
+            trimmed_poster_key.clone()
+        ));
+        assert!(matches!(
+            &store.board().node(v_id).unwrap().content,
+            NodeContent::Video { poster: Some(p), .. } if p == &trimmed_poster_key
+        ));
+        // Restore original poster_key for the clipboard round-trip check below.
+        assert!(store.update_video_poster_if_matching(
+            v_id,
+            &vid_key,
+            1000,
+            4500,
+            poster_key.clone()
         ));
 
         // Unified `set_node_markdown` also updates Video cards.
@@ -2895,6 +3010,9 @@ mod tests {
                 duration_ms: 6000,
                 frame: VideoFrame::Window,
                 playback: VideoPlayback::Loop,
+                speed: VideoSpeed::X1_5,
+                trim_start_ms: 1000,
+                trim_end_ms: 4500,
                 muted: false,
                 ..
             } if a == &vid_key && p == &poster_key
@@ -2905,6 +3023,8 @@ mod tests {
         assert_eq!(store.board().nodes.len(), 1);
         assert!(store.undo()); // undo markdown
         assert!(store.undo()); // undo muted
+        assert!(store.undo()); // undo trim
+        assert!(store.undo()); // undo speed
         assert!(store.undo()); // undo playback
         assert!(store.undo()); // undo frame
         assert!(store.undo()); // undo set_video_media
@@ -2918,6 +3038,9 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Seamless,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 ..
             }

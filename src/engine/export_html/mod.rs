@@ -18,8 +18,8 @@ use crate::i18n::Lang;
 use crate::model::{
     BarItem, Board, CodeLang, Corner, FreeContent, MarkdownBlock, Node, NodeContent, ShapeKind,
     Side, SignatureLayout, SignaturePlatform, SignatureSettings, StyleId, TableColAlign,
-    TemplateId, TextSize, ThemeMode, VideoFrame, VideoPlayback, parse_card_markdown,
-    stat_value_font_size,
+    TemplateId, TextSize, ThemeMode, VideoFrame, VideoPlayback, VideoSpeed, normalize_video_trim,
+    parse_card_markdown, stat_value_font_size,
 };
 
 use super::camera::SignatureMetrics;
@@ -530,11 +530,14 @@ fn build_export_node(
         NodeContent::Video {
             asset,
             poster,
+            duration_ms,
             frame,
             playback,
+            speed,
+            trim_start_ms,
+            trim_end_ms,
             muted,
             markdown,
-            ..
         } => {
             let is_seamless = matches!(frame, VideoFrame::Seamless);
             let outer_radius = if is_seamless {
@@ -548,8 +551,12 @@ fn build_export_node(
                 node.w,
                 asset.as_deref(),
                 poster.as_deref(),
+                *duration_ms,
                 *frame,
                 *playback,
+                *speed,
+                *trim_start_ms,
+                *trim_end_ms,
                 *muted,
                 markdown,
                 style_slot,
@@ -872,8 +879,12 @@ fn render_video_card_html(
     node_w: f32,
     asset: Option<&str>,
     poster: Option<&str>,
+    duration_ms: u32,
     frame: VideoFrame,
     playback: VideoPlayback,
+    speed: VideoSpeed,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
     muted: bool,
     markdown: &str,
     style_slot: &str,
@@ -953,11 +964,39 @@ fn render_video_card_html(
     if let (Some(key), Some(raw)) = (asset, video_bytes) {
         let video_mime = video_mime_for_asset_path(key);
         let video_b64 = encode_base64(raw);
+        let (norm_start_ms, norm_end_ms) = if duration_ms > 0 {
+            normalize_video_trim(duration_ms, trim_start_ms, trim_end_ms)
+        } else {
+            (trim_start_ms, trim_end_ms)
+        };
+        let has_trim = norm_start_ms > 0 || norm_end_ms > 0;
         let muted_attr = if muted { " muted" } else { "" };
-        let loop_attr = if playback == VideoPlayback::Loop {
+        // Only rely on native HTML `loop` when untrimmed; trimmed loops are enforced by player.js.
+        let loop_attr = if playback == VideoPlayback::Loop && !has_trim {
             " loop"
         } else {
             ""
+        };
+        let speed_attr = if speed.is_default() {
+            String::new()
+        } else {
+            format!(" data-video-speed=\"{}\"", speed.rate())
+        };
+        let trim_start_attr = if norm_start_ms > 0 {
+            format!(
+                " data-video-trim-start=\"{:.3}\"",
+                norm_start_ms as f64 / 1000.0
+            )
+        } else {
+            String::new()
+        };
+        let trim_end_attr = if norm_end_ms > 0 {
+            format!(
+                " data-video-trim-end=\"{:.3}\"",
+                norm_end_ms as f64 / 1000.0
+            )
+        } else {
+            String::new()
         };
         let poster_attr = if let (Some(p_key), Some(p_raw)) = (poster, poster_bytes) {
             let p_mime = mime_for_asset_path(p_key, p_raw);
@@ -968,7 +1007,7 @@ fn render_video_card_html(
         };
         let _ = write!(
             out,
-            "<video class=\"video-media\" playsinline preload=\"metadata\"{muted_attr}{loop_attr}{poster_attr} data-video-node=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\" draggable=\"false\" src=\"data:{video_mime};base64,{video_b64}\"></video>"
+            "<video class=\"video-media\" playsinline preload=\"metadata\"{muted_attr}{loop_attr}{poster_attr} data-video-node=\"1\" data-video-playback=\"{playback_str}\" data-video-muted=\"{muted_flag}\"{speed_attr}{trim_start_attr}{trim_end_attr} draggable=\"false\" src=\"data:{video_mime};base64,{video_b64}\"></video>"
         );
     } else if let (Some(p_key), Some(p_raw)) = (poster, poster_bytes) {
         let p_mime = mime_for_asset_path(p_key, p_raw);
@@ -2305,6 +2344,9 @@ mod tests {
                 duration_ms: 4200,
                 frame: VideoFrame::Seamless,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1_5,
+                trim_start_ms: 500,
+                trim_end_ms: 3500,
                 muted: true,
                 markdown: "# 无框不应渲染此标题".into(),
             },
@@ -2324,6 +2366,9 @@ mod tests {
                 duration_ms: 3000,
                 frame: VideoFrame::Card,
                 playback: VideoPlayback::Loop,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: false,
                 markdown: "# 卡片模式说明 </script> 安全转义".into(),
             },
@@ -2343,6 +2388,9 @@ mod tests {
                 duration_ms: 5100,
                 frame: VideoFrame::Window,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X2,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: "## 录屏演示窗口".into(),
             },
@@ -2362,6 +2410,9 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Seamless,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: String::new(),
             },
@@ -2406,6 +2457,10 @@ mod tests {
         assert!(html.contains(r#"data-video-playback=\"loop\""#));
         assert!(html.contains(r#"data-video-muted=\"1\""#));
         assert!(html.contains(r#"data-video-muted=\"0\""#));
+        assert!(html.contains(r#"data-video-speed=\"1.5\""#));
+        assert!(html.contains(r#"data-video-speed=\"2\""#));
+        assert!(html.contains(r#"data-video-trim-start=\"0.500\""#));
+        assert!(html.contains(r#"data-video-trim-end=\"3.500\""#));
         assert!(html.contains(r#"preload=\"metadata\" muted "#));
         assert!(html.contains(r#"preload=\"metadata\" loop "#));
 
@@ -2475,6 +2530,9 @@ mod tests {
                     duration_ms: 0,
                     frame: VideoFrame::Seamless,
                     playback: VideoPlayback::Hold,
+                    speed: VideoSpeed::X1,
+                    trim_start_ms: 0,
+                    trim_end_ms: 0,
                     muted: true,
                     markdown: String::new(),
                 },
@@ -2513,6 +2571,9 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Card,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: String::new(),
             },
@@ -2590,6 +2651,9 @@ mod tests {
                 duration_ms: 2500,
                 frame: VideoFrame::Card,
                 playback: VideoPlayback::Hold,
+                speed: VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: String::new(),
             },

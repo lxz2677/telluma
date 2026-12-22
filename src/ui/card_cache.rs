@@ -3340,6 +3340,9 @@ mod tests {
                 duration_ms: 6_000,
                 frame: VideoFrame::Seamless,
                 playback: crate::model::VideoPlayback::Hold,
+                speed: crate::model::VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: "# Hidden caption in seamless mode".into(),
             },
@@ -3363,6 +3366,9 @@ mod tests {
                 duration_ms: 0,
                 frame: VideoFrame::Seamless,
                 playback: crate::model::VideoPlayback::Hold,
+                speed: crate::model::VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: String::new(),
             },
@@ -3384,6 +3390,9 @@ mod tests {
                 duration_ms: 6_000,
                 frame: VideoFrame::Card,
                 playback: crate::model::VideoPlayback::Loop,
+                speed: crate::model::VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: false,
                 markdown: "# 演示说明".into(),
             },
@@ -3404,6 +3413,9 @@ mod tests {
                 duration_ms: 6_000,
                 frame: VideoFrame::Window,
                 playback: crate::model::VideoPlayback::Hold,
+                speed: crate::model::VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 markdown: "# 录屏窗口".into(),
             },
@@ -3418,12 +3430,18 @@ mod tests {
         toggled.rotation = 3.0;
         if let NodeContent::Video {
             playback,
+            speed,
+            trim_start_ms,
+            trim_end_ms,
             muted,
             duration_ms,
             ..
         } = &mut toggled.content
         {
             *playback = crate::model::VideoPlayback::Loop;
+            *speed = crate::model::VideoSpeed::X1_5;
+            *trim_start_ms = 500;
+            *trim_end_ms = 4_000;
             *muted = false;
             *duration_ms = 9_500;
         }

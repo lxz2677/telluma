@@ -433,21 +433,120 @@ pub fn probe_video_file(path: &Path) -> Result<ProbedVideo, String> {
     })
 }
 
-/// Evaluate end-of-item detection and `seek_pending` transition cleanly.
+/// Extract a single sRGB PNG frame at `time_ms` from a local video file via AVFoundation.
 ///
-/// While an asynchronous `seekToTime:0` is still in flight (`seek_pending == true`), stale
+/// Works 100% headless (no AppKit/window dependency). Used to refresh trimmed video posters.
+pub fn extract_video_frame_png(path: &Path, time_ms: u32) -> Result<Vec<u8>, String> {
+    if !path.is_file() {
+        return Err(format!("视频文件不存在: {}", path.display()));
+    }
+
+    autoreleasepool(|_| {
+        let url = file_url_for_path(path)?;
+        let asset_cls =
+            AnyClass::get(c"AVURLAsset").ok_or_else(|| "AVURLAsset 类不可用".to_string())?;
+        let asset: Option<Retained<AnyObject>> = unsafe {
+            msg_send![
+                asset_cls,
+                URLAssetWithURL: &*url,
+                options: std::ptr::null::<AnyObject>()
+            ]
+        };
+        let asset = asset.ok_or_else(|| format!("无法加载视频资源: {}", path.display()))?;
+
+        let duration: CMTime = unsafe { msg_send![&*asset, duration] };
+        let dur_secs = if duration.is_numeric() {
+            let s = unsafe { CMTimeGetSeconds(duration) };
+            if s.is_finite() && s > 0.0 { s } else { 0.0 }
+        } else {
+            0.0
+        };
+        let req_secs = (time_ms as f64 / 1000.0).clamp(0.0, (dur_secs - 0.02).max(0.0));
+        let target_time = unsafe { CMTimeMakeWithSeconds(req_secs, 600) };
+
+        let gen_cls = AnyClass::get(c"AVAssetImageGenerator")
+            .ok_or_else(|| "AVAssetImageGenerator 类不可用".to_string())?;
+        let img_gen: Option<Retained<AnyObject>> =
+            unsafe { msg_send![gen_cls, assetImageGeneratorWithAsset: &*asset] };
+        let img_gen = img_gen.ok_or_else(|| "无法创建 AVAssetImageGenerator".to_string())?;
+
+        unsafe {
+            let _: () = msg_send![&*img_gen, setAppliesPreferredTrackTransform: true];
+            let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: CMTime::zero()];
+            let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: CMTime::zero()];
+        }
+
+        let cg_image = copy_cg_image_at(&img_gen, target_time)
+            .or_else(|| {
+                unsafe {
+                    let inf = CMTime::positive_infinity();
+                    let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: inf];
+                    let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: inf];
+                }
+                copy_cg_image_at(&img_gen, target_time)
+            })
+            .or_else(|| copy_cg_image_at(&img_gen, CMTime::zero()))
+            .ok_or_else(|| format!("无法从视频提取指定时间帧: {}", path.display()))?;
+
+        let (_, _, poster_png) = render_cg_image_to_png(cg_image.0)?;
+        Ok(poster_png)
+    })
+}
+
+/// Resolve concrete `(start_s, end_s)` playback bounds against natural duration `dur_s`.
+fn effective_trim_bounds_secs(dur_s: f64, trim_start_ms: u32, trim_end_ms: u32) -> (f64, f64) {
+    if !dur_s.is_finite() || dur_s <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let min_span = 0.2_f64.min(dur_s);
+    let start_s = (trim_start_ms as f64 / 1000.0).clamp(0.0, (dur_s - min_span).max(0.0));
+    let raw_end_s = if trim_end_ms == 0 {
+        dur_s
+    } else {
+        (trim_end_ms as f64 / 1000.0).min(dur_s)
+    };
+    let end_s = raw_end_s.max((start_s + min_span).min(dur_s)).min(dur_s);
+    (start_s, end_s)
+}
+
+/// Evaluate end-of-item / trim-end detection and `seek_pending` transition cleanly.
+///
+/// While an asynchronous `seekToTime:start` is still in flight (`seek_pending == true`), stale
 /// `currentTime` values near the end of the clip MUST NOT be misclassified as end-of-item.
-fn evaluate_eof_state(seek_pending: &mut bool, cur_s: f64, dur_s: f64, rate: f32) -> bool {
-    if !dur_s.is_finite() || !cur_s.is_finite() || dur_s <= 0.05 {
+fn evaluate_trim_eof_state(
+    seek_pending: &mut bool,
+    cur_s: f64,
+    start_s: f64,
+    end_s: f64,
+    dur_s: f64,
+    rate: f32,
+) -> bool {
+    if !dur_s.is_finite()
+        || !cur_s.is_finite()
+        || !start_s.is_finite()
+        || !end_s.is_finite()
+        || end_s - start_s <= 0.05
+    {
         return false;
     }
     if *seek_pending {
-        if cur_s < (dur_s - 0.1).max(0.05) {
+        let span = end_s - start_s;
+        let landed = if span <= 0.25 {
+            cur_s >= start_s - 0.05 && cur_s < end_s - 0.02
+        } else {
+            cur_s < (end_s - 0.1).max(start_s + 0.05)
+        };
+        if landed {
             *seek_pending = false;
         }
         return false;
     }
-    cur_s >= dur_s - 0.03 && (rate == 0.0 || cur_s >= dur_s - 0.01)
+    let trimmed_end = end_s < dur_s - 0.04;
+    if trimmed_end {
+        cur_s >= end_s - 0.03
+    } else {
+        cur_s >= end_s - 0.03 && (rate == 0.0 || cur_s >= end_s - 0.01)
+    }
 }
 
 /// Hardware-accelerated macOS `AVPlayer` + `AVPlayerItemVideoOutput` decoder streaming
@@ -460,9 +559,12 @@ pub struct MacVideoPlayer {
     owned_temp_path: Option<PathBuf>,
     looped: bool,
     muted: bool,
+    rate: f32,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
     paused: bool,
     ended: bool,
-    /// Guard against asynchronous `seekToTime:0` reporting stale end-of-item timestamps on the next poll.
+    /// Guard against asynchronous `seekToTime` reporting stale end-of-item timestamps on the next poll.
     seek_pending: bool,
 }
 
@@ -581,6 +683,9 @@ impl MacVideoPlayer {
                 owned_temp_path,
                 looped,
                 muted,
+                rate: 1.0,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 paused: true,
                 ended: false,
                 seek_pending: false,
@@ -588,10 +693,30 @@ impl MacVideoPlayer {
         })
     }
 
-    /// Extract frame 0 (`kCMTimeZero`) via `AVAssetImageGenerator` into an sRGB GPUI [`RenderImage`]
-    /// (capped to `MAX_POSTER_WIDTH`) so play-mode step reveals display frame 0 during the 200ms
-    /// fade-in lead-in instead of flashing the 95% end-frame poster.
-    pub fn first_frame(&self) -> Option<Arc<RenderImage>> {
+    fn natural_duration_secs(&self) -> f64 {
+        let dur: CMTime = unsafe { msg_send![&*self.player_item, duration] };
+        if dur.is_numeric() {
+            let s = unsafe { CMTimeGetSeconds(dur) };
+            if s.is_finite() && s > 0.0 {
+                return s;
+            }
+        }
+        let asset: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.player_item, asset] };
+        if let Some(asset) = asset {
+            let adur: CMTime = unsafe { msg_send![&*asset, duration] };
+            if adur.is_numeric() {
+                let s = unsafe { CMTimeGetSeconds(adur) };
+                if s.is_finite() && s > 0.0 {
+                    return s;
+                }
+            }
+        }
+        0.0
+    }
+
+    /// Decode a frame at `time_ms` via `AVAssetImageGenerator` into an sRGB GPUI [`RenderImage`]
+    /// (capped to `MAX_POSTER_WIDTH`).
+    pub fn frame_at_ms(&self, time_ms: u32) -> Option<Arc<RenderImage>> {
         autoreleasepool(|_| {
             let asset: Option<Retained<AnyObject>> =
                 unsafe { msg_send![&*self.player_item, asset] };
@@ -605,36 +730,96 @@ impl MacVideoPlayer {
                 let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: CMTime::zero()];
                 let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: CMTime::zero()];
             }
-            let cg_image = copy_cg_image_at(&img_gen, CMTime::zero()).or_else(|| {
-                unsafe {
-                    let inf = CMTime::positive_infinity();
-                    let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: inf];
-                    let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: inf];
-                }
-                copy_cg_image_at(&img_gen, CMTime::zero())
-            })?;
+            let target_time = if time_ms == 0 {
+                CMTime::zero()
+            } else {
+                let dur_s = self.natural_duration_secs();
+                let clamped = if dur_s > 0.0 {
+                    (time_ms as f64 / 1000.0).clamp(0.0, (dur_s - 0.02).max(0.0))
+                } else {
+                    time_ms as f64 / 1000.0
+                };
+                unsafe { CMTimeMakeWithSeconds(clamped, 600) }
+            };
+            let cg_image = copy_cg_image_at(&img_gen, target_time)
+                .or_else(|| {
+                    unsafe {
+                        let inf = CMTime::positive_infinity();
+                        let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: inf];
+                        let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: inf];
+                    }
+                    copy_cg_image_at(&img_gen, target_time)
+                })
+                .or_else(|| copy_cg_image_at(&img_gen, CMTime::zero()))?;
             render_cg_image_to_render_image(cg_image.0)
         })
     }
 
-    /// Seek cleanly to frame 0 (`CMTimeZero`) and start playback.
+    /// Extract the effective start frame (`trim_start_ms`, or frame 0 when untrimmed) so play-mode
+    /// step reveals display the real start frame during the 200ms fade-in lead-in instead of
+    /// flashing the 95% end-frame poster.
+    pub fn first_frame(&self) -> Option<Arc<RenderImage>> {
+        self.frame_at_ms(self.trim_start_ms)
+    }
+
+    /// Pause playback, seek to `time_ms`, and return a decoded preview frame for trim scrubbing.
+    pub fn seek_paused_to_ms(&mut self, time_ms: u32) -> Option<Arc<RenderImage>> {
+        self.paused = true;
+        self.ended = false;
+        self.seek_pending = false;
+        autoreleasepool(|_| unsafe {
+            let _: () = msg_send![&*self.player, pause];
+            let t = CMTimeMakeWithSeconds(time_ms as f64 / 1000.0, 600);
+            let zero = CMTime::zero();
+            let _: () = msg_send![
+                &*self.player,
+                seekToTime: t,
+                toleranceBefore: zero,
+                toleranceAfter: zero
+            ];
+        });
+        self.frame_at_ms(time_ms)
+    }
+
+    /// Current playback head timestamp in milliseconds.
+    pub fn current_time_ms(&self) -> u32 {
+        autoreleasepool(|_| {
+            let cur: CMTime = unsafe { msg_send![&*self.player_item, currentTime] };
+            if cur.is_numeric() {
+                let s = unsafe { CMTimeGetSeconds(cur) };
+                if s.is_finite() && s >= 0.0 {
+                    return (s * 1000.0).round().clamp(0.0, u32::MAX as f64) as u32;
+                }
+            }
+            self.trim_start_ms
+        })
+    }
+
+    /// Seek cleanly to the effective trim start (`trim_start_ms`, or 0) and start playback at `rate`.
     pub fn play_from_start(&mut self) {
         self.paused = false;
         self.ended = false;
         self.seek_pending = true;
+        let start_secs = self.trim_start_ms as f64 / 1000.0;
+        let rate = self.rate;
         autoreleasepool(|_| unsafe {
             let zero = CMTime::zero();
+            let target = if start_secs > 0.0 {
+                CMTimeMakeWithSeconds(start_secs, 600)
+            } else {
+                zero
+            };
             let _: () = msg_send![
                 &*self.player,
-                seekToTime: zero,
+                seekToTime: target,
                 toleranceBefore: zero,
                 toleranceAfter: zero
             ];
-            let _: () = msg_send![&*self.player, play];
+            let _: () = msg_send![&*self.player, setRate: rate];
         });
     }
 
-    /// Pause or resume playback. Resuming an ended clip automatically replays from frame 0.
+    /// Pause or resume playback at the configured `rate`. Resuming an ended clip replays from `trim_start_ms`.
     pub fn set_paused(&mut self, paused: bool) {
         if paused {
             self.paused = true;
@@ -644,9 +829,18 @@ impl MacVideoPlayer {
         } else if self.ended {
             self.play_from_start();
         } else {
+            let dur_s = self.natural_duration_secs();
+            let (start_s, end_s) =
+                effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms);
+            let cur_s = self.current_time_ms() as f64 / 1000.0;
+            if dur_s > 0.0 && (cur_s < start_s - 0.05 || cur_s >= end_s - 0.04) {
+                self.play_from_start();
+                return;
+            }
             self.paused = false;
+            let rate = self.rate;
             autoreleasepool(|_| unsafe {
-                let _: () = msg_send![&*self.player, play];
+                let _: () = msg_send![&*self.player, setRate: rate];
             });
         }
     }
@@ -677,6 +871,39 @@ impl MacVideoPlayer {
         self.muted
     }
 
+    pub fn set_rate(&mut self, rate: f32) {
+        let clamped = if rate.is_finite() {
+            rate.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+        self.rate = clamped;
+        if !self.paused && !self.ended {
+            autoreleasepool(|_| unsafe {
+                let _: () = msg_send![&*self.player, setRate: clamped];
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    pub fn set_trim(&mut self, trim_start_ms: u32, trim_end_ms: u32) {
+        self.trim_start_ms = trim_start_ms;
+        self.trim_end_ms = trim_end_ms;
+        if !self.paused && !self.ended {
+            let dur_s = self.natural_duration_secs();
+            let (start_s, end_s) =
+                effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms);
+            let cur_s = self.current_time_ms() as f64 / 1000.0;
+            if dur_s > 0.0 && (cur_s < start_s - 0.05 || cur_s >= end_s - 0.03) {
+                self.play_from_start();
+            }
+        }
+    }
+
     pub const fn has_ended(&self) -> bool {
         self.ended
     }
@@ -684,8 +911,8 @@ impl MacVideoPlayer {
     /// Poll `AVPlayerItemVideoOutput` for a newly decoded video frame at the current display time.
     ///
     /// Copies `CVPixelBuffer` BGRA pixels cleanly (handling arbitrary `bytes_per_row` stride
-    /// padding) into a GPUI straight-alpha BGRA [`RenderImage`]. Also detects end-of-item and
-    /// either seamlessly loops or holds the final frame depending on [`Self::is_looped`].
+    /// padding) into a GPUI straight-alpha BGRA [`RenderImage`]. Also detects end-of-item / trim-end
+    /// and either seamlessly loops or holds the final frame depending on [`Self::is_looped`].
     pub fn poll_frame(&mut self) -> Option<Arc<RenderImage>> {
         autoreleasepool(|_| {
             // Stop spinning the render loop immediately if AVPlayerItem fails to load/decode.
@@ -721,28 +948,46 @@ impl MacVideoPlayer {
                 }
             }
 
-            // Detect end-of-item cleanly for Loop vs Hold behavior.
+            // Detect end-of-item / trim-end cleanly for Loop vs Hold behavior.
             if !self.paused && !self.ended {
                 let dur: CMTime = unsafe { msg_send![&*self.player_item, duration] };
                 let cur: CMTime = unsafe { msg_send![&*self.player_item, currentTime] };
-                let rate: f32 = unsafe { msg_send![&*self.player, rate] };
+                let player_rate: f32 = unsafe { msg_send![&*self.player, rate] };
                 if dur.is_numeric() && cur.is_numeric() {
                     let dur_s = unsafe { CMTimeGetSeconds(dur) };
                     let cur_s = unsafe { CMTimeGetSeconds(cur) };
-                    if evaluate_eof_state(&mut self.seek_pending, cur_s, dur_s, rate) {
+                    let (start_s, end_s) =
+                        effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms);
+                    if evaluate_trim_eof_state(
+                        &mut self.seek_pending,
+                        cur_s,
+                        start_s,
+                        end_s,
+                        dur_s,
+                        player_rate,
+                    ) {
                         if self.looped {
                             self.seek_pending = true;
                             let zero = CMTime::zero();
+                            let target = if start_s > 0.0 {
+                                unsafe { CMTimeMakeWithSeconds(start_s, 600) }
+                            } else {
+                                zero
+                            };
+                            let rate = self.rate;
                             unsafe {
                                 let _: () = msg_send![
                                     &*self.player,
-                                    seekToTime: zero,
+                                    seekToTime: target,
                                     toleranceBefore: zero,
                                     toleranceAfter: zero
                                 ];
-                                let _: () = msg_send![&*self.player, play];
+                                let _: () = msg_send![&*self.player, setRate: rate];
                             }
                         } else {
+                            unsafe {
+                                let _: () = msg_send![&*self.player, pause];
+                            }
                             self.ended = true;
                         }
                     }
@@ -927,25 +1172,34 @@ mod tests {
     fn evaluate_eof_state_handles_seek_pending_replay_and_loop_race() {
         let mut seek_pending = true;
         // Immediately after Replay or Loop seekToTime:0, AVPlayer may still report EOF timestamp.
-        assert!(!evaluate_eof_state(&mut seek_pending, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 6.0, 0.0, 6.0, 6.0, 1.0));
         assert!(seek_pending, "seek_pending must stay true while cur_s is still at EOF");
-        assert!(!evaluate_eof_state(&mut seek_pending, 5.98, 6.0, 0.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 5.98, 0.0, 6.0, 6.0, 0.0));
         assert!(seek_pending);
 
         // Once the async seek lands near start, seek_pending clears cleanly without triggering EOF.
-        assert!(!evaluate_eof_state(&mut seek_pending, 0.02, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.02, 0.0, 6.0, 6.0, 1.0));
         assert!(!seek_pending);
 
         // Normal mid-clip playback does not trigger EOF.
-        assert!(!evaluate_eof_state(&mut seek_pending, 3.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 3.0, 0.0, 6.0, 6.0, 1.0));
 
         // Genuine end-of-item triggers EOF once seek_pending is false.
-        assert!(evaluate_eof_state(&mut seek_pending, 5.995, 6.0, 1.0));
-        assert!(evaluate_eof_state(&mut seek_pending, 5.98, 6.0, 0.0));
+        assert!(evaluate_trim_eof_state(&mut seek_pending, 5.995, 0.0, 6.0, 6.0, 1.0));
+        assert!(evaluate_trim_eof_state(&mut seek_pending, 5.98, 0.0, 6.0, 6.0, 0.0));
+
+        // Trimmed end triggers EOF while AVPlayer is still actively running at >0 rate.
+        let mut trimmed_seek = true;
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 4.5, 1.0, 4.5, 6.0, 1.5));
+        assert!(trimmed_seek);
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 1.02, 1.0, 4.5, 6.0, 1.5));
+        assert!(!trimmed_seek);
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 3.0, 1.0, 4.5, 6.0, 1.5));
+        assert!(evaluate_trim_eof_state(&mut trimmed_seek, 4.48, 1.0, 4.5, 6.0, 1.5));
 
         // Guard against NaN / tiny durations.
-        assert!(!evaluate_eof_state(&mut seek_pending, f64::NAN, 6.0, 1.0));
-        assert!(!evaluate_eof_state(&mut seek_pending, 0.02, 0.02, 0.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, f64::NAN, 0.0, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.02, 0.0, 0.02, 0.02, 0.0));
     }
 
     #[test]
@@ -954,13 +1208,23 @@ mod tests {
         assert!(mp4_path.is_file(), "guide MP4 asset missing: {}", mp4_path.display());
 
         // `from_file` must NOT delete the shared source file on Drop, and must yield frame 0.
-        let file_player =
+        let mut file_player =
             MacVideoPlayer::from_file(&mp4_path, false, true).expect("create player from file");
         assert!(file_player.owned_temp_path.is_none());
+        file_player.set_rate(1.5);
+        assert_eq!(file_player.rate(), 1.5);
+        file_player.set_trim(500, 2200);
         let frame0 = file_player
             .first_frame()
-            .expect("first_frame should decode frame 0");
+            .expect("first_frame should decode trimmed start frame");
         assert!(frame0.size(0).width.0 > 0 && frame0.size(0).height.0 > 0);
+        let scrubbed = file_player
+            .seek_paused_to_ms(1200)
+            .expect("seek_paused_to_ms should decode scrub preview frame");
+        assert!(scrubbed.size(0).width.0 > 0 && scrubbed.size(0).height.0 > 0);
+        let poster_png =
+            extract_video_frame_png(&mp4_path, 1800).expect("extract trimmed poster PNG");
+        assert!(poster_png.starts_with(b"\x89PNG\r\n\x1a\n"));
         drop(file_player);
         assert!(mp4_path.is_file(), "from_file must not delete caller-managed file on Drop");
 

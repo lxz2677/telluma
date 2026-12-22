@@ -119,6 +119,7 @@ impl CanvasView {
         };
 
         // Commit any active inline text edit, stop edit video preview, and cancel any in-progress edit drag cleanly.
+        self.close_video_trim_bar();
         self.stop_edit_video_preview();
         self.commit_title_rename(window, cx);
         self.commit_order_edit(window, cx);
@@ -317,7 +318,7 @@ impl CanvasView {
         let session_muted = self.play.as_ref().and_then(|play| play.video_session_muted);
         self.stop_all_play_videos();
         let now = self.now_secs();
-        let step_videos: Vec<(NodeId, String, bool, bool)> = desired_step
+        let step_videos: Vec<(NodeId, String, bool, bool, f32, u32, u32)> = desired_step
             .and_then(|step_idx| self.store.board().steps.get(step_idx))
             .map(|step_nodes| {
                 step_nodes
@@ -327,6 +328,9 @@ impl CanvasView {
                         let NodeContent::Video {
                             asset: Some(key),
                             playback,
+                            speed,
+                            trim_start_ms,
+                            trim_end_ms,
                             muted,
                             ..
                         } = &node.content
@@ -338,6 +342,9 @@ impl CanvasView {
                             key.clone(),
                             *playback == VideoPlayback::Loop,
                             session_muted.unwrap_or(*muted),
+                            speed.rate(),
+                            *trim_start_ms,
+                            *trim_end_ms,
                         ))
                     })
                     .collect()
@@ -345,7 +352,7 @@ impl CanvasView {
             .unwrap_or_default();
 
         let mut next_videos = Vec::with_capacity(step_videos.len());
-        for (nid, key, looped, effective_muted) in step_videos {
+        for (nid, key, looped, effective_muted, rate, trim_start_ms, trim_end_ms) in step_videos {
             let Some(temp_path) = self.ensure_video_temp_file(&key) else {
                 continue;
             };
@@ -354,8 +361,10 @@ impl CanvasView {
             else {
                 continue;
             };
-            // Populate frame 0 immediately so the 200ms fade-in lead-in shows frame 0
-            // instead of flashing the 95% end-frame poster.
+            player.set_rate(rate);
+            player.set_trim(trim_start_ms, trim_end_ms);
+            // Populate the trimmed start frame immediately so the 200ms fade-in lead-in shows the
+            // actual start frame instead of flashing the 95% end-frame poster.
             let (latest_frame, frame_w, frame_h) = match player.first_frame() {
                 Some(img) => {
                     let sz = img.size(0);

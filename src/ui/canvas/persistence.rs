@@ -5,6 +5,7 @@ use super::*;
 impl CanvasView {
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
     pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_video_trim_bar();
         self.stop_edit_video_preview();
         self.stop_all_play_videos();
         platform::set_cursor_always_hidden(false);
@@ -45,6 +46,7 @@ impl CanvasView {
             || self.notes.as_ref().is_some_and(|n| n.editing_tx)
             || self.drag.is_some()
             || self.order_drag.is_some()
+            || self.video_trim_drag.is_some()
         {
             return false;
         }
@@ -70,6 +72,7 @@ impl CanvasView {
                 if self.play.is_some() {
                     self.exit_play_mode(window, cx);
                 }
+                self.close_video_trim_bar();
                 self.stop_edit_video_preview();
                 self.active_menu = None;
                 self.snap_guides.clear();
@@ -311,6 +314,7 @@ impl CanvasView {
         if self.play.is_some() {
             self.exit_play_mode(window, cx);
         }
+        self.close_video_trim_bar();
         self.stop_edit_video_preview();
         self.clear_video_temp_files();
         self.inline_edit = None;
@@ -1090,6 +1094,9 @@ impl CanvasView {
                             let width_override = was_empty.then(|| {
                                 recommended_video_card_width(probed.width, probed.height)
                             });
+                            if view.trimming_video_node == Some(nid) {
+                                view.close_video_trim_bar();
+                            }
                             if view
                                 .edit_video_preview
                                 .as_ref()
@@ -1161,6 +1168,9 @@ impl CanvasView {
                             duration_ms: probed.duration_ms,
                             frame: VideoFrame::Seamless,
                             playback: VideoPlayback::Hold,
+                            speed: crate::model::VideoSpeed::X1,
+                            trim_start_ms: 0,
+                            trim_end_ms: 0,
                             muted: true,
                             markdown: String::new(),
                         },
@@ -1300,6 +1310,9 @@ impl CanvasView {
                             let width_override = was_empty.then(|| {
                                 recommended_video_card_width(probed.width, probed.height)
                             });
+                            if view.trimming_video_node == Some(node_id) {
+                                view.close_video_trim_bar();
+                            }
                             if view
                                 .edit_video_preview
                                 .as_ref()

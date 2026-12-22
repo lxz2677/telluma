@@ -600,8 +600,12 @@ impl CanvasView {
                             },
                             NodeContent::Video {
                                 asset,
+                                duration_ms,
                                 frame,
                                 playback,
+                                speed,
+                                trim_start_ms,
+                                trim_end_ms,
                                 muted,
                                 ..
                             } => {
@@ -616,8 +620,16 @@ impl CanvasView {
                                     style: node.style.clone(),
                                     frame: *frame,
                                     playback: *playback,
+                                    speed: *speed,
                                     muted: *muted,
                                     has_asset: asset.is_some(),
+                                    can_trim: asset.is_some() && *duration_ms > 0,
+                                    is_trimmed: is_video_trimmed(
+                                        *duration_ms,
+                                        *trim_start_ms,
+                                        *trim_end_ms,
+                                    ),
+                                    is_trimming: self.trimming_video_node == Some(nid),
                                     is_previewing,
                                 }
                             }
@@ -693,7 +705,9 @@ impl CanvasView {
         let e_pick_vid = entity.clone();
         let e_vid_frame = entity.clone();
         let e_vid_playback = entity.clone();
+        let e_vid_speed = entity.clone();
         let e_vid_mute = entity.clone();
+        let e_vid_trim = entity.clone();
         let e_vid_preview = entity.clone();
         let e_lang = entity.clone();
         let e_ln = entity.clone();
@@ -785,11 +799,23 @@ impl CanvasView {
                         cx.notify();
                     });
                 }),
+                on_set_video_speed: Box::new(move |nid, speed, _window, cx| {
+                    let _ = e_vid_speed.update(cx, |view, cx| {
+                        view.store.set_video_speed(nid, speed);
+                        view.sync_edit_video_preview_settings(nid);
+                        cx.notify();
+                    });
+                }),
                 on_set_video_muted: Box::new(move |nid, muted, _window, cx| {
                     let _ = e_vid_mute.update(cx, |view, cx| {
                         view.store.set_video_muted(nid, muted);
                         view.sync_edit_video_preview_settings(nid);
                         cx.notify();
+                    });
+                }),
+                on_toggle_video_trim: Box::new(move |nid, _window, cx| {
+                    let _ = e_vid_trim.update(cx, |view, cx| {
+                        view.toggle_video_trim_bar(nid, cx);
                     });
                 }),
                 on_toggle_video_preview: Box::new(move |nid, _window, cx| {
@@ -858,6 +884,114 @@ impl CanvasView {
                 on_play_from_here: Box::new(move |window, cx| {
                     let _ = e_play.update(cx, |view, cx| {
                         view.on_play_from_selected(&PlayFromSelected, window, cx);
+                    });
+                }),
+            },
+        ))
+    }
+
+    pub(super) fn build_video_trim_bar(
+        &self,
+        cam: Camera,
+        viewport: Size2,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let nid = self.trimming_video_node?;
+        if self.play.is_some()
+            || self.inline_edit.is_some()
+            || self.active_menu.is_some()
+            || self.is_dragging_selection()
+            || self.is_resizing()
+        {
+            return None;
+        }
+        // Only remain visible while this single video card is actively selected.
+        if self.editor.selected.as_slice() != [Selectable::Node(nid)] {
+            return None;
+        }
+        let board = self.store.board();
+        let node = board.node(nid)?;
+        let NodeContent::Video {
+            asset: Some(_),
+            duration_ms,
+            trim_start_ms,
+            trim_end_ms,
+            ..
+        } = &node.content
+        else {
+            return None;
+        };
+        if *duration_ms == 0 {
+            return None;
+        }
+        let world_bounds = *self.node_rects_cache.get(&nid)?;
+        let target_screen = cam.world_rect_to_screen(world_bounds);
+
+        let (start_ms, end_ms) = if let Some(drag) = &self.video_trim_drag
+            && drag.node_id == nid
+        {
+            (drag.cur_start_ms, drag.cur_end_ms)
+        } else {
+            effective_video_trim_range(*duration_ms, *trim_start_ms, *trim_end_ms)
+        };
+        let is_trimmed = start_ms > 0 || end_ms < *duration_ms;
+
+        let (is_previewing, playhead_ms) = match &self.edit_video_preview {
+            Some(v) if v.node_id == nid && !v.player.is_paused() && !v.player.has_ended() => {
+                (true, Some(v.player.current_time_ms()))
+            }
+            _ => (false, None),
+        };
+
+        let entity = cx.entity().downgrade();
+        let e_drag = entity.clone();
+        let e_preview = entity.clone();
+        let e_reset = entity.clone();
+        let e_done = entity;
+        let ui_lang = current_lang(cx);
+
+        Some(render_video_trim_bar(
+            target_screen,
+            viewport,
+            *duration_ms,
+            start_ms,
+            end_ms,
+            playhead_ms,
+            is_previewing,
+            is_trimmed,
+            self.video_trim_track_bounds.clone(),
+            &self.ui_theme,
+            ui_lang,
+            VideoTrimBarCallbacks {
+                on_start_drag: Box::new(move |handle, px_x, _window, cx| {
+                    let _ = e_drag.update(cx, |view, cx| {
+                        view.start_video_trim_drag(nid, handle, px_x, cx);
+                    });
+                }),
+                on_toggle_preview: Box::new(move |_window, cx| {
+                    let _ = e_preview.update(cx, |view, cx| {
+                        view.toggle_edit_video_preview(nid, cx);
+                    });
+                }),
+                on_reset: Box::new(move |_window, cx| {
+                    let _ = e_reset.update(cx, |view, cx| {
+                        view.store.set_video_trim(nid, 0, 0);
+                        view.sync_edit_video_preview_settings(nid);
+                        if view
+                            .edit_video_preview
+                            .as_ref()
+                            .is_some_and(|v| v.node_id == nid && v.player.is_paused())
+                        {
+                            view.scrub_edit_video_to_ms(nid, 0);
+                        }
+                        view.refresh_video_poster_async(nid, cx);
+                        cx.notify();
+                    });
+                }),
+                on_done: Box::new(move |_window, cx| {
+                    let _ = e_done.update(cx, |view, cx| {
+                        view.close_video_trim_bar();
+                        cx.notify();
                     });
                 }),
             },
