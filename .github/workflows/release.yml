@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify Cargo.toml version matches Git tag
         id: meta
@@ -110,7 +110,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ inputs.dry_run != true }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Telluma v${{ steps.meta.outputs.version }}
