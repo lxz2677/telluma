@@ -4,6 +4,18 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.5] - 2026-12-22
+
+### 中文
+- 新增视频卡片「倍速播放」：浮动工具栏一键切换 `1× / 1.25× / 1.5× / 2×`，编辑态原地预览、演示播放态与单文件离线 HTML 导出全面 1:1 同步，让网页操作与演示录屏节奏更利落
+- 新增视频卡片「无损掐头去尾（Trim）」：点击浮动工具栏裁切按钮可在卡片下方展开极简双滑块裁切条，支持拖动起止点实时预览画面、播放头跟随、一键还原与单步 `⌘Z` 撤销；后台自动按裁切后 95% 末帧更新封面，不修改原视频文件且支持播放态首帧预取与离线 HTML 精确起止/循环
+- 升级内置 MCP 服务端与创作节奏引导：`list_templates` 新增 `video_speeds`，`create_board` / `inspect_board` / `edit_board` 全面支持视频卡 `speed`、`trim_start_ms` 与 `trim_end_ms`，并在 `steps` 协议说明中补充「单步 10–20 秒 + 先逐卡推演、再多卡重访合框」的镜头节奏建议
+
+### English
+- Added **Video Card Playback Speed** presets: cycle `1× / 1.25× / 1.5× / 2×` from the floating toolbar with live in-place preview, native macOS `AVFoundation` playback rate control, and 1:1 offline HTML `playbackRate` export
+- Added **Non-Destructive Video Trimming (Start / End)**: open a minimalist dual-handle trim bar below any video card with live frame scrubbing, playhead tracking, one-click reset, atomic `⌘Z` undo, background 95% trimmed end-frame poster refresh, trimmed start-frame pre-decode on step reveal, and exact single-file HTML start/end/loop playback
+- Enhanced built-in MCP server & pacing guidance: exposed `video_speeds` in `list_templates`, added `speed`, `trim_start_ms`, and `trim_end_ms` across `create_board` / `inspect_board` / `edit_board`, and added concise 10–20s per-step and reveal-individually-then-revisit camera pacing guidance to `steps` schemas
+
 ## [0.2.4] - 2026-12-22
 
 ### 中文
