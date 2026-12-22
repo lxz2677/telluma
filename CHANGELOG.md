@@ -4,6 +4,20 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.4] - 2026-12-22
+
+### 中文
+- 修复 macOS 原生全屏下打开演讲者提词窗的问题：提词窗改用非激活原生面板（`NSPanel`）并在显示前配齐录屏隐身与防并入全屏标签属性，全屏录屏或演播时按 `P` 直接悬浮在当前画面上方，不再跳到新全屏页，同时消除首帧录屏闪现风险
+- 修复提词窗打开后按 `P` 及翻页快捷键偶发失灵的问题：普通打开时不抢主画布焦点，同时初始化提词窗内部焦点，无论焦点留在主画布还是点进提词窗，`P`、方向键、`Space` 与 `Esc` 均可即时响应
+- 新增硬件镜像投屏保护：通过 macOS 原生检测识别镜像投影状态——镜像屏下开始演示时暂不自动弹出提词窗以防现场泄露讲稿，手动按 `P` 打开时给出「镜像可见」琥珀色提醒且不误改录屏隐身配置，并随全屏切换与屏幕热插拔实时同步
+- 优化离线导出 HTML 演讲者视图（`#presenter`）：在主页面或演讲者副窗中按 `P` 均可直接切换关闭副窗，并同步清除底部 HUD 高亮状态
+
+### English
+- Fixed Presenter View over macOS Native Fullscreen: opened Presenter as a non-activating `NSPanel` configured with screen-capture stealth, tabbing opt-out, and fullscreen-auxiliary flags before ordering front, so pressing `P` in fullscreen floats cleanly over the active presentation without jumping Spaces or risking a 1-frame capture flash
+- Fixed `P` and playback shortcut responsiveness in Presenter View: opening Presenter no longer steals OS key focus from the main canvas while seeding internal focus inside Presenter so `P`, arrows, `Space`, and `Esc` always respond immediately
+- Added hardware mirrored-display protection: detects mirrored projectors natively on macOS to suppress auto-opening Presenter on playback start, displays an honest amber **Mirrored** indicator when opened manually via `P` without mutating saved stealth settings, and stays live-synced across fullscreen transitions and display hot-plugs
+- Improved exported offline HTML `#presenter` parity: pressing `P` in either the main stage or `#presenter` popup now toggles/closes the presenter window cleanly and syncs the HUD state
+
 ## [0.2.3] - 2026-12-18
 
 ### 中文
