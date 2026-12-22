@@ -208,7 +208,10 @@ impl CanvasView {
         window.focus(&self.focus_handle, cx);
         let auto_open_presenter = global_settings(cx)
             .is_some_and(|s| s.read(cx).settings().playback.auto_open_presenter_if_notes);
-        if auto_open_presenter && self.store.board().has_any_notes() {
+        if auto_open_presenter
+            && self.store.board().has_any_notes()
+            && !platform::is_window_on_mirrored_display(window)
+        {
             self.open_presenter_view_with_portrait(Some(viewport.h > viewport.w), window, cx);
         }
         cx.notify();
@@ -756,9 +759,10 @@ impl CanvasView {
         if let Some(existing) = self.presenter_window {
             let still_open = existing
                 .update(cx, |presenter, win, cx| {
-                    win.activate_window();
                     if start_editing_notes {
                         presenter.enter_note_editing(win, cx);
+                    } else {
+                        platform::show_presenter_window(win, false);
                     }
                 })
                 .is_ok();
@@ -772,6 +776,7 @@ impl CanvasView {
             return;
         };
         let host_display_id = window.display(cx).map(|d| d.id());
+        let host_is_fullscreen = window.is_fullscreen();
         let vp = Self::viewport_size2(window);
         self.presenter_stage_portrait = stage_portrait_override.unwrap_or(vp.h > vp.w);
         let snapshot = self.build_presenter_snapshot();
@@ -782,6 +787,7 @@ impl CanvasView {
             let Some(handle) = open_presenter_window(
                 host_window,
                 host_display_id,
+                host_is_fullscreen,
                 snapshot,
                 player,
                 board_title,

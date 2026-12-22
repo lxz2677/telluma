@@ -2034,9 +2034,11 @@ mod tests {
         assert!(!audience_html.contains("\"step_notes\""));
         assert!(!audience_html.contains("id=\"hud-presenter\""));
         assert!(audience_html.contains("\"has_notes\":false"));
-        // Offline `#presenter` shell & file://-safe postMessage sync are still embedded for `P`.
+        // Offline `#presenter` shell & file://-safe postMessage sync (including `P` toggle close) are embedded.
         assert!(audience_html.contains("location.hash === '#presenter'"));
         assert!(audience_html.contains("telluma-presenter"));
+        assert!(audience_html.contains("presenterWin.close()"));
+        assert!(audience_html.contains("kind: 'closed'"));
 
         // 2. Opt-in (`include_notes: true`) -> speaker notes & HUD presenter trigger included.
         let speaker_html = export_board_to_html(

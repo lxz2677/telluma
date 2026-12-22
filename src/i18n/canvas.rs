@@ -1692,6 +1692,13 @@ impl Lang {
         }
     }
 
+    pub const fn presenter_mirrored_badge(self) -> &'static str {
+        match self {
+            Self::Zh => "镜像可见",
+            Self::En => "Mirrored",
+        }
+    }
+
     pub const fn presenter_current_label(self) -> &'static str {
         match self {
             Self::Zh => "当前画面",
@@ -1782,6 +1789,13 @@ impl Lang {
             (Self::Zh, false) => "录屏隐身已关闭（点击开启隐身）",
             (Self::En, true) => "Hidden from recording (click to show)",
             (Self::En, false) => "Visible in recording (click to hide)",
+        }
+    }
+
+    pub const fn tip_presenter_mirrored(self) -> &'static str {
+        match self {
+            Self::Zh => "镜像投屏中：观众可见讲稿，建议切为扩展显示",
+            Self::En => "Mirrored display: notes are visible to audience — switch to Extended Display",
         }
     }
 

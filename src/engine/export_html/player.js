@@ -552,6 +552,12 @@
         ev.preventDefault(); sendCmd('end');
       } else if (k === 'Escape') {
         ev.preventDefault(); sendCmd('escape');
+      } else if (k === 'p' || k === 'P') {
+        ev.preventDefault();
+        if (window.opener && !window.opener.closed) {
+          try { window.opener.postMessage({ type: 'telluma-presenter', kind: 'closed' }, '*'); } catch (_e) {}
+        }
+        try { window.close(); } catch (_e) {}
       } else if (k === 'r' || k === 'R') {
         ev.preventDefault(); sendCmd('video-replay');
       } else if (k === 'k' || k === 'K') {
@@ -566,6 +572,11 @@
     });
 
     window.addEventListener('resize', () => renderPresenter());
+    window.addEventListener('beforeunload', () => {
+      if (window.opener && !window.opener.closed) {
+        try { window.opener.postMessage({ type: 'telluma-presenter', kind: 'closed' }, '*'); } catch (_e) {}
+      }
+    });
 
     updateTimerUI();
     renderPresenter();
@@ -2143,8 +2154,9 @@
 
   function openOrTogglePresenter() {
     if (isPresenterOpen()) {
-      try { presenterWin.focus(); } catch (_e) {}
-      pushPresenterState();
+      try { presenterWin.close(); } catch (_e) {}
+      presenterWin = null;
+      updatePresenterBtnState();
       return;
     }
     const baseUrl = location.href.split('#')[0];
@@ -2178,7 +2190,10 @@
     if (ev.source && ev.source !== window && (!presenterWin || presenterWin.closed)) {
       presenterWin = ev.source;
     }
-    if (msg.kind === 'ready') {
+    if (msg.kind === 'closed') {
+      presenterWin = null;
+      updatePresenterBtnState();
+    } else if (msg.kind === 'ready') {
       pushPresenterState();
     } else if (msg.kind === 'cmd') {
       if (msg.cmd === 'next') doNext();

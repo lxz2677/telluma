@@ -650,6 +650,34 @@ pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool
     }
 }
 
+/// Reveal (or focus when `make_key` is `true`) a Presenter window created with `show: false`
+/// after native stealth/floating/fullscreen-auxiliary flags have been configured.
+pub fn show_presenter_window(window: &Window, make_key: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::show_presenter_window(window, make_key);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, make_key);
+    }
+}
+
+/// Returns `true` when `window` is currently displayed on a hardware-mirrored screen
+/// (e.g. a mirrored HDMI / AirPlay projector where OS capture-stealth flags cannot hide windows
+/// from the audience).
+pub fn is_window_on_mirrored_display(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::is_window_on_mirrored_display(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Smoothly resize and reposition the Presenter window on its current display when toggling
 /// between Compact (top-center near camera) and Full (centered dual-screen console) modes.
 pub fn reframe_presenter_window(
