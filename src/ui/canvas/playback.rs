@@ -757,12 +757,17 @@ impl CanvasView {
             return;
         };
         if let Some(existing) = self.presenter_window {
+            let host_is_fullscreen = window.is_fullscreen();
+            let host_display_id = window.display(cx).map(|d| d.id());
             let still_open = existing
                 .update(cx, |presenter, win, cx| {
+                    presenter.sync_host_display_state(host_is_fullscreen, host_display_id, win, cx);
                     if start_editing_notes {
-                        presenter.enter_note_editing(win, cx);
+                        if !presenter.enter_note_editing(win, cx) {
+                            win.activate_window();
+                        }
                     } else {
-                        platform::show_presenter_window(win, false);
+                        presenter.order_front_without_activating(win);
                     }
                 })
                 .is_ok();
@@ -784,6 +789,12 @@ impl CanvasView {
         let weak_self = cx.entity().downgrade();
 
         cx.defer(move |cx| {
+            let still_playing = weak_self
+                .read_with(cx, |this, _| this.play.is_some())
+                .unwrap_or(false);
+            if !still_playing {
+                return;
+            }
             let Some(handle) = open_presenter_window(
                 host_window,
                 host_display_id,
@@ -798,7 +809,8 @@ impl CanvasView {
             };
             let _ = weak_self.update(cx, |this, cx| {
                 if this.play.is_none() {
-                    let _ = handle.update(cx, |_, win, _| {
+                    let _ = handle.update(cx, |presenter, win, _| {
+                        presenter.mark_closed();
                         win.remove_window();
                     });
                     return;
@@ -813,6 +825,7 @@ impl CanvasView {
         if let Some(handle) = self.presenter_window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |presenter, win, cx| {
+                    presenter.mark_closed();
                     presenter.flush_note_editor(cx);
                     presenter.save_compact_size_if_needed(win, cx);
                     win.remove_window();
@@ -822,6 +835,32 @@ impl CanvasView {
             self.sync_autosave(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn sync_presenter_host_display_state(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.presenter_window else {
+            return;
+        };
+        let host_is_fullscreen = window.is_fullscreen();
+        let host_display_id = window.display(cx).map(|d| d.id());
+        let weak_self = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if handle
+                .update(cx, |presenter, win, cx| {
+                    presenter.sync_host_display_state(host_is_fullscreen, host_display_id, win, cx);
+                })
+                .is_err()
+            {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.presenter_window = None;
+                    cx.notify();
+                });
+            }
+        });
     }
 
     pub(super) fn sync_presenter_window(&mut self, refresh_snapshot: bool, cx: &mut Context<Self>) {

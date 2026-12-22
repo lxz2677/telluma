@@ -6,13 +6,14 @@
 
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
 use core_graphics::display::{CGDirectDisplayID, CGDisplay};
 use gpui::{Hsla, Rgba, Window};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, Message, msg_send};
 use objc2_app_kit::{
     NSApplication, NSColor, NSColorSpace, NSCursor, NSEvent, NSFloatingWindowLevel, NSImage,
@@ -21,7 +22,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
 use objc2_foundation::{
-    NSData, NSLocale, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
+    NSData, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
+    NSString,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -213,20 +215,69 @@ pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool
     });
 }
 
-/// Reveal (or bring to key focus) a Presenter window opened with `show: false` after all native
-/// attributes (`NSWindowSharingNone`, `FullScreenAuxiliary`, `NSWindowTabbingMode::Disallowed`)
-/// have been configured.
-pub fn show_presenter_window(window: &Window, make_key: bool) {
+/// RAII guard for a macOS `NSApplicationDidChangeScreenParametersNotification` observer.
+/// Automatically unregisters the observer on drop (no leaked notification tokens).
+pub struct ScreenParametersObserver {
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Drop for ScreenParametersObserver {
+    fn drop(&mut self) {
+        let center = NSNotificationCenter::defaultCenter();
+        let observer: &AnyObject = unsafe { &*(Retained::as_ptr(&self.token).cast::<AnyObject>()) };
+        unsafe {
+            center.removeObserver(observer);
+        }
+    }
+}
+
+/// Subscribe to `NSApplicationDidChangeScreenParametersNotification` (fired on display plug/unplug
+/// and Mirror ⇄ Extended toggles in macOS System Settings). Unsubscribes automatically on drop.
+pub fn observe_screen_parameters(
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> ScreenParametersObserver {
+    let center = NSNotificationCenter::defaultCenter();
+    let name = NSString::from_str("NSApplicationDidChangeScreenParametersNotification");
+    let queue = NSOperationQueue::mainQueue();
+    let block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
+        on_change();
+    });
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            Some(&queue),
+            &block,
+        )
+    };
+    ScreenParametersObserver { token }
+}
+
+/// Defer `orderFront(None)` for a non-activating Presenter panel to the next AppKit main-runloop
+/// turn (matching `defer_set_window_frame`) so GPUI finishes `open_window` root setup, initial
+/// draw, and releases all `App` borrows before AppKit displays the window.
+///
+/// Skips ordering front if `closed` was set before the deferred block executes.
+pub fn order_front_presenter_window_deferred(window: &Window, closed: Arc<AtomicBool>) {
     let Some((ns_view, ns_window)) = ns_view_and_window_from_gpui(window) else {
         return;
     };
-    if !ns_window.isVisible() {
-        ns_view.setNeedsDisplay(true);
-    }
-    if make_key {
-        ns_window.makeKeyAndOrderFront(None);
-    } else {
-        ns_window.orderFront(None);
+    struct MainThreadPanel(Retained<NSView>, Retained<NSWindow>);
+    unsafe impl Send for MainThreadPanel {}
+    unsafe impl Sync for MainThreadPanel {}
+
+    let panel = MainThreadPanel(ns_view, ns_window);
+    let block = RcBlock::new(move || {
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !panel.1.isVisible() {
+            panel.0.setNeedsDisplay(true);
+        }
+        panel.1.orderFront(None);
+    });
+    unsafe {
+        NSOperationQueue::mainQueue().addOperationWithBlock(&block);
     }
 }
 

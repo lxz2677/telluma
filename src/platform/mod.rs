@@ -12,6 +12,7 @@
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gpui::{Hsla, RenderImage, Window};
 
@@ -650,16 +651,48 @@ pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool
     }
 }
 
-/// Reveal (or focus when `make_key` is `true`) a Presenter window created with `show: false`
+/// Whether the active platform opens the Presenter window with `show: false` and reveals it
 /// after native stealth/floating/fullscreen-auxiliary flags have been configured.
-pub fn show_presenter_window(window: &Window, make_key: bool) {
+pub const fn presenter_window_defers_show() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Defer ordering the Presenter panel front without activating it, skipping if `closed` is set.
+/// For key-focus activation (e.g. live note editing), callers should use GPUI's native
+/// `window.activate_window()` directly.
+pub fn order_front_presenter_window_deferred(window: &Window, closed: Arc<AtomicBool>) {
     #[cfg(target_os = "macos")]
     {
-        mac::show_presenter_window(window, make_key);
+        mac::order_front_presenter_window_deferred(window, closed);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, make_key);
+        let _ = (window, closed);
+    }
+}
+
+/// RAII subscription handle for OS display configuration changes (display plug/unplug and
+/// Mirror ⇄ Extended toggles). Dropping the guard unsubscribes automatically.
+pub struct ScreenParametersObserver {
+    #[cfg(target_os = "macos")]
+    _inner: mac::ScreenParametersObserver,
+}
+
+/// Subscribe to OS screen-parameter changes (`NSApplicationDidChangeScreenParametersNotification`
+/// on macOS). The listener is unregistered automatically when the returned guard is dropped.
+pub fn observe_screen_parameters(
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> ScreenParametersObserver {
+    #[cfg(target_os = "macos")]
+    {
+        ScreenParametersObserver {
+            _inner: mac::observe_screen_parameters(on_change),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_change;
+        ScreenParametersObserver {}
     }
 }
 

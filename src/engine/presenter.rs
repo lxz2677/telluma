@@ -263,6 +263,22 @@ pub fn placement_for_compact_size(display: DisplayRect, preferred_w: f32, prefer
     Rect::new(x.round(), y.round(), w.round(), h.round())
 }
 
+/// Compute the next `stealth` setting when the user clicks the Presenter stealth button.
+///
+/// On a hardware-mirrored display (`display_mirrored == true`), OS screen-capture stealth flags
+/// cannot hide windows from the physical projector, so clicking the amber warning indicator must
+/// NOT silently flip or persist the user's `presenter_stealth` preference.
+pub const fn next_presenter_stealth_on_toggle(
+    current_stealth: bool,
+    display_mirrored: bool,
+) -> Option<bool> {
+    if display_mirrored {
+        None
+    } else {
+        Some(!current_stealth)
+    }
+}
+
 /// Cycle to the next auto-scroll speed preset (`50 → 75 → 100 → 150 → 200 → 50`).
 pub fn next_presenter_scroll_speed(current: u16) -> u16 {
     let nearest_idx = PRESENTER_SCROLL_SPEED_PRESETS
@@ -680,5 +696,16 @@ mod tests {
         let (y2, done2) = advance_presenter_scroll(-99.9, 100.0, 0.1, 100, 18);
         assert_eq!(y2, -100.0);
         assert!(done2);
+    }
+
+    #[test]
+    fn mirrored_display_blocks_stealth_toggle_without_mutating_saved_preference() {
+        // On a hardware-mirrored display, clicking the warning indicator must never flip stealth.
+        assert_eq!(next_presenter_stealth_on_toggle(true, true), None);
+        assert_eq!(next_presenter_stealth_on_toggle(false, true), None);
+
+        // Once back on a non-mirrored display, the original stealth preference toggles cleanly.
+        assert_eq!(next_presenter_stealth_on_toggle(true, false), Some(false));
+        assert_eq!(next_presenter_stealth_on_toggle(false, false), Some(true));
     }
 }
