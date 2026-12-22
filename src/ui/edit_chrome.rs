@@ -148,6 +148,9 @@ pub fn render_tool_strip(
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
         })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
         // Group 1: Select (V)
         .child(tool_btn(
             "tool-select",
@@ -402,6 +405,9 @@ pub fn render_popup_menu(
         })
         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
         });
 
     for entry in entries {
@@ -628,8 +634,16 @@ pub fn render_floating_toolbar(
     cb: ToolbarCallbacks,
 ) -> AnyElement {
     let narrow_viewport = viewport.w < 600.0;
-    let wraps_two_rows =
-        narrow_viewport && matches!(kind, FloatingToolbarKind::SingleText { .. });
+    let wraps_two_rows = narrow_viewport
+        && matches!(
+            &kind,
+            FloatingToolbarKind::SingleText { .. }
+                | FloatingToolbarKind::SingleVideo {
+                    frame: VideoFrame::Card | VideoFrame::Window,
+                    has_asset: true,
+                    ..
+                }
+        );
     let toolbar_h = if wraps_two_rows { 58.0_f32 } else { 30.0_f32 };
     let min_top = if narrow_viewport { 84.0_f32 } else { 60.0_f32 };
     let clearance = port_clearance_px.max(10.0);
@@ -854,6 +868,9 @@ pub fn render_floating_toolbar(
         .items_center()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
         })
         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
@@ -1538,6 +1555,7 @@ pub struct VideoTrimBarCallbacks {
 pub fn render_video_trim_bar(
     target_screen_rect: Rect,
     viewport: Size2,
+    notes_open: bool,
     duration_ms: u32,
     start_ms: u32,
     end_ms: u32,
@@ -1558,11 +1576,14 @@ pub fn render_video_trim_bar(
 
     let bar_h = 40.0_f32;
     let gap_below = 12.0_f32;
-    let bottom_limit = (viewport.h - bar_h - 14.0).max(12.0);
+    let narrow_viewport = viewport.w < 600.0;
+    let min_top = if narrow_viewport { 84.0_f32 } else { 60.0_f32 };
+    let bottom_inset = if notes_open { 176.0_f32 } else { 14.0_f32 };
+    let bottom_limit = (viewport.h - bar_h - bottom_inset).max(min_top);
     let top = if target_screen_rect.bottom() + gap_below <= bottom_limit {
-        target_screen_rect.bottom() + gap_below
+        (target_screen_rect.bottom() + gap_below).max(min_top)
     } else {
-        (target_screen_rect.y - bar_h - 54.0).clamp(12.0, bottom_limit)
+        (target_screen_rect.y - bar_h - 54.0).clamp(min_top, bottom_limit)
     };
 
     let narrow = viewport.w < 460.0;
@@ -1574,8 +1595,16 @@ pub fn render_video_trim_bar(
     let start_frac = (start_ms as f32 / dur).clamp(0.0, 1.0);
     let end_frac = (end_ms as f32 / dur).clamp(start_frac, 1.0);
 
-    let start_x = start_frac * usable_w;
-    let end_x = (end_frac * usable_w).max(start_x + 4.0).min(usable_w);
+    // Keep Start and End 10px handles visually separable even on very short tail-trimmed spans.
+    let raw_start_x = start_frac * usable_w;
+    let raw_end_x = end_frac * usable_w;
+    let (start_x, end_x) = if raw_end_x - raw_start_x < handle_w {
+        let clamped_start = raw_start_x.min((usable_w - handle_w).max(0.0));
+        let clamped_end = (clamped_start + handle_w).min(usable_w);
+        (clamped_start, clamped_end)
+    } else {
+        (raw_start_x, raw_end_x.min(usable_w))
+    };
     let active_left = start_x + handle_w * 0.5;
     let active_w = (end_x - start_x).max(2.0);
 
@@ -1744,6 +1773,9 @@ pub fn render_video_trim_bar(
         .border_color(ui.border)
         .shadow(panel_shadows)
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
         })
         .child(

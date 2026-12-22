@@ -365,8 +365,12 @@ struct VideoTrimDragState {
     node_id: NodeId,
     handle: VideoTrimHandle,
     duration_ms: u32,
+    orig_stored_start_ms: u32,
+    orig_stored_end_ms: u32,
     cur_start_ms: u32,
     cur_end_ms: u32,
+    grab_offset_x: f32,
+    moved: bool,
     last_scrub_at: f64,
 }
 
@@ -534,6 +538,8 @@ pub struct CanvasView {
     video_trim_track_bounds: Rc<RefCell<(f32, f32)>>,
     /// Active drag state when dragging a trim start/end handle.
     video_trim_drag: Option<VideoTrimDragState>,
+    /// Monotonic generation per video node to discard stale async trimmed-poster extractions.
+    video_poster_gen: HashMap<NodeId, u64>,
     /// Old live video frame textures queued for release via `window.drop_image` on next render pass.
     pending_drop_images: Vec<Arc<RenderImage>>,
     /// Unique per-window scope ID for cached video temp filenames (`telluma-video-<pid>-w<scope>-<hash>.<ext>`).
@@ -641,6 +647,7 @@ impl CanvasView {
             trimming_video_node: None,
             video_trim_track_bounds: Rc::new(RefCell::new((0.0, 0.0))),
             video_trim_drag: None,
+            video_poster_gen: HashMap::new(),
             pending_drop_images: Vec::new(),
             video_temp_scope: NEXT_VIDEO_TEMP_SCOPE.fetch_add(1, Ordering::Relaxed),
             video_temp_files: HashMap::new(),
@@ -1092,9 +1099,37 @@ impl CanvasView {
         }
     }
 
+    /// Close the trim bar if its target node was deleted or no longer has a trimmable video asset.
+    pub(super) fn prune_video_trim_state(&mut self) {
+        self.video_trim_drag = None;
+        if let Some(nid) = self.trimming_video_node {
+            let valid = self.store.board().node(nid).is_some_and(|n| {
+                matches!(
+                    &n.content,
+                    NodeContent::Video {
+                        asset: Some(_),
+                        duration_ms,
+                        ..
+                    } if *duration_ms > 0
+                )
+            });
+            if !valid {
+                self.close_video_trim_bar();
+            }
+        }
+    }
+
+    /// Bump all per-node video poster generations so any in-flight async poster extraction from
+    /// before an undo/redo/board-switch is discarded cleanly.
+    pub(super) fn invalidate_video_poster_generations(&mut self) {
+        for slot in self.video_poster_gen.values_mut() {
+            *slot = slot.wrapping_add(1);
+        }
+    }
+
     /// Ensure an `edit_video_preview` instance exists for `nid` (paused if newly created) and scrub
     /// its preview frame to `time_ms`.
-    pub(super) fn scrub_edit_video_to_ms(&mut self, nid: NodeId, time_ms: u32) {
+    pub(super) fn scrub_edit_video_to_ms(&mut self, nid: NodeId, time_ms: u32, exact: bool) {
         let need_create = self
             .edit_video_preview
             .as_ref()
@@ -1146,7 +1181,7 @@ impl CanvasView {
         }
         if let Some(inst) = &mut self.edit_video_preview
             && inst.node_id == nid
-            && let Some(frame) = inst.player.seek_paused_to_ms(time_ms)
+            && let Some(frame) = inst.player.seek_paused_to_ms(time_ms, exact)
         {
             let sz = frame.size(0);
             inst.frame_w = sz.width.0.max(1) as u32;
@@ -1165,34 +1200,55 @@ impl CanvasView {
         pointer_x: f32,
         cx: &mut Context<Self>,
     ) {
-        let Some((duration_ms, start_ms, end_ms)) = self.store.board().node(nid).and_then(|n| {
-            let NodeContent::Video {
-                duration_ms,
-                trim_start_ms,
-                trim_end_ms,
-                ..
-            } = &n.content
-            else {
-                return None;
-            };
-            if *duration_ms == 0 {
-                return None;
-            }
-            let (s, e) = effective_video_trim_range(*duration_ms, *trim_start_ms, *trim_end_ms);
-            Some((*duration_ms, s, e))
-        }) else {
+        let Some((duration_ms, orig_stored_start_ms, orig_stored_end_ms, start_ms, end_ms)) =
+            self.store.board().node(nid).and_then(|n| {
+                let NodeContent::Video {
+                    duration_ms,
+                    trim_start_ms,
+                    trim_end_ms,
+                    ..
+                } = &n.content
+                else {
+                    return None;
+                };
+                if *duration_ms == 0 {
+                    return None;
+                }
+                let (ns, ne) = normalize_video_trim(*duration_ms, *trim_start_ms, *trim_end_ms);
+                let (s, e) = effective_video_trim_range(*duration_ms, *trim_start_ms, *trim_end_ms);
+                Some((*duration_ms, ns, ne, s, e))
+            })
+        else {
             return;
+        };
+        let (track_left, track_w) = *self.video_trim_track_bounds.borrow();
+        let handle_w = 10.0_f32;
+        let usable_w = (track_w - handle_w).max(20.0);
+        let dur = duration_ms.max(1) as f32;
+        let handle_frac = match handle {
+            VideoTrimHandle::Start => (start_ms as f32 / dur).clamp(0.0, 1.0),
+            VideoTrimHandle::End => (end_ms as f32 / dur).clamp(0.0, 1.0),
+        };
+        let handle_center_x = track_left + handle_w * 0.5 + handle_frac * usable_w;
+        let grab_offset_x = if track_w > 10.0 {
+            (pointer_x - handle_center_x).clamp(-handle_w, handle_w)
+        } else {
+            0.0
         };
         let now = self.now_secs();
         self.video_trim_drag = Some(VideoTrimDragState {
             node_id: nid,
             handle,
             duration_ms,
+            orig_stored_start_ms,
+            orig_stored_end_ms,
             cur_start_ms: start_ms,
             cur_end_ms: end_ms,
+            grab_offset_x,
+            moved: false,
             last_scrub_at: now - 1.0,
         });
-        self.update_video_trim_drag(pointer_x, cx);
+        cx.notify();
     }
 
     /// Update active trim handle position from pointer screen X and throttle live scrub frames.
@@ -1208,7 +1264,8 @@ impl CanvasView {
             };
             let handle_w = 10.0_f32;
             let usable_w = (track_w - handle_w).max(20.0);
-            let frac = ((pointer_x - (track_left + handle_w * 0.5)) / usable_w).clamp(0.0, 1.0);
+            let adjusted_x = pointer_x - drag.grab_offset_x;
+            let frac = ((adjusted_x - (track_left + handle_w * 0.5)) / usable_w).clamp(0.0, 1.0);
             let raw_ms = (frac * drag.duration_ms as f32).round() as u32;
             let step = if drag.duration_ms >= 60_000 { 100 } else { 50 };
             let snapped = if raw_ms <= step / 2 {
@@ -1219,6 +1276,7 @@ impl CanvasView {
                 ((raw_ms + step / 2) / step) * step
             };
             let min_span = MIN_VIDEO_TRIM_SPAN_MS.min(drag.duration_ms);
+            let prev = (drag.cur_start_ms, drag.cur_end_ms);
             match drag.handle {
                 VideoTrimHandle::Start => {
                     drag.cur_start_ms = snapped.min(drag.cur_end_ms.saturating_sub(min_span));
@@ -1229,7 +1287,10 @@ impl CanvasView {
                         .min(drag.duration_ms);
                 }
             }
-            let should_scrub = now - drag.last_scrub_at >= 0.055;
+            if (drag.cur_start_ms, drag.cur_end_ms) != prev {
+                drag.moved = true;
+            }
+            let should_scrub = drag.moved && now - drag.last_scrub_at >= 0.055;
             let scrub = if should_scrub {
                 drag.last_scrub_at = now;
                 Some(match drag.handle {
@@ -1242,7 +1303,7 @@ impl CanvasView {
             (drag.node_id, scrub)
         };
         if let Some(ms) = scrub_ms {
-            self.scrub_edit_video_to_ms(nid, ms);
+            self.scrub_edit_video_to_ms(nid, ms, false);
         }
         cx.notify();
     }
@@ -1254,6 +1315,10 @@ impl CanvasView {
         };
         let (norm_start, norm_end) =
             normalize_video_trim(drag.duration_ms, drag.cur_start_ms, drag.cur_end_ms);
+        if norm_start == drag.orig_stored_start_ms && norm_end == drag.orig_stored_end_ms {
+            cx.notify();
+            return;
+        }
         self.store
             .set_video_trim(drag.node_id, norm_start, norm_end);
         let final_scrub_ms = match drag.handle {
@@ -1266,14 +1331,14 @@ impl CanvasView {
                 }
             }
         };
-        self.scrub_edit_video_to_ms(drag.node_id, final_scrub_ms);
+        self.scrub_edit_video_to_ms(drag.node_id, final_scrub_ms, true);
         self.sync_edit_video_preview_settings(drag.node_id);
         self.refresh_video_poster_async(drag.node_id, cx);
         cx.notify();
     }
 
     /// Extract a crisp PNG poster at 95% of the video card's trimmed range on a background thread
-    /// and apply it in-place without polluting undo history.
+    /// and apply it in-place without polluting undo history or leaking obsolete `AssetStore` entries.
     pub(super) fn refresh_video_poster_async(&mut self, nid: NodeId, cx: &mut Context<Self>) {
         let Some((asset_key, duration_ms, trim_start_ms, trim_end_ms)) =
             self.store.board().node(nid).and_then(|n| {
@@ -1295,6 +1360,11 @@ impl CanvasView {
         let Some(temp_path) = self.ensure_video_temp_file(&asset_key) else {
             return;
         };
+        let req_gen = {
+            let entry = self.video_poster_gen.entry(nid).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        };
         let target_ms = video_poster_target_ms(duration_ms, trim_start_ms, trim_end_ms);
         cx.spawn(async move |this, cx| {
             let png_res = cx
@@ -1305,6 +1375,17 @@ impl CanvasView {
                 return;
             };
             let _ = this.update(cx, |view, cx| {
+                // Verify generation AND board trim state BEFORE inserting PNG bytes into `assets`.
+                if view.video_poster_gen.get(&nid).copied() != Some(req_gen)
+                    || !view.store.video_matches_poster_request(
+                        nid,
+                        &asset_key,
+                        trim_start_ms,
+                        trim_end_ms,
+                    )
+                {
+                    return;
+                }
                 let poster_key = view.assets.insert_bytes(png_bytes, "png");
                 if view.store.update_video_poster_if_matching(
                     nid,

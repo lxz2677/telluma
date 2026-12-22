@@ -1342,6 +1342,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                     *markdown = md.clone();
                 }
                 let mut media_replaced = false;
+                let mut replaced_source_path: Option<PathBuf> = None;
                 if let Some(raw_vid) = upd.video_path.as_deref() {
                     media_replaced = true;
                     if raw_vid.trim().is_empty() {
@@ -1359,6 +1360,7 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                         *duration_ms = emb.duration_ms;
                         *trim_start_ms = 0;
                         *trim_end_ms = 0;
+                        replaced_source_path = Some(expand_tilde(raw_vid));
                         if upd.w.is_none() && was_empty {
                             video_width_override =
                                 Some(recommended_video_card_width(emb.width, emb.height).max(120.0));
@@ -1380,19 +1382,31 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                     let trim_changed = ns != *trim_start_ms || ne != *trim_end_ms;
                     *trim_start_ms = ns;
                     *trim_end_ms = ne;
-                    if trim_changed
-                        && *duration_ms > 0
-                        && let Some(asset_key) = asset.as_deref()
-                        && let Some(new_poster) = extract_trimmed_poster_from_assets(
-                            asset_key,
-                            *duration_ms,
-                            *trim_start_ms,
-                            *trim_end_ms,
-                            &mut archive.assets,
-                            &mut image_dims,
-                        )
-                    {
-                        *poster = Some(new_poster);
+                    if trim_changed && *duration_ms > 0 {
+                        let refreshed = if let Some(video_path) = replaced_source_path.as_deref() {
+                            extract_trimmed_poster_from_path(
+                                video_path,
+                                *duration_ms,
+                                *trim_start_ms,
+                                *trim_end_ms,
+                                &mut archive.assets,
+                                &mut image_dims,
+                            )
+                        } else if let Some(asset_key) = asset.as_deref() {
+                            extract_trimmed_poster_from_assets(
+                                asset_key,
+                                *duration_ms,
+                                *trim_start_ms,
+                                *trim_end_ms,
+                                &mut archive.assets,
+                                &mut image_dims,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(new_poster) = refreshed {
+                            *poster = Some(new_poster);
+                        }
                     }
                 }
             }

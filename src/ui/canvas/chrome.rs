@@ -953,6 +953,7 @@ impl CanvasView {
         Some(render_video_trim_bar(
             target_screen,
             viewport,
+            self.notes.is_some(),
             *duration_ms,
             start_ms,
             end_ms,
@@ -982,7 +983,7 @@ impl CanvasView {
                             .as_ref()
                             .is_some_and(|v| v.node_id == nid && v.player.is_paused())
                         {
-                            view.scrub_edit_video_to_ms(nid, 0);
+                            view.scrub_edit_video_to_ms(nid, 0, true);
                         }
                         view.refresh_video_poster_async(nid, cx);
                         cx.notify();

@@ -494,14 +494,14 @@ impl VideoPlayer {
         }
     }
 
-    pub fn seek_paused_to_ms(&mut self, time_ms: u32) -> Option<Arc<RenderImage>> {
+    pub fn seek_paused_to_ms(&mut self, time_ms: u32, exact: bool) -> Option<Arc<RenderImage>> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.seek_paused_to_ms(time_ms)
+            self.inner.seek_paused_to_ms(time_ms, exact)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = time_ms;
+            let _ = (time_ms, exact);
             self.paused = true;
             None
         }

@@ -732,6 +732,30 @@ impl BoardStore {
         });
     }
 
+    /// Check whether a `Video` card still matches an in-flight async poster extraction request.
+    pub fn video_matches_poster_request(
+        &self,
+        id: NodeId,
+        expected_asset: &str,
+        expected_start_ms: u32,
+        expected_end_ms: u32,
+    ) -> bool {
+        matches!(
+            self.board.node(id),
+            Some(Node {
+                content: NodeContent::Video {
+                    asset: Some(asset),
+                    trim_start_ms,
+                    trim_end_ms,
+                    ..
+                },
+                ..
+            }) if asset == expected_asset
+                && *trim_start_ms == expected_start_ms
+                && *trim_end_ms == expected_end_ms
+        )
+    }
+
     /// Update a `Video` card's derived poster asset key in-place without pushing an extra undo
     /// snapshot, only if the node's `(asset, trim_start_ms, trim_end_ms)` still match the async
     /// extraction request. Returns `true` if updated.

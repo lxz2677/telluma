@@ -6,6 +6,7 @@ impl CanvasView {
     /// Flush any unsaved edits before closing the window (or discard untouched untitled drafts).
     pub fn flush_before_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_video_trim_bar();
+        self.video_poster_gen.clear();
         self.stop_edit_video_preview();
         self.stop_all_play_videos();
         platform::set_cursor_always_hidden(false);
@@ -73,6 +74,7 @@ impl CanvasView {
                     self.exit_play_mode(window, cx);
                 }
                 self.close_video_trim_bar();
+                self.invalidate_video_poster_generations();
                 self.stop_edit_video_preview();
                 self.active_menu = None;
                 self.snap_guides.clear();
@@ -315,6 +317,7 @@ impl CanvasView {
             self.exit_play_mode(window, cx);
         }
         self.close_video_trim_bar();
+        self.video_poster_gen.clear();
         self.stop_edit_video_preview();
         self.clear_video_temp_files();
         self.inline_edit = None;
@@ -648,6 +651,7 @@ impl CanvasView {
     pub(super) fn sync_decoded_images(&mut self, cx: &App) -> bool {
         let mut needs_resync = false;
         let svg_renderer = cx.svg_renderer();
+        let mut active_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         for node in &self.store.board().nodes {
             let media_key = match &node.content {
                 NodeContent::Image {
@@ -658,6 +662,9 @@ impl CanvasView {
                 } => Some(key),
                 _ => None,
             };
+            if let Some(key) = media_key {
+                active_keys.insert(key.clone());
+            }
             if let Some(key) = media_key
                 && !self.decoded_images.contains_key(key)
                 && let Some(bytes) = self.assets.get(key)
@@ -693,6 +700,19 @@ impl CanvasView {
                         },
                     );
                 }
+            }
+        }
+        // Evict decoded GPU textures no longer referenced by the active board (e.g. superseded
+        // trimmed video posters) so repeated trim adjustments never leak GPU/RAM textures.
+        let stale_keys: Vec<String> = self
+            .decoded_images
+            .keys()
+            .filter(|k| !active_keys.contains(*k))
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            if let Some(evicted) = self.decoded_images.remove(&key) {
+                self.pending_drop_images.push(evicted.image);
             }
         }
         needs_resync
@@ -1097,6 +1117,7 @@ impl CanvasView {
                             if view.trimming_video_node == Some(nid) {
                                 view.close_video_trim_bar();
                             }
+                            view.invalidate_video_poster_generations();
                             if view
                                 .edit_video_preview
                                 .as_ref()
@@ -1313,6 +1334,7 @@ impl CanvasView {
                             if view.trimming_video_node == Some(node_id) {
                                 view.close_video_trim_bar();
                             }
+                            view.invalidate_video_poster_generations();
                             if view
                                 .edit_video_preview
                                 .as_ref()

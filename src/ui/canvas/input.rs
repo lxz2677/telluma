@@ -109,6 +109,8 @@ impl CanvasView {
 
     pub(super) fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_edit_video_preview();
+        self.video_trim_drag = None;
+        self.invalidate_video_poster_generations();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.undo() {
@@ -117,6 +119,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.prune_video_trim_state();
+            self.sync_decoded_images(cx);
             self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_undone(), cx);
@@ -125,6 +129,8 @@ impl CanvasView {
 
     pub(super) fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_edit_video_preview();
+        self.video_trim_drag = None;
+        self.invalidate_video_poster_generations();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.redo() {
@@ -133,6 +139,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.prune_video_trim_state();
+            self.sync_decoded_images(cx);
             self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_redone(), cx);
@@ -171,6 +179,7 @@ impl CanvasView {
         }
         self.store.finish_edit();
         self.editor.clear_selection();
+        self.prune_video_trim_state();
         self.snap_guides.clear();
         cx.notify();
     }

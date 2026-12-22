@@ -733,6 +733,7 @@
         allVideoEls.push(v);
         v.addEventListener('play', () => {
           v.dataset.trimEnded = '';
+          v.dataset.pendingTrimPlay = '';
           ensureVideoTrimRaf();
           updateVideoHud();
         });
@@ -740,7 +741,7 @@
         v.addEventListener('ended', () => {
           const trim = getVideoTrim(v);
           const playback = v.dataset.videoPlayback || 'hold';
-          if (playback === 'loop' && trim.start > 0) {
+          if (playback === 'loop') {
             v.dataset.trimEnded = '';
             try { v.currentTime = trim.start; } catch (_e) {}
             playVideoSafe(v);
@@ -754,6 +755,15 @@
           const trim = getVideoTrim(v);
           if (trim.start > 0 && v.currentTime < trim.start - 0.05) {
             try { v.currentTime = trim.start; } catch (_e) {}
+          }
+          if (v.dataset.pendingTrimPlay === '1') {
+            v.dataset.pendingTrimPlay = '';
+            const activeVideos = getActiveStepVideos();
+            if (activeVideos.includes(v)) {
+              configureVideoEl(v);
+              playVideoSafe(v);
+              updateVideoHud();
+            }
           }
           const slot = v.closest('.video-slot');
           if (slot && !slot.dataset.hasDims && v.videoWidth > 0 && v.videoHeight > 0) {
@@ -1950,12 +1960,12 @@
   let videoTrimRafId = null;
 
   function getVideoTrim(v) {
-    const start = parseFloat(v.dataset.videoTrimStart || '0');
-    const end = parseFloat(v.dataset.videoTrimEnd || '0');
-    return {
-      start: (Number.isFinite(start) && start > 0) ? start : 0,
-      end: (Number.isFinite(end) && end > 0) ? end : 0,
-    };
+    const startRaw = parseFloat(v.dataset.videoTrimStart || '0');
+    const endRaw = parseFloat(v.dataset.videoTrimEnd || '0');
+    const start = (Number.isFinite(startRaw) && startRaw > 0) ? startRaw : 0;
+    let end = (Number.isFinite(endRaw) && endRaw > 0) ? endRaw : 0;
+    if (end > 0 && end <= start) end = 0;
+    return { start, end };
   }
 
   function getVideoSpeed(v) {
@@ -1968,7 +1978,7 @@
   }
 
   function enforceVideoTrimBounds(v) {
-    if (v.paused) return;
+    if (v.paused || v.seeking) return;
     const trim = getVideoTrim(v);
     if (trim.end > 0 && v.currentTime >= trim.end - 0.03) {
       const playback = v.dataset.videoPlayback || 'hold';
@@ -2010,6 +2020,7 @@
   function pauseAllVideos(exceptSet) {
     for (const v of allVideoEls) {
       if (exceptSet && exceptSet.has(v)) continue;
+      v.dataset.pendingTrimPlay = '';
       if (!v.paused) {
         try { v.pause(); } catch (_e) {}
       }
@@ -2032,8 +2043,14 @@
   function playVideoSafe(v) {
     try {
       const trim = getVideoTrim(v);
-      if (trim.start > 0 && v.readyState >= 1 && v.currentTime < trim.start - 0.05) {
-        try { v.currentTime = trim.start; } catch (_e0) {}
+      if (trim.start > 0 && v.readyState < 1) {
+        // Defer playback until metadata is ready so Safari/Firefox never flash trimmed-out intro frames.
+        v.dataset.pendingTrimPlay = '1';
+        try { v.load(); } catch (_e0) {}
+        return;
+      }
+      if (trim.start > 0 && v.currentTime < trim.start - 0.05) {
+        try { v.currentTime = trim.start; } catch (_e1) {}
       }
       const p = v.play();
       if (p && typeof p.catch === 'function') {
@@ -2060,7 +2077,7 @@
       return;
     }
     hudVideoGroup.hidden = false;
-    const isPlaying = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !isVideoEnded(v));
+    const isPlaying = (videoLeadTimer !== null) || activeVideos.some((v) => v.dataset.pendingTrimPlay === '1' || (!v.paused && !isVideoEnded(v)));
     const isMuted = activeVideos.every((v) => v.muted);
     if (vidPlayIco && vidPauseIco) {
       vidPlayIco.style.display = isPlaying ? 'none' : 'block';
@@ -2148,10 +2165,11 @@
   function doTogglePauseVideo() {
     const activeVideos = getActiveStepVideos();
     if (activeVideos.length === 0) return;
-    const anyRunning = (videoLeadTimer !== null) || activeVideos.some((v) => !v.paused && !isVideoEnded(v));
+    const anyRunning = (videoLeadTimer !== null) || activeVideos.some((v) => v.dataset.pendingTrimPlay === '1' || (!v.paused && !isVideoEnded(v)));
     clearVideoLeadTimer();
     if (anyRunning) {
       for (const v of activeVideos) {
+        v.dataset.pendingTrimPlay = '';
         try { v.pause(); } catch (_e) {}
       }
     } else {

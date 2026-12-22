@@ -509,12 +509,19 @@ fn effective_trim_bounds_secs(dur_s: f64, trim_start_ms: u32, trim_end_ms: u32) 
     (start_s, end_s)
 }
 
+/// Maximum wall-clock seconds to keep `seek_pending` active before falling back to live `cur_s`.
+/// Prevents short trimmed clips (especially at 2× speed) from wedging past `end_s` if a main-thread
+/// hitch skips the landing window.
+const SEEK_PENDING_DEADLINE_SECS: f64 = 0.35;
+
 /// Evaluate end-of-item / trim-end detection and `seek_pending` transition cleanly.
 ///
 /// While an asynchronous `seekToTime:start` is still in flight (`seek_pending == true`), stale
-/// `currentTime` values near the end of the clip MUST NOT be misclassified as end-of-item.
+/// `currentTime` values near the end of the clip MUST NOT be misclassified as end-of-item,
+/// while `seek_elapsed_s >= SEEK_PENDING_DEADLINE_SECS` guarantees a short 2× clip can never wedge.
 fn evaluate_trim_eof_state(
     seek_pending: &mut bool,
+    seek_elapsed_s: f64,
     cur_s: f64,
     start_s: f64,
     end_s: f64,
@@ -538,8 +545,13 @@ fn evaluate_trim_eof_state(
         };
         if landed {
             *seek_pending = false;
+            return false;
         }
-        return false;
+        if seek_elapsed_s >= SEEK_PENDING_DEADLINE_SECS {
+            *seek_pending = false;
+        } else {
+            return false;
+        }
     }
     let trimmed_end = end_s < dur_s - 0.04;
     if trimmed_end {
@@ -566,6 +578,8 @@ pub struct MacVideoPlayer {
     ended: bool,
     /// Guard against asynchronous `seekToTime` reporting stale end-of-item timestamps on the next poll.
     seek_pending: bool,
+    /// Host timestamp (`CACurrentMediaTime`) when `seek_pending` was armed.
+    seek_started_host_s: f64,
 }
 
 impl MacVideoPlayer {
@@ -689,6 +703,7 @@ impl MacVideoPlayer {
                 paused: true,
                 ended: false,
                 seek_pending: false,
+                seek_started_host_s: 0.0,
             })
         })
     }
@@ -715,8 +730,9 @@ impl MacVideoPlayer {
     }
 
     /// Decode a frame at `time_ms` via `AVAssetImageGenerator` into an sRGB GPUI [`RenderImage`]
-    /// (capped to `MAX_POSTER_WIDTH`).
-    pub fn frame_at_ms(&self, time_ms: u32) -> Option<Arc<RenderImage>> {
+    /// (capped to `MAX_POSTER_WIDTH`). Pass `exact = false` during interactive trim scrubbing for
+    /// fast keyframe-friendly previews, and `exact = true` for final frame-accurate landing.
+    pub fn frame_at_ms(&self, time_ms: u32, exact: bool) -> Option<Arc<RenderImage>> {
         autoreleasepool(|_| {
             let asset: Option<Retained<AnyObject>> =
                 unsafe { msg_send![&*self.player_item, asset] };
@@ -725,10 +741,15 @@ impl MacVideoPlayer {
             let img_gen: Option<Retained<AnyObject>> =
                 unsafe { msg_send![gen_cls, assetImageGeneratorWithAsset: &*asset] };
             let img_gen = img_gen?;
+            let tol = if exact {
+                CMTime::zero()
+            } else {
+                unsafe { CMTimeMakeWithSeconds(0.15, 600) }
+            };
             unsafe {
                 let _: () = msg_send![&*img_gen, setAppliesPreferredTrackTransform: true];
-                let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: CMTime::zero()];
-                let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: CMTime::zero()];
+                let _: () = msg_send![&*img_gen, setRequestedTimeToleranceBefore: tol];
+                let _: () = msg_send![&*img_gen, setRequestedTimeToleranceAfter: tol];
             }
             let target_time = if time_ms == 0 {
                 CMTime::zero()
@@ -755,34 +776,55 @@ impl MacVideoPlayer {
         })
     }
 
-    /// Extract the effective start frame (`trim_start_ms`, or frame 0 when untrimmed) so play-mode
-    /// step reveals display the real start frame during the 200ms fade-in lead-in instead of
-    /// flashing the 95% end-frame poster.
+    /// Extract the effective start frame (`trim_start_ms`, clamped to duration) so play-mode step
+    /// reveals display the real start frame during the 200ms fade-in lead-in instead of flashing
+    /// the 95% end-frame poster.
     pub fn first_frame(&self) -> Option<Arc<RenderImage>> {
-        self.frame_at_ms(self.trim_start_ms)
+        let dur_s = self.natural_duration_secs();
+        let start_ms = if dur_s > 0.0 {
+            let (start_s, _) =
+                effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms);
+            (start_s * 1000.0).round().clamp(0.0, u32::MAX as f64) as u32
+        } else {
+            self.trim_start_ms
+        };
+        self.frame_at_ms(start_ms, true)
     }
 
     /// Pause playback, seek to `time_ms`, and return a decoded preview frame for trim scrubbing.
-    pub fn seek_paused_to_ms(&mut self, time_ms: u32) -> Option<Arc<RenderImage>> {
+    pub fn seek_paused_to_ms(&mut self, time_ms: u32, exact: bool) -> Option<Arc<RenderImage>> {
         self.paused = true;
         self.ended = false;
         self.seek_pending = false;
+        let dur_s = self.natural_duration_secs();
+        let clamped_s = if dur_s > 0.0 {
+            (time_ms as f64 / 1000.0).clamp(0.0, (dur_s - 0.02).max(0.0))
+        } else {
+            time_ms as f64 / 1000.0
+        };
         autoreleasepool(|_| unsafe {
             let _: () = msg_send![&*self.player, pause];
-            let t = CMTimeMakeWithSeconds(time_ms as f64 / 1000.0, 600);
-            let zero = CMTime::zero();
+            let t = CMTimeMakeWithSeconds(clamped_s, 600);
+            let tol = if exact {
+                CMTime::zero()
+            } else {
+                CMTimeMakeWithSeconds(0.15, 600)
+            };
             let _: () = msg_send![
                 &*self.player,
                 seekToTime: t,
-                toleranceBefore: zero,
-                toleranceAfter: zero
+                toleranceBefore: tol,
+                toleranceAfter: tol
             ];
         });
-        self.frame_at_ms(time_ms)
+        self.frame_at_ms(time_ms, exact)
     }
 
     /// Current playback head timestamp in milliseconds.
     pub fn current_time_ms(&self) -> u32 {
+        if self.seek_pending {
+            return self.trim_start_ms;
+        }
         autoreleasepool(|_| {
             let cur: CMTime = unsafe { msg_send![&*self.player_item, currentTime] };
             if cur.is_numeric() {
@@ -795,12 +837,18 @@ impl MacVideoPlayer {
         })
     }
 
-    /// Seek cleanly to the effective trim start (`trim_start_ms`, or 0) and start playback at `rate`.
+    /// Seek cleanly to the clamped effective trim start and start playback at `rate`.
     pub fn play_from_start(&mut self) {
         self.paused = false;
         self.ended = false;
         self.seek_pending = true;
-        let start_secs = self.trim_start_ms as f64 / 1000.0;
+        self.seek_started_host_s = unsafe { CACurrentMediaTime() };
+        let dur_s = self.natural_duration_secs();
+        let start_secs = if dur_s > 0.0 {
+            effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms).0
+        } else {
+            self.trim_start_ms as f64 / 1000.0
+        };
         let rate = self.rate;
         autoreleasepool(|_| unsafe {
             let zero = CMTime::zero();
@@ -809,6 +857,7 @@ impl MacVideoPlayer {
             } else {
                 zero
             };
+            let _: () = msg_send![&*self.player, pause];
             let _: () = msg_send![
                 &*self.player,
                 seekToTime: target,
@@ -958,8 +1007,10 @@ impl MacVideoPlayer {
                     let cur_s = unsafe { CMTimeGetSeconds(cur) };
                     let (start_s, end_s) =
                         effective_trim_bounds_secs(dur_s, self.trim_start_ms, self.trim_end_ms);
+                    let seek_elapsed_s = (host_time - self.seek_started_host_s).max(0.0);
                     if evaluate_trim_eof_state(
                         &mut self.seek_pending,
+                        seek_elapsed_s,
                         cur_s,
                         start_s,
                         end_s,
@@ -968,6 +1019,7 @@ impl MacVideoPlayer {
                     ) {
                         if self.looped {
                             self.seek_pending = true;
+                            self.seek_started_host_s = host_time;
                             let zero = CMTime::zero();
                             let target = if start_s > 0.0 {
                                 unsafe { CMTimeMakeWithSeconds(start_s, 600) }
@@ -976,6 +1028,7 @@ impl MacVideoPlayer {
                             };
                             let rate = self.rate;
                             unsafe {
+                                let _: () = msg_send![&*self.player, pause];
                                 let _: () = msg_send![
                                     &*self.player,
                                     seekToTime: target,
@@ -987,6 +1040,14 @@ impl MacVideoPlayer {
                         } else {
                             unsafe {
                                 let _: () = msg_send![&*self.player, pause];
+                            }
+                            // Clamp visible frame back to `end_s` if a hitch overshot the trimmed tail.
+                            if end_s < dur_s - 0.04 && cur_s > end_s + 0.02 {
+                                let end_ms =
+                                    (end_s * 1000.0).round().clamp(0.0, u32::MAX as f64) as u32;
+                                if let Some(clamped_frame) = self.frame_at_ms(end_ms, true) {
+                                    frame = Some(clamped_frame);
+                                }
                             }
                             self.ended = true;
                         }
@@ -1172,34 +1233,41 @@ mod tests {
     fn evaluate_eof_state_handles_seek_pending_replay_and_loop_race() {
         let mut seek_pending = true;
         // Immediately after Replay or Loop seekToTime:0, AVPlayer may still report EOF timestamp.
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, 6.0, 0.0, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.05, 6.0, 0.0, 6.0, 6.0, 1.0));
         assert!(seek_pending, "seek_pending must stay true while cur_s is still at EOF");
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, 5.98, 0.0, 6.0, 6.0, 0.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.10, 5.98, 0.0, 6.0, 6.0, 0.0));
         assert!(seek_pending);
 
         // Once the async seek lands near start, seek_pending clears cleanly without triggering EOF.
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.02, 0.0, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.12, 0.02, 0.0, 6.0, 6.0, 1.0));
         assert!(!seek_pending);
 
         // Normal mid-clip playback does not trigger EOF.
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, 3.0, 0.0, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.5, 3.0, 0.0, 6.0, 6.0, 1.0));
 
         // Genuine end-of-item triggers EOF once seek_pending is false.
-        assert!(evaluate_trim_eof_state(&mut seek_pending, 5.995, 0.0, 6.0, 6.0, 1.0));
-        assert!(evaluate_trim_eof_state(&mut seek_pending, 5.98, 0.0, 6.0, 6.0, 0.0));
+        assert!(evaluate_trim_eof_state(&mut seek_pending, 0.5, 5.995, 0.0, 6.0, 6.0, 1.0));
+        assert!(evaluate_trim_eof_state(&mut seek_pending, 0.5, 5.98, 0.0, 6.0, 6.0, 0.0));
 
         // Trimmed end triggers EOF while AVPlayer is still actively running at >0 rate.
         let mut trimmed_seek = true;
-        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 4.5, 1.0, 4.5, 6.0, 1.5));
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 0.05, 4.5, 1.0, 4.5, 6.0, 1.5));
         assert!(trimmed_seek);
-        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 1.02, 1.0, 4.5, 6.0, 1.5));
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 0.08, 1.02, 1.0, 4.5, 6.0, 1.5));
         assert!(!trimmed_seek);
-        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 3.0, 1.0, 4.5, 6.0, 1.5));
-        assert!(evaluate_trim_eof_state(&mut trimmed_seek, 4.48, 1.0, 4.5, 6.0, 1.5));
+        assert!(!evaluate_trim_eof_state(&mut trimmed_seek, 0.2, 3.0, 1.0, 4.5, 6.0, 1.5));
+        assert!(evaluate_trim_eof_state(&mut trimmed_seek, 0.3, 4.48, 1.0, 4.5, 6.0, 1.5));
+
+        // Short 2x trimmed clip never wedges permanently if a hitch skips past the landing window.
+        let mut short_seek = true;
+        assert!(!evaluate_trim_eof_state(&mut short_seek, 0.10, 1.28, 1.0, 1.3, 6.0, 2.0));
+        assert!(short_seek);
+        assert!(evaluate_trim_eof_state(&mut short_seek, 0.40, 1.29, 1.0, 1.3, 6.0, 2.0));
+        assert!(!short_seek);
 
         // Guard against NaN / tiny durations.
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, f64::NAN, 0.0, 6.0, 6.0, 1.0));
-        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.02, 0.0, 0.02, 0.02, 0.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.5, f64::NAN, 0.0, 6.0, 6.0, 1.0));
+        assert!(!evaluate_trim_eof_state(&mut seek_pending, 0.5, 0.02, 0.0, 0.02, 0.02, 0.0));
     }
 
     #[test]
@@ -1219,7 +1287,7 @@ mod tests {
             .expect("first_frame should decode trimmed start frame");
         assert!(frame0.size(0).width.0 > 0 && frame0.size(0).height.0 > 0);
         let scrubbed = file_player
-            .seek_paused_to_ms(1200)
+            .seek_paused_to_ms(1200, false)
             .expect("seek_paused_to_ms should decode scrub preview frame");
         assert!(scrubbed.size(0).width.0 > 0 && scrubbed.size(0).height.0 > 0);
         let poster_png =

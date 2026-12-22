@@ -88,6 +88,24 @@ pub(super) fn parse_video_speed_value(val: &Value) -> Result<VideoSpeed, String>
     ))
 }
 
+pub(super) fn extract_trimmed_poster_from_path(
+    video_path: &Path,
+    duration_ms: u32,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Option<String> {
+    let target_ms = video_poster_target_ms(duration_ms, trim_start_ms, trim_end_ms);
+    let png_bytes = platform::extract_video_frame_png(video_path, target_ms).ok()?;
+    let dims = sniff_image_dimensions(&png_bytes);
+    let poster_key = assets.insert_bytes(png_bytes, "png");
+    if let Some(d) = dims {
+        image_dims.insert(poster_key.clone(), d);
+    }
+    Some(poster_key)
+}
+
 pub(super) fn extract_trimmed_poster_from_assets(
     asset_key: &str,
     duration_ms: u32,
@@ -97,28 +115,40 @@ pub(super) fn extract_trimmed_poster_from_assets(
     image_dims: &mut HashMap<String, (u32, u32)>,
 ) -> Option<String> {
     let bytes = assets.get(asset_key)?;
-    let ext = Path::new(asset_key)
+    let clean_ext: String = Path::new(asset_key)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("mp4");
+        .unwrap_or("mp4")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(8)
+        .collect();
+    let ext = if clean_ext.is_empty() {
+        "mp4"
+    } else {
+        clean_ext.as_str()
+    };
+    // Use the standard `telluma-video-` prefix so `cleanup_stale_video_temp_files()` reaps it
+    // automatically if the MCP process is forcibly terminated mid-extraction.
     let temp_path = std::env::temp_dir().join(format!(
-        "telluma-mcp-poster-{}-{}.{ext}",
+        "telluma-video-{}-mcp-{}.{ext}",
         std::process::id(),
         Uuid::new_v4()
     ));
     if fs::write(&temp_path, bytes).is_err() {
         return None;
     }
-    let target_ms = video_poster_target_ms(duration_ms, trim_start_ms, trim_end_ms);
-    let png_res = platform::extract_video_frame_png(&temp_path, target_ms);
+    let res = extract_trimmed_poster_from_path(
+        &temp_path,
+        duration_ms,
+        trim_start_ms,
+        trim_end_ms,
+        assets,
+        image_dims,
+    );
     let _ = fs::remove_file(&temp_path);
-    let png_bytes = png_res.ok()?;
-    let dims = sniff_image_dimensions(&png_bytes);
-    let poster_key = assets.insert_bytes(png_bytes, "png");
-    if let Some(d) = dims {
-        image_dims.insert(poster_key.clone(), d);
-    }
-    Some(poster_key)
+    res
 }
 
 pub(super) fn embed_image_from_path(
@@ -279,14 +309,20 @@ pub(super) fn build_node_from_input(
                 Some(v) => parse_video_speed_value(v)?,
             };
             let muted = spec.muted.unwrap_or(true);
-            let (asset, mut poster, duration_ms) = if let Some(raw_vid) = spec.video_path.as_deref()
-                && !raw_vid.trim().is_empty()
-            {
-                let emb = embed_video_from_path(raw_vid, assets, image_dims)?;
-                (Some(emb.asset_key), Some(emb.poster_key), emb.duration_ms)
-            } else {
-                (None, None, 0)
-            };
+            let (asset, mut poster, duration_ms, source_path) =
+                if let Some(raw_vid) = spec.video_path.as_deref()
+                    && !raw_vid.trim().is_empty()
+                {
+                    let emb = embed_video_from_path(raw_vid, assets, image_dims)?;
+                    (
+                        Some(emb.asset_key),
+                        Some(emb.poster_key),
+                        emb.duration_ms,
+                        Some(expand_tilde(raw_vid)),
+                    )
+                } else {
+                    (None, None, 0, None)
+                };
             let (trim_start_ms, trim_end_ms) = normalize_video_trim(
                 duration_ms,
                 spec.trim_start_ms.unwrap_or(0),
@@ -294,9 +330,9 @@ pub(super) fn build_node_from_input(
             );
             if duration_ms > 0
                 && is_video_trimmed(duration_ms, trim_start_ms, trim_end_ms)
-                && let Some(asset_key) = asset.as_deref()
-                && let Some(new_poster) = extract_trimmed_poster_from_assets(
-                    asset_key,
+                && let Some(video_path) = source_path.as_deref()
+                && let Some(new_poster) = extract_trimmed_poster_from_path(
+                    video_path,
                     duration_ms,
                     trim_start_ms,
                     trim_end_ms,

@@ -967,7 +967,7 @@ fn render_video_card_html(
         let (norm_start_ms, norm_end_ms) = if duration_ms > 0 {
             normalize_video_trim(duration_ms, trim_start_ms, trim_end_ms)
         } else {
-            (trim_start_ms, trim_end_ms)
+            (0, 0)
         };
         let has_trim = norm_start_ms > 0 || norm_end_ms > 0;
         let muted_attr = if muted { " muted" } else { "" };

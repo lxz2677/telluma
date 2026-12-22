@@ -74,7 +74,13 @@ pub(super) fn build_tools_schema() -> Value {
         "video_path": { "type": "string", "description": "仅 video 卡片有效：本地视频绝对路径（.mp4 / .mov / .m4v），自动探测尺寸、时长与 95% 末帧封面 PNG 并内嵌进 .telluma" },
         "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"], "description": "image 外框（none 默认 / window / polaroid）或 video 外框（seamless 无框融底默认 / card 圆角卡片 / window macOS 顶栏窗口）" },
         "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效：播放模式（hold 播完定格末帧默认 / loop 停留期间无缝循环）" },
-        "speed": { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"], "description": "仅 video 卡片有效：播放倍速预设（默认 1x；也兼容数值 1 / 1.25 / 1.5 / 2）" },
+        "speed": {
+            "oneOf": [
+                { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"] },
+                { "type": "number", "enum": [1, 1.25, 1.5, 2] }
+            ],
+            "description": "仅 video 卡片有效：播放倍速预设（默认 1x，支持字符串 1x/1.25x/1.5x/2x 或数值 1/1.25/1.5/2）"
+        },
         "trim_start_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损掐头起播时间（毫秒，默认 0）" },
         "trim_end_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损去尾结束时间（毫秒，0 表示播到原视频结尾）" },
         "muted": { "type": "boolean", "description": "仅 video 卡片有效：是否静音播放（默认 true）" },
@@ -106,7 +112,13 @@ pub(super) fn build_tools_schema() -> Value {
         "video_path": { "type": "string", "description": "仅 video 卡片有效：替换内嵌本地视频路径（.mp4/.mov/.m4v，传空字符串清空视频与封面）" },
         "frame": { "type": "string", "enum": ["none", "window", "polaroid", "seamless", "card"] },
         "playback": { "type": "string", "enum": ["hold", "loop"], "description": "仅 video 卡片有效" },
-        "speed": { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"], "description": "仅 video 卡片有效：播放倍速预设（1x / 1.25x / 1.5x / 2x）" },
+        "speed": {
+            "oneOf": [
+                { "type": "string", "enum": ["1x", "1.25x", "1.5x", "2x"] },
+                { "type": "number", "enum": [1, 1.25, 1.5, 2] }
+            ],
+            "description": "仅 video 卡片有效：播放倍速预设（1x/1.25x/1.5x/2x 或数值 1/1.25/1.5/2）"
+        },
         "trim_start_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损掐头起播时间（毫秒，0 还原开头）" },
         "trim_end_ms": { "type": "integer", "minimum": 0, "description": "仅 video 卡片有效：无损去尾结束时间（毫秒，0 还原结尾）" },
         "muted": { "type": "boolean", "description": "仅 video 卡片有效" },
