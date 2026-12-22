@@ -65,9 +65,9 @@ pub use presenter::{
     VIRTUAL_PORTRAIT_PREVIEW_H, VIRTUAL_PORTRAIT_PREVIEW_W, VIRTUAL_PREVIEW_H, VIRTUAL_PREVIEW_W,
     advance_presenter_scroll, build_presenter_step_info, choose_initial_presenter_placement,
     compute_presenter_preview_boxes, format_presenter_scroll_speed, next_presenter_scroll_speed,
-    placement_for_compact_size, placement_for_mode_on_display, presenter_scroll_px_per_sec,
-    presenter_virtual_stage_size, preview_camera_for_player, simulated_next_player,
-    step_display_title,
+    next_presenter_stealth_on_toggle, placement_for_compact_size, placement_for_mode_on_display,
+    presenter_scroll_px_per_sec, presenter_virtual_stage_size, preview_camera_for_player,
+    simulated_next_player, step_display_title,
 };
 pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DiskFileFingerprint,

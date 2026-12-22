@@ -726,6 +726,10 @@ impl CanvasView {
             refresh_ui_theme(cx);
         });
         self._window_subs.push(appearance_sub);
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.sync_presenter_host_display_state(window, cx);
+        });
+        self._window_subs.push(bounds_sub);
     }
 
     /// Begin inline renaming the board title right inside the top titlebar.

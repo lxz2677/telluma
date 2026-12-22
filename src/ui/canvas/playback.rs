@@ -208,7 +208,10 @@ impl CanvasView {
         window.focus(&self.focus_handle, cx);
         let auto_open_presenter = global_settings(cx)
             .is_some_and(|s| s.read(cx).settings().playback.auto_open_presenter_if_notes);
-        if auto_open_presenter && self.store.board().has_any_notes() {
+        if auto_open_presenter
+            && self.store.board().has_any_notes()
+            && !platform::is_window_on_mirrored_display(window)
+        {
             self.open_presenter_view_with_portrait(Some(viewport.h > viewport.w), window, cx);
         }
         cx.notify();
@@ -754,11 +757,17 @@ impl CanvasView {
             return;
         };
         if let Some(existing) = self.presenter_window {
+            let host_is_fullscreen = window.is_fullscreen();
+            let host_display_id = window.display(cx).map(|d| d.id());
             let still_open = existing
                 .update(cx, |presenter, win, cx| {
-                    win.activate_window();
+                    presenter.sync_host_display_state(host_is_fullscreen, host_display_id, win, cx);
                     if start_editing_notes {
-                        presenter.enter_note_editing(win, cx);
+                        if !presenter.enter_note_editing(win, cx) {
+                            win.activate_window();
+                        }
+                    } else {
+                        presenter.order_front_without_activating(win);
                     }
                 })
                 .is_ok();
@@ -772,6 +781,7 @@ impl CanvasView {
             return;
         };
         let host_display_id = window.display(cx).map(|d| d.id());
+        let host_is_fullscreen = window.is_fullscreen();
         let vp = Self::viewport_size2(window);
         self.presenter_stage_portrait = stage_portrait_override.unwrap_or(vp.h > vp.w);
         let snapshot = self.build_presenter_snapshot();
@@ -779,9 +789,16 @@ impl CanvasView {
         let weak_self = cx.entity().downgrade();
 
         cx.defer(move |cx| {
+            let still_playing = weak_self
+                .read_with(cx, |this, _| this.play.is_some())
+                .unwrap_or(false);
+            if !still_playing {
+                return;
+            }
             let Some(handle) = open_presenter_window(
                 host_window,
                 host_display_id,
+                host_is_fullscreen,
                 snapshot,
                 player,
                 board_title,
@@ -792,7 +809,8 @@ impl CanvasView {
             };
             let _ = weak_self.update(cx, |this, cx| {
                 if this.play.is_none() {
-                    let _ = handle.update(cx, |_, win, _| {
+                    let _ = handle.update(cx, |presenter, win, _| {
+                        presenter.mark_closed();
                         win.remove_window();
                     });
                     return;
@@ -807,6 +825,7 @@ impl CanvasView {
         if let Some(handle) = self.presenter_window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |presenter, win, cx| {
+                    presenter.mark_closed();
                     presenter.flush_note_editor(cx);
                     presenter.save_compact_size_if_needed(win, cx);
                     win.remove_window();
@@ -816,6 +835,32 @@ impl CanvasView {
             self.sync_autosave(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn sync_presenter_host_display_state(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.presenter_window else {
+            return;
+        };
+        let host_is_fullscreen = window.is_fullscreen();
+        let host_display_id = window.display(cx).map(|d| d.id());
+        let weak_self = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            if handle
+                .update(cx, |presenter, win, cx| {
+                    presenter.sync_host_display_state(host_is_fullscreen, host_display_id, win, cx);
+                })
+                .is_err()
+            {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.presenter_window = None;
+                    cx.notify();
+                });
+            }
+        });
     }
 
     pub(super) fn sync_presenter_window(&mut self, refresh_snapshot: bool, cx: &mut Context<Self>) {

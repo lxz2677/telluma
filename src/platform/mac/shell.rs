@@ -6,20 +6,24 @@
 
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
+use core_graphics::display::{CGDirectDisplayID, CGDisplay};
 use gpui::{Hsla, Rgba, Window};
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, MainThreadMarker, Message, msg_send};
 use objc2_app_kit::{
     NSApplication, NSColor, NSColorSpace, NSCursor, NSEvent, NSFloatingWindowLevel, NSImage,
     NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWindowStyleMask,
+    NSWindowSharingType, NSWindowStyleMask, NSWindowTabbingMode,
 };
 use objc2_core_foundation::{CGFloat, CGPoint as OCGPoint, CGRect as OCGRect, CGSize as OCGSize};
 use objc2_foundation::{
-    NSData, NSLocale, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
+    NSData, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue,
+    NSString,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -29,13 +33,35 @@ use crate::platform::render_app_icon_png;
 /// Tracks balanced `NSCursor::hide()` / `NSCursor::unhide()` state for "播放时始终隐藏鼠标".
 static CURSOR_ALWAYS_HIDDEN: AtomicBool = AtomicBool::new(false);
 
-fn ns_window_from_gpui(window: &Window) -> Option<Retained<NSWindow>> {
+fn ns_view_and_window_from_gpui(window: &Window) -> Option<(Retained<NSView>, Retained<NSWindow>)> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         return None;
     };
-    let ns_view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
-    ns_view.window()
+    let ns_view_ref: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
+    let ns_window = ns_view_ref.window()?;
+    let ns_view = ns_view_ref.retain();
+    Some((ns_view, ns_window))
+}
+
+fn ns_window_from_gpui(window: &Window) -> Option<Retained<NSWindow>> {
+    ns_view_and_window_from_gpui(window).map(|(_, w)| w)
+}
+
+fn display_id_for_nsscreen(screen: &NSScreen) -> Option<CGDirectDisplayID> {
+    unsafe {
+        let desc: *mut AnyObject = msg_send![screen, deviceDescription];
+        if desc.is_null() {
+            return None;
+        }
+        let key = NSString::from_str("NSScreenNumber");
+        let num: *mut AnyObject = msg_send![desc, objectForKey: &*key];
+        if num.is_null() {
+            return None;
+        }
+        let id: usize = msg_send![num, unsignedIntegerValue];
+        Some(id as CGDirectDisplayID)
+    }
 }
 
 /// Defer `setFrame` to the next AppKit main-runloop turn (matching `gpui_macos`'s own `resize`)
@@ -158,8 +184,13 @@ pub fn resize_window_to_max_9_16(window: &Window) -> Option<(u32, u32)> {
     resize_window_to_max_aspect(window, 9, 16)
 }
 
-/// Apply native macOS screen-capture stealth (`NSWindowSharingNone`) and floating window level
-/// to the independent Presenter window.
+/// Apply native macOS screen-capture stealth (`NSWindowSharingNone`), tabbing opt-out,
+/// fullscreen Space coexistence, and floating window level to the independent Presenter window.
+///
+/// Designed to be called while the window is still hidden (`WindowOptions { show: false, .. }`)
+/// so `NSWindowSharingNone`, `NSWindowTabbingMode::Disallowed`, and `FullScreenAuxiliary` are all
+/// active before the first `orderFront:` — preventing macOS from tabbing/promoting the Presenter
+/// window into a separate fullscreen Space and eliminating any 1-frame screen-capture flash.
 pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool) {
     let Some(ns_window) = ns_window_from_gpui(window) else {
         return;
@@ -169,6 +200,7 @@ pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool
     } else {
         NSWindowSharingType::ReadOnly
     });
+    ns_window.setTabbingMode(NSWindowTabbingMode::Disallowed);
     ns_window.setHidesOnDeactivate(false);
     ns_window.setLevel(if floating {
         NSFloatingWindowLevel
@@ -181,6 +213,91 @@ pub fn configure_presenter_window(window: &Window, stealth: bool, floating: bool
     } else {
         NSWindowCollectionBehavior::FullScreenAuxiliary
     });
+}
+
+/// RAII guard for a macOS `NSApplicationDidChangeScreenParametersNotification` observer.
+/// Automatically unregisters the observer on drop (no leaked notification tokens).
+pub struct ScreenParametersObserver {
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Drop for ScreenParametersObserver {
+    fn drop(&mut self) {
+        let center = NSNotificationCenter::defaultCenter();
+        let observer: &AnyObject = unsafe { &*(Retained::as_ptr(&self.token).cast::<AnyObject>()) };
+        unsafe {
+            center.removeObserver(observer);
+        }
+    }
+}
+
+/// Subscribe to `NSApplicationDidChangeScreenParametersNotification` (fired on display plug/unplug
+/// and Mirror ⇄ Extended toggles in macOS System Settings). Unsubscribes automatically on drop.
+pub fn observe_screen_parameters(
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> ScreenParametersObserver {
+    let center = NSNotificationCenter::defaultCenter();
+    let name = NSString::from_str("NSApplicationDidChangeScreenParametersNotification");
+    let queue = NSOperationQueue::mainQueue();
+    let block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
+        on_change();
+    });
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            Some(&queue),
+            &block,
+        )
+    };
+    ScreenParametersObserver { token }
+}
+
+/// Defer `orderFront(None)` for a non-activating Presenter panel to the next AppKit main-runloop
+/// turn (matching `defer_set_window_frame`) so GPUI finishes `open_window` root setup, initial
+/// draw, and releases all `App` borrows before AppKit displays the window.
+///
+/// Skips ordering front if `closed` was set before the deferred block executes.
+pub fn order_front_presenter_window_deferred(window: &Window, closed: Arc<AtomicBool>) {
+    let Some((ns_view, ns_window)) = ns_view_and_window_from_gpui(window) else {
+        return;
+    };
+    struct MainThreadPanel(Retained<NSView>, Retained<NSWindow>);
+    unsafe impl Send for MainThreadPanel {}
+    unsafe impl Sync for MainThreadPanel {}
+
+    let panel = MainThreadPanel(ns_view, ns_window);
+    let block = RcBlock::new(move || {
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !panel.1.isVisible() {
+            panel.0.setNeedsDisplay(true);
+        }
+        panel.1.orderFront(None);
+    });
+    unsafe {
+        NSOperationQueue::mainQueue().addOperationWithBlock(&block);
+    }
+}
+
+/// Returns `true` when `window`'s current macOS display is part of a hardware mirror set
+/// (e.g. a mirrored HDMI / AirPlay projector where `NSWindowSharingNone` cannot hide windows
+/// from the audience).
+pub fn is_window_on_mirrored_display(window: &Window) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let screen = ns_window_from_gpui(window)
+        .and_then(|w| w.screen())
+        .or_else(|| NSScreen::mainScreen(mtm));
+    let Some(screen) = screen else {
+        return false;
+    };
+    let Some(display_id) = display_id_for_nsscreen(&screen) else {
+        return false;
+    };
+    CGDisplay::new(display_id).is_in_mirror_set()
 }
 
 /// Resize and reposition the Presenter window on its current `NSScreen.visibleFrame` when toggling
@@ -382,6 +499,11 @@ mod tests {
             system_accent_color().expect("macOS NSColor.controlAccentColor should resolve");
         assert!(accent.h.is_finite() && accent.s.is_finite() && accent.l.is_finite());
         assert!(accent.a > 0.9);
+    }
+
+    #[test]
+    fn queries_core_graphics_mirror_state_without_error() {
+        let _mirrored = CGDisplay::main().is_in_mirror_set();
     }
 
     #[test]

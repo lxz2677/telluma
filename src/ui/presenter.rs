@@ -8,14 +8,15 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, RenderImage, ScrollHandle, StyleRefinement, Subscription, Task,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, DisplayId, Entity, FocusHandle,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollHandle, StyleRefinement, Subscription,
+    Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowHandle, WindowKind, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::engine::{
@@ -23,8 +24,8 @@ use crate::engine::{
     FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, NodePlayVisual, PRESENTER_AUTO_SCROLL_LEAD_IN_SECS,
     PlayerState, PresenterLayoutMode, PresenterTimer, Rect, Size2, advance_presenter_scroll,
     build_presenter_step_info, choose_initial_presenter_placement, compute_presenter_preview_boxes,
-    format_presenter_scroll_speed, next_presenter_scroll_speed, placement_for_compact_size,
-    preview_camera_for_player, simulated_next_player,
+    format_presenter_scroll_speed, next_presenter_scroll_speed, next_presenter_stealth_on_toggle,
+    placement_for_compact_size, preview_camera_for_player, simulated_next_player,
 };
 use crate::i18n::Lang;
 use crate::model::{
@@ -324,6 +325,11 @@ pub struct PresenterView {
     board_title: String,
     mode: PresenterLayoutMode,
     stealth: bool,
+    closed: Arc<AtomicBool>,
+    host_display_id: Option<DisplayId>,
+    host_is_fullscreen: bool,
+    display_mirrored: bool,
+    shares_host_display_fullscreen: bool,
     font_size: u16,
     ui_theme: UiTheme,
     lang: Lang,
@@ -345,15 +351,26 @@ pub struct PresenterView {
     next_preview_view: Entity<PresenterPreviewView>,
     focus_handle: FocusHandle,
     _timer_task: Task<()>,
+    _screen_params_observer: platform::ScreenParametersObserver,
+    _screen_params_task: Task<()>,
     _settings_sub: Option<Subscription>,
     _theme_sub: Option<Subscription>,
     _activation_sub: Subscription,
+    _bounds_sub: Subscription,
+}
+
+impl Drop for PresenterView {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
 }
 
 impl PresenterView {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host_window: WindowHandle<CanvasView>,
+        host_display_id: Option<DisplayId>,
+        host_is_fullscreen: bool,
         snapshot: Arc<PresenterBoardSnapshot>,
         player: PlayerState,
         board_title: String,
@@ -367,8 +384,16 @@ impl PresenterView {
         let ui_theme = current_ui_theme(cx);
         let lang = current_lang(cx);
         let focus_handle = cx.focus_handle();
+        let closed = Arc::new(AtomicBool::new(false));
+        let display_mirrored = platform::is_window_on_mirrored_display(window);
+        let my_display_id = window.display(cx).map(|d| d.id());
+        let shares_host_display_fullscreen = host_is_fullscreen && my_display_id == host_display_id;
 
-        platform::configure_presenter_window(window, stealth, mode.is_compact());
+        platform::configure_presenter_window(
+            window,
+            stealth,
+            mode.is_compact() || shares_host_display_fullscreen,
+        );
         window.set_native_titlebar_visibility(false);
 
         let settings_sub = global_settings(cx).map(|store| {
@@ -418,9 +443,35 @@ impl PresenterView {
             })
         });
 
-        let activation_sub = cx.observe_window_activation(window, |_, window, _| {
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 platform::set_cursor_always_hidden(false);
+            }
+            this.refresh_display_state(window, cx);
+        });
+
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.refresh_display_state(window, cx);
+        });
+
+        let (screen_tx, screen_rx) = async_channel::bounded::<()>(4);
+        let screen_params_observer = platform::observe_screen_parameters(move || {
+            let _ = screen_tx.try_send(());
+        });
+        let self_win_handle = window.window_handle();
+        let screen_params_task = cx.spawn(async move |weak, cx| {
+            while screen_rx.recv().await.is_ok() {
+                let keep_going = self_win_handle
+                    .update(cx, |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.refresh_display_state(window, cx);
+                        })
+                        .is_ok()
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
             }
         });
 
@@ -468,6 +519,11 @@ impl PresenterView {
             board_title,
             mode,
             stealth,
+            closed,
+            host_display_id,
+            host_is_fullscreen,
+            display_mirrored,
+            shares_host_display_fullscreen,
             font_size: font_size.clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE),
             ui_theme,
             lang,
@@ -489,9 +545,57 @@ impl PresenterView {
             next_preview_view,
             focus_handle,
             _timer_task: timer_task,
+            _screen_params_observer: screen_params_observer,
+            _screen_params_task: screen_params_task,
             _settings_sub: settings_sub,
             _theme_sub: theme_sub,
             _activation_sub: activation_sub,
+            _bounds_sub: bounds_sub,
+        }
+    }
+
+    /// Mark this Presenter window as closing so any pending deferred `orderFront` is skipped.
+    pub fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Reveal or raise the non-activating Presenter panel on the next runloop turn without
+    /// stealing OS key focus from the main playback window.
+    pub fn order_front_without_activating(&self, window: &Window) {
+        platform::order_front_presenter_window_deferred(window, self.closed.clone());
+    }
+
+    /// Sync host window fullscreen/display changes so floating level and Space coexistence stay
+    /// accurate when the user toggles native fullscreen or moves windows mid-presentation.
+    pub fn sync_host_display_state(
+        &mut self,
+        host_is_fullscreen: bool,
+        host_display_id: Option<DisplayId>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.host_is_fullscreen = host_is_fullscreen;
+        self.host_display_id = host_display_id;
+        self.refresh_display_state(window, cx);
+    }
+
+    fn refresh_display_state(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let mirrored = platform::is_window_on_mirrored_display(window);
+        let my_display_id = window.display(cx).map(|d| d.id());
+        let shares_fs = self.host_is_fullscreen && my_display_id == self.host_display_id;
+        let mirror_changed = self.display_mirrored != mirrored;
+        let fs_changed = self.shares_host_display_fullscreen != shares_fs;
+        if mirror_changed || fs_changed {
+            self.display_mirrored = mirrored;
+            self.shares_host_display_fullscreen = shares_fs;
+            if fs_changed {
+                platform::configure_presenter_window(
+                    window,
+                    self.stealth,
+                    self.mode.is_compact() || self.shares_host_display_fullscreen,
+                );
+            }
+            cx.notify();
         }
     }
 
@@ -522,6 +626,7 @@ impl PresenterView {
             }
         }
         self.board_title = board_title;
+        self.refresh_display_state(window, cx);
         if step_changed {
             self.reset_notes_scroll();
             if self.note_editor.is_some() {
@@ -653,17 +758,19 @@ impl PresenterView {
     }
 
     /// Enter live inline speaker-notes editing for the current playback step.
-    pub fn enter_note_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns `true` if a note editor was focused/created and the window was activated.
+    pub fn enter_note_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(step_index) = self.current_step_index() else {
-            return;
+            return false;
         };
         if let Some(editor) = &self.note_editor
             && editor.step_index == step_index
         {
             let fh = editor.field.focus_handle(cx);
             window.focus(&fh, cx);
+            window.activate_window();
             cx.notify();
-            return;
+            return true;
         }
         self.flush_note_editor(cx);
         let editor = self.create_note_editor(step_index, window, cx);
@@ -671,7 +778,9 @@ impl PresenterView {
         self.note_editor = Some(editor);
         self.auto_scroll_last_tick = None;
         window.focus(&fh, cx);
+        window.activate_window();
         cx.notify();
+        true
     }
 
     fn focus_note_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -780,6 +889,7 @@ impl PresenterView {
 
     /// Close this Presenter window cleanly and notify its host canvas so the HUD icon updates.
     pub fn close_self(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_closed();
         self.flush_note_editor(cx);
         self.note_editor = None;
         self.save_compact_size_if_needed(window, cx);
@@ -827,7 +937,11 @@ impl PresenterView {
         let compact = self.mode.is_compact();
         window.set_native_titlebar_visibility(false);
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-        platform::configure_presenter_window(window, self.stealth, compact);
+        platform::configure_presenter_window(
+            window,
+            self.stealth,
+            compact || self.shares_host_display_fullscreen,
+        );
         let (w, h) = if compact {
             let (cw, ch) = global_settings(cx)
                 .map(|s| s.read(cx).settings().playback.clamped_compact_presenter_size())
@@ -841,8 +955,18 @@ impl PresenterView {
     }
 
     fn toggle_stealth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stealth = !self.stealth;
-        platform::configure_presenter_window(window, self.stealth, self.mode.is_compact());
+        self.refresh_display_state(window, cx);
+        let Some(next_stealth) = next_presenter_stealth_on_toggle(self.stealth, self.display_mirrored)
+        else {
+            cx.notify();
+            return;
+        };
+        self.stealth = next_stealth;
+        platform::configure_presenter_window(
+            window,
+            self.stealth,
+            self.mode.is_compact() || self.shares_host_display_fullscreen,
+        );
         let stealth = self.stealth;
         if let Some(store) = global_settings(cx) {
             store.update(cx, |s, cx| {
@@ -1543,7 +1667,9 @@ impl PresenterView {
                             .child("A+"),
                     )
                     .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
-                    .child(
+                    .child({
+                        let mirrored = self.display_mirrored;
+                        let mirror_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
                         div()
                             .id("presenter-compact-stealth")
                             .w(px(24.0))
@@ -1553,10 +1679,15 @@ impl PresenterView {
                             .items_center()
                             .justify_center()
                             .cursor(CursorStyle::PointingHand)
-                            .when(stealth, |b| b.bg(ui.accent_soft_bg()))
+                            .when(mirrored, |b| b.bg(mirror_amber.opacity(0.16)))
+                            .when(!mirrored && stealth, |b| b.bg(ui.accent_soft_bg()))
                             .hover(move |s| s.bg(hover_bg))
                             .tooltip(hover_tooltip(
-                                lang.tip_presenter_stealth(stealth),
+                                if mirrored {
+                                    lang.tip_presenter_mirrored()
+                                } else {
+                                    lang.tip_presenter_stealth(stealth)
+                                },
                                 None,
                                 ui,
                             ))
@@ -1567,12 +1698,14 @@ impl PresenterView {
                                     this.toggle_stealth(window, cx);
                                 }),
                             )
-                            .child(if stealth {
+                            .child(if mirrored {
+                                icon_eye(13.5, mirror_amber)
+                            } else if stealth {
                                 icon_eye_off(13.5, ui.accent)
                             } else {
                                 icon_eye(13.5, ui.text_3)
-                            }),
-                    )
+                            })
+                    })
                     .child(
                         div()
                             .id("presenter-compact-expand")
@@ -1727,7 +1860,37 @@ impl PresenterView {
                     .child(notes_body)
                     .into_any_element()
             })
-            // 2. Hover-revealed (or edit-pinned) overlay toolbar
+            // 2. Subtle mirrored-display warning pill when toolbar is hidden
+            .when(self.display_mirrored && !show_controls, |el| {
+                let mirror_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
+                el.child(
+                    div()
+                        .id("presenter-compact-mirror-pill")
+                        .absolute()
+                        .bottom(px(8.0))
+                        .right(px(10.0))
+                        .h(px(22.0))
+                        .px(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(mirror_amber.opacity(0.14))
+                        .border_1()
+                        .border_color(mirror_amber.opacity(0.42))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .tooltip(hover_tooltip(lang.tip_presenter_mirrored(), None, ui))
+                        .child(icon_eye(11.5, mirror_amber))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(mirror_amber)
+                                .child(lang.presenter_mirrored_badge()),
+                        ),
+                )
+            })
+            // 3. Hover-revealed (or edit-pinned) overlay toolbar
             .when(show_controls, |el| el.child(toolbar))
             .into_any_element()
     }
@@ -2106,7 +2269,9 @@ impl PresenterView {
                             ),
                     )
                     // Stealth toggle pill
-                    .child(
+                    .child({
+                        let mirrored = self.display_mirrored;
+                        let mirror_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
                         div()
                             .id("presenter-full-stealth")
                             .h(px(28.0))
@@ -2117,20 +2282,28 @@ impl PresenterView {
                             .items_center()
                             .gap(px(5.0))
                             .cursor(CursorStyle::PointingHand)
-                            .bg(if stealth {
+                            .bg(if mirrored {
+                                mirror_amber.opacity(0.14)
+                            } else if stealth {
                                 ui.accent_soft_bg()
                             } else {
                                 ui.control_bg
                             })
                             .border_1()
-                            .border_color(if stealth {
+                            .border_color(if mirrored {
+                                mirror_amber.opacity(0.45)
+                            } else if stealth {
                                 ui.accent.opacity(0.36)
                             } else {
                                 ui.border
                             })
                             .hover(move |s| s.bg(hover_bg))
                             .tooltip(hover_tooltip(
-                                lang.tip_presenter_stealth(stealth),
+                                if mirrored {
+                                    lang.tip_presenter_mirrored()
+                                } else {
+                                    lang.tip_presenter_stealth(stealth)
+                                },
                                 None,
                                 ui,
                             ))
@@ -2141,7 +2314,9 @@ impl PresenterView {
                                     this.toggle_stealth(window, cx);
                                 }),
                             )
-                            .child(if stealth {
+                            .child(if mirrored {
+                                icon_eye(13.5, mirror_amber)
+                            } else if stealth {
                                 icon_eye_off(13.5, ui.accent)
                             } else {
                                 icon_eye(13.5, ui.text_2)
@@ -2150,14 +2325,22 @@ impl PresenterView {
                                 div()
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if stealth { ui.accent } else { ui.text_2 })
-                                    .child(if stealth {
+                                    .text_color(if mirrored {
+                                        mirror_amber
+                                    } else if stealth {
+                                        ui.accent
+                                    } else {
+                                        ui.text_2
+                                    })
+                                    .child(if mirrored {
+                                        lang.presenter_mirrored_badge()
+                                    } else if stealth {
                                         lang.presenter_stealth_on()
                                     } else {
                                         lang.presenter_stealth_off()
                                     }),
-                            ),
-                    )
+                            )
+                    })
                     // Compact mode switch
                     .child(
                         div()
@@ -2599,6 +2782,7 @@ impl Render for PresenterView {
 
         div()
             .id("presenter-root")
+            .key_context("Presenter")
             .size_full()
             .relative()
             .track_focus(&self.focus_handle)
@@ -2652,9 +2836,11 @@ impl Render for PresenterView {
 ///   the host playback display);
 /// - On 1 display: opens in [`PresenterLayoutMode::Compact`] anchored top-center near the camera,
 ///   floating & hidden from screen capture (`NSWindowSharingNone`).
+#[allow(clippy::too_many_arguments)]
 pub fn open_presenter_window(
     host_window: WindowHandle<CanvasView>,
     host_display_id: Option<gpui::DisplayId>,
+    host_is_fullscreen: bool,
     snapshot: Arc<PresenterBoardSnapshot>,
     player: PlayerState,
     board_title: String,
@@ -2718,6 +2904,12 @@ pub fn open_presenter_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: target_display_id,
+            // Use an NSPanel (`NonactivatingPanel`) kept hidden until native stealth,
+            // tabbing-disallowed, and fullscreen-auxiliary attributes are configured so opening
+            // Presenter over a native macOS Fullscreen Space floats right on top without jumping
+            // Spaces or promoting Presenter into a fullscreen tab/window.
+            kind: WindowKind::PopUp,
+            show: !platform::presenter_window_defers_show(),
             app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
                 title: Some(win_title.clone().into()),
@@ -2740,6 +2932,8 @@ pub fn open_presenter_window(
             let view = cx.new(|cx| {
                 PresenterView::new(
                     host_window,
+                    host_display_id,
+                    host_is_fullscreen,
                     snapshot,
                     player,
                     board_title,
@@ -2751,10 +2945,17 @@ pub fn open_presenter_window(
                     cx,
                 )
             });
+            // Always seed GPUI's internal focus inside the Presenter window so shortcuts like `P`,
+            // arrows, and `Esc` work immediately if the user clicks into Presenter, without stealing
+            // OS key focus from the main playback window unless live note editing was requested.
+            window.focus(&view.focus_handle(cx), cx);
             if start_editing_notes {
-                view.update(cx, |this, cx| {
-                    this.enter_note_editing(window, cx);
-                });
+                let entered = view.update(cx, |this, cx| this.enter_note_editing(window, cx));
+                if !entered {
+                    window.activate_window();
+                }
+            } else if platform::presenter_window_defers_show() {
+                view.read(cx).order_front_without_activating(window);
             }
             window
                 .observe_window_appearance(|_, cx| {
@@ -2764,6 +2965,7 @@ pub fn open_presenter_window(
             let view_for_close = view.clone();
             window.on_window_should_close(cx, move |win, cx| {
                 let _ = view_for_close.update(cx, |this, cx| {
+                    this.mark_closed();
                     this.flush_note_editor(cx);
                     this.note_editor = None;
                     this.save_compact_size_if_needed(win, cx);
