@@ -386,6 +386,160 @@ impl VideoPlayback {
     }
 }
 
+/// Playback speed preset for video cards (`1×`, `1.25×`, `1.5×`, `2×`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum VideoSpeed {
+    #[default]
+    #[serde(rename = "1x")]
+    X1,
+    #[serde(rename = "1.25x")]
+    X1_25,
+    #[serde(rename = "1.5x")]
+    X1_5,
+    #[serde(rename = "2x")]
+    X2,
+}
+
+impl VideoSpeed {
+    pub const ALL: [Self; 4] = [Self::X1, Self::X1_25, Self::X1_5, Self::X2];
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::X1)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X1 => "1x",
+            Self::X1_25 => "1.25x",
+            Self::X1_5 => "1.5x",
+            Self::X2 => "2x",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::X1 => "1×",
+            Self::X1_25 => "1.25×",
+            Self::X1_5 => "1.5×",
+            Self::X2 => "2×",
+        }
+    }
+
+    pub const fn rate(self) -> f32 {
+        match self {
+            Self::X1 => 1.0,
+            Self::X1_25 => 1.25,
+            Self::X1_5 => 1.5,
+            Self::X2 => 2.0,
+        }
+    }
+
+    /// Cycle through speed presets: `1× -> 1.25× -> 1.5× -> 2× -> 1×`.
+    pub const fn next_cycle(self) -> Self {
+        match self {
+            Self::X1 => Self::X1_25,
+            Self::X1_25 => Self::X1_5,
+            Self::X1_5 => Self::X2,
+            Self::X2 => Self::X1,
+        }
+    }
+
+    /// Parse from string forms like `"1.5x"`, `"1.5×"`, or `"1.5"`.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        let trimmed = raw
+            .trim()
+            .to_ascii_lowercase()
+            .trim_end_matches(['x', '×'])
+            .to_string();
+        match trimmed.as_str() {
+            "1" | "1.0" | "1.00" => Some(Self::X1),
+            "1.25" => Some(Self::X1_25),
+            "1.5" | "1.50" => Some(Self::X1_5),
+            "2" | "2.0" | "2.00" => Some(Self::X2),
+            _ => None,
+        }
+    }
+
+    /// Map a numeric rate (`1.0`, `1.25`, `1.5`, `2.0`) to its exact preset if within tolerance.
+    pub fn from_rate_exact(rate: f64) -> Option<Self> {
+        if !rate.is_finite() {
+            return None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|s| (f64::from(s.rate()) - rate).abs() < 0.01)
+    }
+}
+
+/// Minimum playable duration (ms) enforced between `trim_start_ms` and `trim_end_ms`.
+pub const MIN_VIDEO_TRIM_SPAN_MS: u32 = 200;
+
+/// Normalize `(trim_start_ms, trim_end_ms)` into canonical persisted values against `duration_ms`.
+///
+/// Convention: persisted `trim_end_ms == 0` means "untrimmed tail (play through natural end)".
+pub fn normalize_video_trim(duration_ms: u32, trim_start_ms: u32, trim_end_ms: u32) -> (u32, u32) {
+    if duration_ms == 0 {
+        return (0, 0);
+    }
+    let min_span = MIN_VIDEO_TRIM_SPAN_MS.min(duration_ms);
+    let raw_end = if trim_end_ms == 0 || trim_end_ms >= duration_ms {
+        duration_ms
+    } else {
+        trim_end_ms
+    };
+    let start = trim_start_ms.min(duration_ms.saturating_sub(min_span));
+    let end = raw_end.max(start.saturating_add(min_span)).min(duration_ms);
+    let stored_end = if end >= duration_ms { 0 } else { end };
+    (start, stored_end)
+}
+
+/// Resolve concrete `(effective_start_ms, effective_end_ms)` playback bounds in `[0, duration_ms]`.
+pub fn effective_video_trim_range(
+    duration_ms: u32,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
+) -> (u32, u32) {
+    if duration_ms == 0 {
+        return (0, 0);
+    }
+    let (start, stored_end) = normalize_video_trim(duration_ms, trim_start_ms, trim_end_ms);
+    let end = if stored_end == 0 { duration_ms } else { stored_end };
+    (start, end)
+}
+
+/// Returns `true` when a video card has an active non-default start or end trim.
+pub fn is_video_trimmed(duration_ms: u32, trim_start_ms: u32, trim_end_ms: u32) -> bool {
+    if duration_ms == 0 {
+        return false;
+    }
+    let (start, end) = effective_video_trim_range(duration_ms, trim_start_ms, trim_end_ms);
+    start > 0 || end < duration_ms
+}
+
+/// Compute the 95% settled poster timestamp (ms) inside the effective trimmed playback range.
+pub fn video_poster_target_ms(duration_ms: u32, trim_start_ms: u32, trim_end_ms: u32) -> u32 {
+    if duration_ms == 0 {
+        return 0;
+    }
+    let (start, end) = effective_video_trim_range(duration_ms, trim_start_ms, trim_end_ms);
+    let span = end.saturating_sub(start);
+    if span <= 50 {
+        return start;
+    }
+    let target = start.saturating_add(((span as f64) * 0.95).round() as u32);
+    target.min(end.saturating_sub(20).max(start))
+}
+
+/// Format a video timestamp (ms) compactly as `M:SS.d` (e.g. `0:02.5`, `1:04.0`).
+pub fn format_video_time_ms(ms: u32) -> String {
+    let tenths = ((ms as f64) / 100.0).round() as u64;
+    let total_secs = tenths / 10;
+    let dec = tenths % 10;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins}:{secs:02}.{dec}")
+}
+
 /// Cycle card micro-tilt angle for quick 1-click tactile variation: `0° -> -2.5° -> +2.5° -> 0°`.
 pub fn next_micro_tilt(deg: f32) -> f32 {
     if deg.abs() < 0.1 {
@@ -678,5 +832,42 @@ mod tests {
             serde_json::from_str::<VideoPlayback>("\"hold\"").unwrap(),
             VideoPlayback::Hold
         );
+
+        assert_eq!(VideoSpeed::default(), VideoSpeed::X1);
+        assert!(VideoSpeed::X1.is_default());
+        assert_eq!(VideoSpeed::X1.next_cycle(), VideoSpeed::X1_25);
+        assert_eq!(VideoSpeed::X1_25.next_cycle(), VideoSpeed::X1_5);
+        assert_eq!(VideoSpeed::X1_5.next_cycle(), VideoSpeed::X2);
+        assert_eq!(VideoSpeed::X2.next_cycle(), VideoSpeed::X1);
+        assert_eq!(VideoSpeed::X1_5.rate(), 1.5);
+        assert_eq!(VideoSpeed::parse_loose("1.5x"), Some(VideoSpeed::X1_5));
+        assert_eq!(VideoSpeed::parse_loose("1.25×"), Some(VideoSpeed::X1_25));
+        assert_eq!(VideoSpeed::parse_loose("2"), Some(VideoSpeed::X2));
+        assert_eq!(VideoSpeed::from_rate_exact(1.25), Some(VideoSpeed::X1_25));
+        assert_eq!(VideoSpeed::from_rate_exact(3.0), None);
+        assert_eq!(
+            serde_json::to_string(&VideoSpeed::X1_5).unwrap(),
+            "\"1.5x\""
+        );
+        assert_eq!(
+            serde_json::from_str::<VideoSpeed>("\"2x\"").unwrap(),
+            VideoSpeed::X2
+        );
+
+        // Trim normalization & helpers
+        assert_eq!(normalize_video_trim(0, 500, 1000), (0, 0));
+        assert_eq!(normalize_video_trim(10_000, 0, 0), (0, 0));
+        assert_eq!(normalize_video_trim(10_000, 0, 10_000), (0, 0));
+        assert_eq!(normalize_video_trim(10_000, 2000, 8000), (2000, 8000));
+        assert_eq!(normalize_video_trim(10_000, 9950, 9990), (9800, 0));
+        assert_eq!(normalize_video_trim(10_000, 5000, 4000), (5000, 5200));
+        assert_eq!(effective_video_trim_range(10_000, 2000, 0), (2000, 10_000));
+        assert!(!is_video_trimmed(10_000, 0, 0));
+        assert!(is_video_trimmed(10_000, 500, 0));
+        assert!(is_video_trimmed(10_000, 0, 8000));
+        assert_eq!(video_poster_target_ms(10_000, 2000, 6000), 5800);
+        assert_eq!(format_video_time_ms(0), "0:00.0");
+        assert_eq!(format_video_time_ms(2_450), "0:02.5");
+        assert_eq!(format_video_time_ms(65_000), "1:05.0");
     }
 }

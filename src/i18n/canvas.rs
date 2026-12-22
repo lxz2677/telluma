@@ -2419,6 +2419,44 @@ impl Lang {
         }
     }
 
+    pub const fn tip_video_speed(self, speed: crate::model::VideoSpeed) -> &'static str {
+        match (self, speed) {
+            (Self::Zh, crate::model::VideoSpeed::X1) => "播放速度：1×（点击切换倍速）",
+            (Self::Zh, crate::model::VideoSpeed::X1_25) => "播放速度：1.25×（点击切换倍速）",
+            (Self::Zh, crate::model::VideoSpeed::X1_5) => "播放速度：1.5×（点击切换倍速）",
+            (Self::Zh, crate::model::VideoSpeed::X2) => "播放速度：2×（点击切换倍速）",
+            (Self::En, crate::model::VideoSpeed::X1) => "Speed: 1× (click to cycle)",
+            (Self::En, crate::model::VideoSpeed::X1_25) => "Speed: 1.25× (click to cycle)",
+            (Self::En, crate::model::VideoSpeed::X1_5) => "Speed: 1.5× (click to cycle)",
+            (Self::En, crate::model::VideoSpeed::X2) => "Speed: 2× (click to cycle)",
+        }
+    }
+
+    pub const fn tip_video_trim(self, open: bool, trimmed: bool) -> &'static str {
+        match (self, open, trimmed) {
+            (Self::Zh, true, _) => "收起掐头去尾",
+            (Self::Zh, false, true) => "已裁切片段（点击调整起止点）",
+            (Self::Zh, false, false) => "掐头去尾（裁切播放片段）",
+            (Self::En, true, _) => "Close Trim Bar",
+            (Self::En, false, true) => "Trimmed Clip (click to adjust)",
+            (Self::En, false, false) => "Trim Start / End",
+        }
+    }
+
+    pub const fn tip_video_trim_reset(self) -> &'static str {
+        match self {
+            Self::Zh => "还原完整视频",
+            Self::En => "Reset Full Duration",
+        }
+    }
+
+    pub const fn tip_video_trim_done(self) -> &'static str {
+        match self {
+            Self::Zh => "完成裁切",
+            Self::En => "Done Trimming",
+        }
+    }
+
     pub const fn tip_video_preview(self, previewing: bool) -> &'static str {
         match (self, previewing) {
             (Self::Zh, true) => "停止预览视频",

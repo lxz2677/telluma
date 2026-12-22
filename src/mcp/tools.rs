@@ -361,7 +361,7 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
             { "kind": "sticky", "description": "便签卡（默认淡黄 + 轻微倾斜），适合提问/金句" },
             { "kind": "code", "description": "深色语法高亮代码卡，支持 python/typescript/javascript/rust/shell/json" },
             { "kind": "image", "description": "图片卡（支持本地 image_path 内嵌、frame: none/window/polaroid 与下方 Markdown 图注；宽图自动推荐宽尺寸）" },
-            { "kind": "video", "description": "视频动效卡（支持本地 video_path .mp4/.mov/.m4v 内嵌，自动提取 95% 末帧封面 PNG 与时长；frame: seamless 无框融底 / card / window；playback: hold 播完定格 / loop 循环；muted 默认 true；card/window 下支持可选 Markdown 图注）" },
+            { "kind": "video", "description": "视频动效卡（支持本地 video_path .mp4/.mov/.m4v 内嵌，自动提取 95% 末帧封面 PNG 与时长；frame: seamless 无框融底 / card / window；playback: hold 播完定格 / loop 循环；speed: 1x/1.25x/1.5x/2x；trim_start_ms / trim_end_ms 无损掐头去尾；muted 默认 true；card/window 下支持可选 Markdown 图注）" },
             { "kind": "stat", "description": "指标大字卡：突出一个核心数字（label 眉标 + value 超大指标 + note 可选简短说明）" },
             { "kind": "bar", "description": "极简对比条：title + items ([{ label, value, display }]) 2–6 行横向比例条自动归一化" },
             { "kind": "stamp", "description": "印章贴纸：紧凑微倾角胶囊徽章（text 短词，默认 accent 样式、-4° 倾角）" }
@@ -374,6 +374,12 @@ pub(super) fn tool_list_templates() -> Result<Value, String> {
         "video_playbacks": [
             VideoPlayback::Hold.as_str(),
             VideoPlayback::Loop.as_str(),
+        ],
+        "video_speeds": [
+            VideoSpeed::X1.as_str(),
+            VideoSpeed::X1_25.as_str(),
+            VideoSpeed::X1_5.as_str(),
+            VideoSpeed::X2.as_str(),
         ],
         "free_kinds": ["frame", "label", "ellipse"],
         "layout_modes": layouts,
@@ -446,6 +452,12 @@ pub(super) struct NodeInput {
     pub(super) frame: Option<String>,
     #[serde(default)]
     pub(super) playback: Option<VideoPlayback>,
+    #[serde(default)]
+    pub(super) speed: Option<Value>,
+    #[serde(default)]
+    pub(super) trim_start_ms: Option<u32>,
+    #[serde(default)]
+    pub(super) trim_end_ms: Option<u32>,
     #[serde(default)]
     pub(super) muted: Option<bool>,
     #[serde(default)]
@@ -782,11 +794,23 @@ pub(super) fn tool_inspect_board(args: Value) -> Result<Value, String> {
                     duration_ms,
                     frame,
                     playback,
+                    speed,
+                    trim_start_ms,
+                    trim_end_ms,
                     muted,
                     ..
                 } => {
                     obj["frame"] = json!(frame);
                     obj["playback"] = json!(playback);
+                    if !speed.is_default() || include_full_content {
+                        obj["speed"] = json!(speed);
+                    }
+                    if is_video_trimmed(*duration_ms, *trim_start_ms, *trim_end_ms)
+                        || include_full_content
+                    {
+                        obj["trim_start_ms"] = json!(trim_start_ms);
+                        obj["trim_end_ms"] = json!(trim_end_ms);
+                    }
                     obj["muted"] = json!(muted);
                     obj["duration_ms"] = json!(duration_ms);
                     obj["has_asset"] = json!(asset.is_some());
@@ -992,6 +1016,12 @@ pub(super) struct UpdateNodeInput {
     #[serde(default)]
     playback: Option<VideoPlayback>,
     #[serde(default)]
+    speed: Option<Value>,
+    #[serde(default)]
+    trim_start_ms: Option<u32>,
+    #[serde(default)]
+    trim_end_ms: Option<u32>,
+    #[serde(default)]
     muted: Option<bool>,
     #[serde(default)]
     markdown: Option<String>,
@@ -1167,11 +1197,16 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
         if upd.image_path.is_some() && !matches!(node.content, NodeContent::Image { .. }) {
             return Err(format!("节点 {} 不是 image 卡片，不能设置 image_path", upd.id));
         }
-        if (upd.video_path.is_some() || upd.playback.is_some() || upd.muted.is_some())
+        if (upd.video_path.is_some()
+            || upd.playback.is_some()
+            || upd.speed.is_some()
+            || upd.trim_start_ms.is_some()
+            || upd.trim_end_ms.is_some()
+            || upd.muted.is_some())
             && !matches!(node.content, NodeContent::Video { .. })
         {
             return Err(format!(
-                "节点 {} 不是 video 卡片，不能设置 video_path / playback / muted",
+                "节点 {} 不是 video 卡片，不能设置 video_path / playback / speed / trim / muted",
                 upd.id
             ));
         }
@@ -1285,6 +1320,9 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                 duration_ms,
                 frame,
                 playback,
+                speed,
+                trim_start_ms,
+                trim_end_ms,
                 muted,
                 markdown,
             } => {
@@ -1294,17 +1332,25 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                 if let Some(pb) = upd.playback {
                     *playback = pb;
                 }
+                if let Some(sp_val) = &upd.speed {
+                    *speed = parse_video_speed_value(sp_val)?;
+                }
                 if let Some(m) = upd.muted {
                     *muted = m;
                 }
                 if let Some(md) = &upd.markdown {
                     *markdown = md.clone();
                 }
+                let mut media_replaced = false;
+                let mut replaced_source_path: Option<PathBuf> = None;
                 if let Some(raw_vid) = upd.video_path.as_deref() {
+                    media_replaced = true;
                     if raw_vid.trim().is_empty() {
                         *asset = None;
                         *poster = None;
                         *duration_ms = 0;
+                        *trim_start_ms = 0;
+                        *trim_end_ms = 0;
                     } else {
                         let was_empty = asset.is_none();
                         let emb =
@@ -1312,9 +1358,54 @@ pub(super) fn tool_edit_board(args: Value) -> Result<Value, String> {
                         *asset = Some(emb.asset_key);
                         *poster = Some(emb.poster_key);
                         *duration_ms = emb.duration_ms;
+                        *trim_start_ms = 0;
+                        *trim_end_ms = 0;
+                        replaced_source_path = Some(expand_tilde(raw_vid));
                         if upd.w.is_none() && was_empty {
                             video_width_override =
                                 Some(recommended_video_card_width(emb.width, emb.height).max(120.0));
+                        }
+                    }
+                }
+                if upd.trim_start_ms.is_some() || upd.trim_end_ms.is_some() {
+                    let req_start = upd.trim_start_ms.unwrap_or(if media_replaced {
+                        0
+                    } else {
+                        *trim_start_ms
+                    });
+                    let req_end = upd.trim_end_ms.unwrap_or(if media_replaced {
+                        0
+                    } else {
+                        *trim_end_ms
+                    });
+                    let (ns, ne) = normalize_video_trim(*duration_ms, req_start, req_end);
+                    let trim_changed = ns != *trim_start_ms || ne != *trim_end_ms;
+                    *trim_start_ms = ns;
+                    *trim_end_ms = ne;
+                    if trim_changed && *duration_ms > 0 {
+                        let refreshed = if let Some(video_path) = replaced_source_path.as_deref() {
+                            extract_trimmed_poster_from_path(
+                                video_path,
+                                *duration_ms,
+                                *trim_start_ms,
+                                *trim_end_ms,
+                                &mut archive.assets,
+                                &mut image_dims,
+                            )
+                        } else if let Some(asset_key) = asset.as_deref() {
+                            extract_trimmed_poster_from_assets(
+                                asset_key,
+                                *duration_ms,
+                                *trim_start_ms,
+                                *trim_end_ms,
+                                &mut archive.assets,
+                                &mut image_dims,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(new_poster) = refreshed {
+                            *poster = Some(new_poster);
                         }
                     }
                 }

@@ -109,6 +109,8 @@ impl CanvasView {
 
     pub(super) fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_edit_video_preview();
+        self.video_trim_drag = None;
+        self.invalidate_video_poster_generations();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.undo() {
@@ -117,6 +119,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.prune_video_trim_state();
+            self.sync_decoded_images(cx);
             self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_undone(), cx);
@@ -125,6 +129,8 @@ impl CanvasView {
 
     pub(super) fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_edit_video_preview();
+        self.video_trim_drag = None;
+        self.invalidate_video_poster_generations();
         self.commit_inline_edit(window, cx);
         self.finish_notes_tx();
         if self.store.redo() {
@@ -133,6 +139,8 @@ impl CanvasView {
             self.snap_guides.clear();
             self.editor.selected_edge = None;
             self.editor.prune_missing(self.store.board());
+            self.prune_video_trim_state();
+            self.sync_decoded_images(cx);
             self.refresh_notes_after_board_change(window, cx);
             let lang = current_lang(cx);
             self.show_toast(lang.toast_redone(), cx);
@@ -171,6 +179,7 @@ impl CanvasView {
         }
         self.store.finish_edit();
         self.editor.clear_selection();
+        self.prune_video_trim_state();
         self.snap_guides.clear();
         cx.notify();
     }
@@ -225,6 +234,11 @@ impl CanvasView {
             return;
         }
         if self.active_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.trimming_video_node.is_some() {
+            self.close_video_trim_bar();
             cx.notify();
             return;
         }
@@ -821,6 +835,11 @@ impl CanvasView {
             cx.notify();
             return;
         }
+        if self.trimming_video_node.is_some() {
+            self.close_video_trim_bar();
+            cx.notify();
+            return;
+        }
 
         // Active revisit-target pick mode: clicking an earlier canvas card inserts a revisit step
         // right after `after_step`; clicking empty space exits pick mode.
@@ -1143,6 +1162,14 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.last_pointer_screen = Some(event.position);
+        if self.video_trim_drag.is_some() {
+            if !event.dragging() {
+                self.finish_video_trim_drag(cx);
+            } else {
+                self.update_video_trim_drag(f32::from(event.position.x), cx);
+            }
+            return;
+        }
         if self.play.is_some() {
             if self.playback_always_hide_cursor(cx) {
                 self.sync_play_cursor_visibility(window, cx);
@@ -1591,6 +1618,10 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.video_trim_drag.is_some() {
+            self.finish_video_trim_drag(cx);
+            return;
+        }
         if self.play.is_some() {
             let Some(drag) = self.play.as_mut().and_then(|p| p.drag.take()) else {
                 return;

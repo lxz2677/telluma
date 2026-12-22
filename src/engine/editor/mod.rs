@@ -1068,6 +1068,9 @@ mod tests {
                 duration_ms: 0,
                 frame: crate::model::VideoFrame::Seamless,
                 playback: crate::model::VideoPlayback::Hold,
+                speed: crate::model::VideoSpeed::X1,
+                trim_start_ms: 0,
+                trim_end_ms: 0,
                 muted: true,
                 ref markdown,
             } if markdown.is_empty()

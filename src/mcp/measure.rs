@@ -74,6 +74,83 @@ pub(super) fn embed_video_from_path(
     })
 }
 
+pub(super) fn parse_video_speed_value(val: &Value) -> Result<VideoSpeed, String> {
+    if let Some(s) = val.as_str() {
+        return VideoSpeed::parse_loose(s)
+            .ok_or_else(|| format!("非法 video speed: {s}（仅支持 1x / 1.25x / 1.5x / 2x）"));
+    }
+    if let Some(n) = val.as_f64() {
+        return VideoSpeed::from_rate_exact(n)
+            .ok_or_else(|| format!("非法 video speed: {n}（仅支持 1 / 1.25 / 1.5 / 2）"));
+    }
+    Err(format!(
+        "非法 video speed: {val}（仅支持 1x / 1.25x / 1.5x / 2x）"
+    ))
+}
+
+pub(super) fn extract_trimmed_poster_from_path(
+    video_path: &Path,
+    duration_ms: u32,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Option<String> {
+    let target_ms = video_poster_target_ms(duration_ms, trim_start_ms, trim_end_ms);
+    let png_bytes = platform::extract_video_frame_png(video_path, target_ms).ok()?;
+    let dims = sniff_image_dimensions(&png_bytes);
+    let poster_key = assets.insert_bytes(png_bytes, "png");
+    if let Some(d) = dims {
+        image_dims.insert(poster_key.clone(), d);
+    }
+    Some(poster_key)
+}
+
+pub(super) fn extract_trimmed_poster_from_assets(
+    asset_key: &str,
+    duration_ms: u32,
+    trim_start_ms: u32,
+    trim_end_ms: u32,
+    assets: &mut AssetStore,
+    image_dims: &mut HashMap<String, (u32, u32)>,
+) -> Option<String> {
+    let bytes = assets.get(asset_key)?;
+    let clean_ext: String = Path::new(asset_key)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(8)
+        .collect();
+    let ext = if clean_ext.is_empty() {
+        "mp4"
+    } else {
+        clean_ext.as_str()
+    };
+    // Use the standard `telluma-video-` prefix so `cleanup_stale_video_temp_files()` reaps it
+    // automatically if the MCP process is forcibly terminated mid-extraction.
+    let temp_path = std::env::temp_dir().join(format!(
+        "telluma-video-{}-mcp-{}.{ext}",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    if fs::write(&temp_path, bytes).is_err() {
+        return None;
+    }
+    let res = extract_trimmed_poster_from_path(
+        &temp_path,
+        duration_ms,
+        trim_start_ms,
+        trim_end_ms,
+        assets,
+        image_dims,
+    );
+    let _ = fs::remove_file(&temp_path);
+    res
+}
+
 pub(super) fn embed_image_from_path(
     raw_img: &str,
     assets: &mut AssetStore,
@@ -227,15 +304,44 @@ pub(super) fn build_node_from_input(
                 Some(raw) => parse_video_frame(raw)?,
             };
             let playback = spec.playback.unwrap_or_default();
-            let muted = spec.muted.unwrap_or(true);
-            let (asset, poster, duration_ms) = if let Some(raw_vid) = spec.video_path.as_deref()
-                && !raw_vid.trim().is_empty()
-            {
-                let emb = embed_video_from_path(raw_vid, assets, image_dims)?;
-                (Some(emb.asset_key), Some(emb.poster_key), emb.duration_ms)
-            } else {
-                (None, None, 0)
+            let speed = match &spec.speed {
+                None => VideoSpeed::default(),
+                Some(v) => parse_video_speed_value(v)?,
             };
+            let muted = spec.muted.unwrap_or(true);
+            let (asset, mut poster, duration_ms, source_path) =
+                if let Some(raw_vid) = spec.video_path.as_deref()
+                    && !raw_vid.trim().is_empty()
+                {
+                    let emb = embed_video_from_path(raw_vid, assets, image_dims)?;
+                    (
+                        Some(emb.asset_key),
+                        Some(emb.poster_key),
+                        emb.duration_ms,
+                        Some(expand_tilde(raw_vid)),
+                    )
+                } else {
+                    (None, None, 0, None)
+                };
+            let (trim_start_ms, trim_end_ms) = normalize_video_trim(
+                duration_ms,
+                spec.trim_start_ms.unwrap_or(0),
+                spec.trim_end_ms.unwrap_or(0),
+            );
+            if duration_ms > 0
+                && is_video_trimmed(duration_ms, trim_start_ms, trim_end_ms)
+                && let Some(video_path) = source_path.as_deref()
+                && let Some(new_poster) = extract_trimmed_poster_from_path(
+                    video_path,
+                    duration_ms,
+                    trim_start_ms,
+                    trim_end_ms,
+                    assets,
+                    image_dims,
+                )
+            {
+                poster = Some(new_poster);
+            }
             (
                 NodeContent::Video {
                     asset,
@@ -243,6 +349,9 @@ pub(super) fn build_node_from_input(
                     duration_ms,
                     frame,
                     playback,
+                    speed,
+                    trim_start_ms,
+                    trim_end_ms,
                     muted,
                     markdown: spec.markdown.clone().unwrap_or_default(),
                 },

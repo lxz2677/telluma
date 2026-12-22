@@ -1,31 +1,32 @@
 //! Edit-mode floating UI chrome: left vertical tool strip, popup / context menus,
 //! and the empty-canvas onboarding hint (`docs/edit-mode.md`).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent, Window, div,
-    point, prelude::*, px,
+    AnyElement, App, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent, Window,
+    canvas, div, point, prelude::*, px,
 };
 
 use crate::engine::{AlignAxis, DistributeAxis, EditTool, Point2, Rect, Size2};
 use crate::i18n::Lang;
 use crate::model::{
     CardSurface, CodeLang, EdgeId, FreeId, ImageFrame, NodeId, Side, StyleId, TextAlign, TextSize,
-    VideoFrame, VideoPlayback,
+    VideoFrame, VideoPlayback, VideoSpeed, format_video_time_ms,
 };
 use crate::theme::{Template, UiTheme};
 
 use super::icons::{
     icon_align_bottom, icon_align_center_h, icon_align_center_v, icon_align_left,
-    icon_align_right, icon_align_text_center, icon_align_top, icon_code, icon_cursor,
+    icon_align_right, icon_align_text_center, icon_align_top, icon_check, icon_code, icon_cursor,
     icon_distribute_h, icon_distribute_v, icon_ellipse, icon_frame, icon_frame_none,
     icon_frame_polaroid, icon_frame_window, icon_image, icon_lock, icon_pause, icon_play,
-    icon_reverse,
-    icon_sticky, icon_surface_callout, icon_surface_outline, icon_surface_plain,
-    icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock,
-    icon_video_frame_seamless, icon_video_hold, icon_video_loop, icon_volume_off, icon_volume_on,
-    icon_widget_bar, icon_widget_stamp, icon_widget_stat, icon_widget_video, icon_widgets_plus,
+    icon_reset, icon_reverse, icon_sticky, icon_surface_callout, icon_surface_outline,
+    icon_surface_plain, icon_surface_solid, icon_text_card, icon_tilt, icon_type, icon_unlock,
+    icon_video_frame_seamless, icon_video_hold, icon_video_loop, icon_video_trim, icon_volume_off,
+    icon_volume_on, icon_widget_bar, icon_widget_stamp, icon_widget_stat, icon_widget_video,
+    icon_widgets_plus,
 };
 use super::tooltip::hover_tooltip;
 
@@ -145,6 +146,9 @@ pub fn render_tool_strip(
         .border_color(ui.border)
         .shadow(panel_shadows.clone())
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
         })
         // Group 1: Select (V)
@@ -401,6 +405,9 @@ pub fn render_popup_menu(
         })
         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
         });
 
     for entry in entries {
@@ -548,8 +555,12 @@ pub enum FloatingToolbarKind {
         style: StyleId,
         frame: VideoFrame,
         playback: VideoPlayback,
+        speed: VideoSpeed,
         muted: bool,
         has_asset: bool,
+        can_trim: bool,
+        is_trimmed: bool,
+        is_trimming: bool,
         is_previewing: bool,
     },
     SingleCode {
@@ -590,7 +601,9 @@ pub struct ToolbarCallbacks {
     pub on_pick_video: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_video_frame: Box<dyn Fn(NodeId, VideoFrame, &mut Window, &mut App)>,
     pub on_set_video_playback: Box<dyn Fn(NodeId, VideoPlayback, &mut Window, &mut App)>,
+    pub on_set_video_speed: Box<dyn Fn(NodeId, VideoSpeed, &mut Window, &mut App)>,
     pub on_set_video_muted: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
+    pub on_toggle_video_trim: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_toggle_video_preview: Box<dyn Fn(NodeId, &mut Window, &mut App)>,
     pub on_set_code_lang: Box<dyn Fn(NodeId, CodeLang, &mut Window, &mut App)>,
     pub on_toggle_line_numbers: Box<dyn Fn(NodeId, bool, &mut Window, &mut App)>,
@@ -621,8 +634,16 @@ pub fn render_floating_toolbar(
     cb: ToolbarCallbacks,
 ) -> AnyElement {
     let narrow_viewport = viewport.w < 600.0;
-    let wraps_two_rows =
-        narrow_viewport && matches!(kind, FloatingToolbarKind::SingleText { .. });
+    let wraps_two_rows = narrow_viewport
+        && matches!(
+            &kind,
+            FloatingToolbarKind::SingleText { .. }
+                | FloatingToolbarKind::SingleVideo {
+                    frame: VideoFrame::Card | VideoFrame::Window,
+                    has_asset: true,
+                    ..
+                }
+        );
     let toolbar_h = if wraps_two_rows { 58.0_f32 } else { 30.0_f32 };
     let min_top = if narrow_viewport { 84.0_f32 } else { 60.0_f32 };
     let clearance = port_clearance_px.max(10.0);
@@ -851,6 +872,9 @@ pub fn render_floating_toolbar(
         })
         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
         });
 
     match kind {
@@ -1014,14 +1038,20 @@ pub fn render_floating_toolbar(
             style,
             frame,
             playback,
+            speed,
             muted,
             has_asset,
+            can_trim,
+            is_trimmed,
+            is_trimming,
             is_previewing,
         } => {
             let on_pick = Rc::new(cb.on_pick_video);
             let on_frame = Rc::new(cb.on_set_video_frame);
             let on_playback = Rc::new(cb.on_set_video_playback);
+            let on_speed = Rc::new(cb.on_set_video_speed);
             let on_mute = Rc::new(cb.on_set_video_muted);
+            let on_trim = Rc::new(cb.on_toggle_video_trim);
             let on_preview = Rc::new(cb.on_toggle_video_preview);
 
             // Hide color palette swatches in Seamless mode to keep the toolbar ultra-clean.
@@ -1090,6 +1120,48 @@ pub fn render_floating_toolbar(
                 ));
 
             if has_asset {
+                let speed_active = !speed.is_default();
+                let next_speed = speed.next_cycle();
+                bar = bar.child(
+                    div()
+                        .id("ftb-video-speed")
+                        .h(px(22.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.0))
+                        .font_weight(if speed_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if speed_active { accent } else { text_secondary })
+                        .cursor(CursorStyle::PointingHand)
+                        .when(speed_active, |el| el.bg(active_bg))
+                        .when(!speed_active, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .tooltip(hover_tooltip(ui_lang.tip_video_speed(speed), None, tip_ui))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_speed(node_id, next_speed, window, cx);
+                        })
+                        .child(speed.label()),
+                );
+
+                if can_trim {
+                    let trim_active = is_trimming || is_trimmed;
+                    let trim_color = if trim_active { accent } else { text_secondary };
+                    bar = bar.child(icon_btn(
+                        "ftb-video-trim",
+                        trim_active,
+                        icon_video_trim(14.5, trim_color),
+                        ui_lang.tip_video_trim(is_trimming, is_trimmed),
+                        None,
+                        Rc::new(move |window, cx| on_trim(node_id, window, cx)),
+                    ));
+                }
+
                 let preview_icon = if is_previewing {
                     icon_pause(13.5, accent)
                 } else {
@@ -1452,6 +1524,337 @@ pub fn render_floating_toolbar(
     // centers accurately on `center_x` without ever overflowing past narrow portrait edges.
     let container_w = viewport.w.min(640.0).max(240.0);
     let container_left = (center_x - container_w * 0.5).clamp(0.0, (viewport.w - container_w).max(0.0));
+    div()
+        .absolute()
+        .top(px(top))
+        .left(px(container_left))
+        .w(px(container_w))
+        .flex()
+        .justify_center()
+        .child(bar)
+        .into_any_element()
+}
+
+/// Which trim range handle is being dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoTrimHandle {
+    Start,
+    End,
+}
+
+/// Action callbacks dispatched by the floating video trim pill.
+pub struct VideoTrimBarCallbacks {
+    pub on_start_drag: Box<dyn Fn(VideoTrimHandle, f32, &mut Window, &mut App)>,
+    pub on_toggle_preview: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_reset: Box<dyn Fn(&mut Window, &mut App)>,
+    pub on_done: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// Render a minimalist non-destructive video trim bar anchored directly below the selected video card.
+#[allow(clippy::too_many_arguments)]
+pub fn render_video_trim_bar(
+    target_screen_rect: Rect,
+    viewport: Size2,
+    notes_open: bool,
+    duration_ms: u32,
+    start_ms: u32,
+    end_ms: u32,
+    playhead_ms: Option<u32>,
+    is_previewing: bool,
+    is_trimmed: bool,
+    track_bounds: Rc<RefCell<(f32, f32)>>,
+    ui: &UiTheme,
+    ui_lang: Lang,
+    cb: VideoTrimBarCallbacks,
+) -> AnyElement {
+    let accent = ui.accent;
+    let hover_bg = ui.hover;
+    let active_bg = ui.accent_soft_bg();
+    let text_primary = ui.text;
+    let text_secondary = ui.text_2;
+    let tip_ui = *ui;
+
+    let bar_h = 40.0_f32;
+    let gap_below = 12.0_f32;
+    let narrow_viewport = viewport.w < 600.0;
+    let min_top = if narrow_viewport { 84.0_f32 } else { 60.0_f32 };
+    let bottom_inset = if notes_open { 176.0_f32 } else { 14.0_f32 };
+    let bottom_limit = (viewport.h - bar_h - bottom_inset).max(min_top);
+    let top = if target_screen_rect.bottom() + gap_below <= bottom_limit {
+        (target_screen_rect.bottom() + gap_below).max(min_top)
+    } else {
+        (target_screen_rect.y - bar_h - 54.0).clamp(min_top, bottom_limit)
+    };
+
+    let narrow = viewport.w < 460.0;
+    let track_w = if narrow { 116.0_f32 } else { 176.0_f32 };
+    let handle_w = 10.0_f32;
+    let usable_w = (track_w - handle_w).max(20.0);
+
+    let dur = duration_ms.max(1) as f32;
+    let start_frac = (start_ms as f32 / dur).clamp(0.0, 1.0);
+    let end_frac = (end_ms as f32 / dur).clamp(start_frac, 1.0);
+
+    // Keep Start and End 10px handles visually separable even on very short tail-trimmed spans.
+    let raw_start_x = start_frac * usable_w;
+    let raw_end_x = end_frac * usable_w;
+    let (start_x, end_x) = if raw_end_x - raw_start_x < handle_w {
+        let clamped_start = raw_start_x.min((usable_w - handle_w).max(0.0));
+        let clamped_end = (clamped_start + handle_w).min(usable_w);
+        (clamped_start, clamped_end)
+    } else {
+        (raw_start_x, raw_end_x.min(usable_w))
+    };
+    let active_left = start_x + handle_w * 0.5;
+    let active_w = (end_x - start_x).max(2.0);
+
+    let on_start_drag = Rc::new(cb.on_start_drag);
+    let on_drag_start = on_start_drag.clone();
+    let on_drag_end = on_start_drag;
+    let on_preview = Rc::new(cb.on_toggle_preview);
+    let on_reset = Rc::new(cb.on_reset);
+    let on_done = Rc::new(cb.on_done);
+
+    let panel_shadows = vec![
+        BoxShadow {
+            color: gpui::black().opacity(0.06),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: gpui::black().opacity(0.11),
+            offset: point(px(0.0), px(8.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ];
+
+    let track_bounds_capture = track_bounds;
+    let mut track = div()
+        .id("video-trim-track")
+        .relative()
+        .w(px(track_w))
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        // Zero-cost bounds capture so handle drags map pointer X accurately to `[0, duration_ms]`.
+        .child(
+            canvas(
+                move |bounds, _window, _cx| {
+                    *track_bounds_capture.borrow_mut() =
+                        (f32::from(bounds.origin.x), f32::from(bounds.size.width));
+                },
+                |_bounds, _, _window, _cx| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        // Full-duration dimmed rail
+        .child(
+            div()
+                .absolute()
+                .left(px(handle_w * 0.5))
+                .right(px(handle_w * 0.5))
+                .top(px(10.0))
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(ui.border),
+        )
+        // Active trimmed highlight span
+        .child(
+            div()
+                .absolute()
+                .left(px(active_left))
+                .top(px(9.0))
+                .w(px(active_w))
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(accent.opacity(0.75)),
+        );
+
+    // Live playhead tick while previewing inside the trim bar
+    if let Some(ph_ms) = playhead_ms {
+        let ph_frac = (ph_ms as f32 / dur).clamp(start_frac, end_frac);
+        let ph_x = handle_w * 0.5 + ph_frac * usable_w - 1.0;
+        track = track.child(
+            div()
+                .absolute()
+                .left(px(ph_x))
+                .top(px(5.0))
+                .w(px(2.0))
+                .h(px(14.0))
+                .rounded(px(1.0))
+                .bg(text_primary),
+        );
+    }
+
+    // Draggable Start handle
+    track = track
+        .child(
+            div()
+                .id("video-trim-handle-start")
+                .absolute()
+                .left(px(start_x))
+                .top(px(3.0))
+                .w(px(handle_w))
+                .h(px(18.0))
+                .rounded(px(4.0))
+                .bg(accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_drag_start(VideoTrimHandle::Start, f32::from(ev.position.x), window, cx);
+                })
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(8.0))
+                        .rounded(px(1.0))
+                        .bg(gpui::white().opacity(0.9)),
+                ),
+        )
+        // Draggable End handle
+        .child(
+            div()
+                .id("video-trim-handle-end")
+                .absolute()
+                .left(px(end_x))
+                .top(px(3.0))
+                .w(px(handle_w))
+                .h(px(18.0))
+                .rounded(px(4.0))
+                .bg(accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_drag_end(VideoTrimHandle::End, f32::from(ev.position.x), window, cx);
+                })
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(8.0))
+                        .rounded(px(1.0))
+                        .bg(gpui::white().opacity(0.9)),
+                ),
+        );
+
+    let time_label = format!(
+        "{}–{}",
+        format_video_time_ms(start_ms),
+        format_video_time_ms(end_ms)
+    );
+
+    let preview_icon = if is_previewing {
+        icon_pause(13.0, accent)
+    } else {
+        icon_play(12.5, text_primary)
+    };
+
+    let mut bar = div()
+        .id("video-trim-bar")
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(bar_h))
+        .px(px(8.0))
+        .rounded(px(10.0))
+        .bg(ui.panel.opacity(0.96))
+        .border_1()
+        .border_color(ui.border)
+        .shadow(panel_shadows)
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .id("vtrim-preview")
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::PointingHand)
+                .when(is_previewing, |el| el.bg(active_bg))
+                .when(!is_previewing, |el| el.hover(move |s| s.bg(hover_bg)))
+                .tooltip(hover_tooltip(
+                    ui_lang.tip_video_preview(is_previewing),
+                    None,
+                    tip_ui,
+                ))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_preview(window, cx);
+                })
+                .child(preview_icon),
+        )
+        .child(track)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_trimmed { accent } else { text_secondary })
+                .whitespace_nowrap()
+                .child(time_label),
+        );
+
+    if is_trimmed {
+        bar = bar.child(
+            div()
+                .id("vtrim-reset")
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(hover_tooltip(ui_lang.tip_video_trim_reset(), None, tip_ui))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_reset(window, cx);
+                })
+                .child(icon_reset(13.0, text_secondary)),
+        );
+    }
+
+    bar = bar.child(
+        div()
+            .id("vtrim-done")
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(hover_tooltip(ui_lang.tip_video_trim_done(), None, tip_ui))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_done(window, cx);
+            })
+            .child(icon_check(13.0, accent)),
+    );
+
+    let center_x = target_screen_rect.x + target_screen_rect.w * 0.5;
+    let container_w = viewport.w.min(480.0).max(240.0);
+    let container_left =
+        (center_x - container_w * 0.5).clamp(0.0, (viewport.w - container_w).max(0.0));
     div()
         .absolute()
         .top(px(top))
