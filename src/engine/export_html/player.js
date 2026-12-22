@@ -2046,7 +2046,9 @@
       if (trim.start > 0 && v.readyState < 1) {
         // Defer playback until metadata is ready so Safari/Firefox never flash trimmed-out intro frames.
         v.dataset.pendingTrimPlay = '1';
-        try { v.load(); } catch (_e0) {}
+        if (v.networkState === 0 || v.networkState === 3) {
+          try { v.load(); } catch (_e0) {}
+        }
         return;
       }
       if (trim.start > 0 && v.currentTime < trim.start - 0.05) {
