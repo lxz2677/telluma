@@ -10,8 +10,8 @@ macOS 上的无限画布演示与叙事工具：把要点摆在画布上、用�
 
 ## 技术栈与实现约定
 
-- `gpui` 和 `gpui_platform` 都锁定在 `zed` 的同一个 commit（见 `Cargo.toml` 的 `rev`）。升级时两个一起改，并单独提交。
-- GPUI 几乎没有外部文档。涉及 GPUI API 时，优先查锁定版本的源码和示例：`~/.cargo/git/checkouts/zed-*/<rev 前缀>/crates/gpui/`（其中 `examples/` 最有用），不要凭记忆假设 API。
+- `gpui` 和 `gpui_platform` 都精确锁定在 crates.io 的同一个版本（见 `Cargo.toml`，源自独立仓库 `zed-industries/gpui`）。升级时两个一起改，并单独提交。
+- 涉及 GPUI API 时，优先查阅官方文档（`https://gpui.rs/`）以及当前锁定版本的源码与示例：`~/.cargo/registry/src/index.crates.io-*/gpui-<版本>/`（其中 `examples/` 最有用），不要凭记忆假设 API。
 - 所有系统原生能力（CoreText/CoreGraphics 离屏光栅化与测高、系统强调色监听、最大 16:9 窗口尺寸、录屏隐身提词窗、鼠标隐藏等）全部收口在 `src/platform/` 下，业务层保持零 `target_os` 条件编译。
 - 界面 token 与画布模板严格解耦：应用界面从 `src/theme/ui.rs` 取值，画布内容从当前模板（`src/theme/template.rs`、`src/theme/presets.rs`）取值，所有模板数据结构完全同构。
 - 卡片与标签通过离屏 Retina 光栅化烘焙为纹理并在 GPU 上平滑缩放；所有修改文档的操作统一经由 `src/engine/ops.rs`（`BoardStore`）记录撤销。

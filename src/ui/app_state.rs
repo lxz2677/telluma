@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, Bounds, Context, Entity, Focusable, Global, KeyBinding, Menu, MenuItem, OsAction,
     PathPromptOptions, SystemMenuType, TitlebarOptions, WindowAppearance, WindowBounds,
-    WindowHandle, WindowOptions, actions, point, prelude::*, px, size,
+    WindowOptions, actions, point, prelude::*, px, size,
 };
 
 use crate::engine::{
@@ -94,7 +94,7 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
         open_welcome_window(cx);
     });
     cx.on_action(|_: &OpenGuide, cx| {
-        let _ = open_sample_canvas(cx);
+        open_sample_canvas(cx);
     });
     cx.on_action(|_: &OpenChangelog, cx| {
         open_changelog_window(ChangelogOpenMode::Manual, cx);
@@ -122,7 +122,7 @@ pub fn register_app_shell_keybindings(cx: &mut App) {
     });
     // Fallback handlers when `文件 › 新建画布 / 打开…` is triggered while no Canvas window is focused.
     cx.on_action(|_: &NewBoard, cx| {
-        let _ = open_new_empty_canvas(cx);
+        open_new_empty_canvas(cx);
     });
     cx.on_action(|_: &OpenBoard, cx| {
         let lang = current_lang(cx);
@@ -920,7 +920,7 @@ pub fn open_canvas_window(
     assets: AssetStore,
     session: DocumentSession,
     cx: &mut App,
-) -> Option<WindowHandle<CanvasView>> {
+) {
     let lang = current_lang(cx);
     let initial_title = session.display_title_for(lang);
     let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
@@ -956,7 +956,7 @@ pub fn open_canvas_window(
             view
         },
     )
-    .ok()
+    .detach_and_log_err(cx);
 }
 
 fn has_other_canvas_window(excluding: Option<gpui::WindowId>, cx: &App) -> bool {
@@ -978,24 +978,24 @@ fn schedule_home_if_no_canvas(excluding: Option<gpui::WindowId>, cx: &mut App) {
 }
 
 /// Open a fresh empty untitled canvas window (`⌘N`).
-pub fn open_new_empty_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
+pub fn open_new_empty_canvas(cx: &mut App) {
     let board = Board::empty(TemplateId::Beige);
     let session = DocumentSession::new_draft(0, None);
-    open_canvas_window(board, AssetStore::new(), session, cx)
+    open_canvas_window(board, AssetStore::new(), session, cx);
 }
 
 /// Open the built-in interactive onboarding guide canvas ("Telluma 使用指南" / "Telluma User Guide") as a draft.
-pub fn open_sample_canvas(cx: &mut App) -> Option<WindowHandle<CanvasView>> {
+pub fn open_sample_canvas(cx: &mut App) {
     let lang = current_lang(cx);
     let board = crate::model::sample::guide_board_for(lang);
     let assets = AssetStore::from_embedded(crate::model::sample::guide_embedded_assets(lang));
     let session = DocumentSession::new_draft(0, Some(lang.guide_board_title().into()));
-    open_canvas_window(board, assets, session, cx)
+    open_canvas_window(board, assets, session, cx);
 }
 
 /// Open an existing `.telluma` file from disk in a Canvas window (focusing an existing window if
 /// that exact file is already open) and record it in recents.
-pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle<CanvasView>, String> {
+pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<(), String> {
     let target_canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     for handle in cx.windows() {
         if let Some(existing) = handle.downcast::<CanvasView>() {
@@ -1011,7 +1011,7 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
                     view.reload_if_changed_on_disk(window, cx);
                     window.activate_window();
                 });
-                return Ok(existing);
+                return Ok(());
             }
         }
     }
@@ -1041,9 +1041,8 @@ pub fn open_canvas_from_path(path: PathBuf, cx: &mut App) -> Result<WindowHandle
         });
     }
 
-    let lang = current_lang(cx);
-    open_canvas_window(archive.board, archive.assets, session, cx)
-        .ok_or_else(|| lang.err_open_canvas_window().to_string())
+    open_canvas_window(archive.board, archive.assets, session, cx);
+    Ok(())
 }
 
 /// Permanently delete a managed draft `.telluma` file from disk, closing any open window editing
@@ -1119,7 +1118,7 @@ pub fn open_welcome_window(cx: &mut App) {
     }
 
     let bounds = Bounds::centered(None, size(px(880.0), px(560.0)), cx);
-    let _ = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -1139,7 +1138,8 @@ pub fn open_welcome_window(cx: &mut App) {
             window.focus(&view.focus_handle(cx), cx);
             view
         },
-    );
+    )
+    .detach_and_log_err(cx);
 }
 
 /// Open (or focus existing) singleton Settings window (`720 × 640`, `⌘,` per `docs/app-shell.md`).
@@ -1157,7 +1157,7 @@ pub fn open_settings_window(tab: SettingsTab, cx: &mut App) {
     let lang = current_lang(cx);
     let title = tab.title(lang);
     let bounds = Bounds::centered(None, size(px(720.0), px(640.0)), cx);
-    let _ = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -1178,7 +1178,8 @@ pub fn open_settings_window(tab: SettingsTab, cx: &mut App) {
             window.focus(&view.focus_handle(cx), cx);
             view
         },
-    );
+    )
+    .detach_and_log_err(cx);
 }
 
 /// Open (or focus existing) singleton Changelog / What's New window (`560 × 620`).
@@ -1201,7 +1202,7 @@ pub fn open_changelog_window(mode: ChangelogOpenMode, cx: &mut App) {
         ChangelogOpenMode::Manual => lang.changelog_window_title().to_string(),
     };
     let bounds = Bounds::centered(None, size(px(560.0), px(620.0)), cx);
-    let _ = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -1222,7 +1223,8 @@ pub fn open_changelog_window(mode: ChangelogOpenMode, cx: &mut App) {
             window.focus(&view.focus_handle(cx), cx);
             view
         },
-    );
+    )
+    .detach_and_log_err(cx);
 }
 
 /// Show the What's New window once after upgrading to a newer version (never on fresh installs or

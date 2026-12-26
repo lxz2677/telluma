@@ -2846,7 +2846,7 @@ pub fn open_presenter_window(
     board_title: String,
     start_editing_notes: bool,
     cx: &mut gpui::App,
-) -> Option<WindowHandle<PresenterView>> {
+) -> Task<gpui::Result<WindowHandle<PresenterView>>> {
     let displays = cx.displays();
     let host_idx = host_display_id
         .and_then(|hid| displays.iter().position(|d| d.id() == hid))
@@ -2980,5 +2980,4 @@ pub fn open_presenter_window(
             view
         },
     )
-    .ok()
 }

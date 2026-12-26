@@ -250,9 +250,8 @@ impl WelcomeView {
     }
 
     fn on_new(&mut self, _: &WelcomeNew, window: &mut Window, cx: &mut Context<Self>) {
-        if open_new_empty_canvas(cx).is_some() {
-            window.remove_window();
-        }
+        open_new_empty_canvas(cx);
+        window.remove_window();
     }
 
     fn on_open(&mut self, _: &WelcomeOpen, window: &mut Window, cx: &mut Context<Self>) {
@@ -488,9 +487,8 @@ impl Render for WelcomeView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, window, cx| {
-                            if open_sample_canvas(cx).is_some() {
-                                window.remove_window();
-                            }
+                            open_sample_canvas(cx);
+                            window.remove_window();
                         }),
                     )
                     .child(lang.welcome_open_guide()),

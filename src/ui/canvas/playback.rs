@@ -786,6 +786,10 @@ impl CanvasView {
             self.presenter_window = None;
         }
 
+        if self.presenter_open_task.is_some() {
+            return;
+        }
+
         let Some(host_window) = window.window_handle().downcast::<CanvasView>() else {
             return;
         };
@@ -795,42 +799,55 @@ impl CanvasView {
         self.presenter_stage_portrait = stage_portrait_override.unwrap_or(vp.h > vp.w);
         let snapshot = self.build_presenter_snapshot();
         let board_title = self.doc_session.display_title_for(current_lang(cx));
-        let weak_self = cx.entity().downgrade();
 
-        cx.defer(move |cx| {
-            let still_playing = weak_self
-                .read_with(cx, |this, _| this.play.is_some())
-                .unwrap_or(false);
-            if !still_playing {
-                return;
-            }
-            let Some(handle) = open_presenter_window(
-                host_window,
-                host_display_id,
-                host_is_fullscreen,
-                snapshot,
-                player,
-                board_title,
-                start_editing_notes,
-                cx,
-            ) else {
+        self.presenter_open_task = Some(cx.spawn(async move |this, cx| {
+            let open_task = cx.update(|cx| {
+                let still_playing = this
+                    .read_with(cx, |view, _| view.play.is_some())
+                    .unwrap_or(false);
+                if !still_playing {
+                    return None;
+                }
+                Some(open_presenter_window(
+                    host_window,
+                    host_display_id,
+                    host_is_fullscreen,
+                    snapshot,
+                    player,
+                    board_title,
+                    start_editing_notes,
+                    cx,
+                ))
+            });
+            let Some(open_task) = open_task else {
+                let _ = this.update(cx, |view, _| {
+                    view.presenter_open_task = None;
+                });
                 return;
             };
-            let _ = weak_self.update(cx, |this, cx| {
-                if this.play.is_none() {
+            let Ok(handle) = open_task.await else {
+                let _ = this.update(cx, |view, _| {
+                    view.presenter_open_task = None;
+                });
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.presenter_open_task = None;
+                if view.play.is_none() {
                     let _ = handle.update(cx, |presenter, win, _| {
                         presenter.mark_closed();
                         win.remove_window();
                     });
                     return;
                 }
-                this.presenter_window = Some(handle);
+                view.presenter_window = Some(handle);
                 cx.notify();
             });
-        });
+        }));
     }
 
     pub(super) fn close_presenter_window(&mut self, cx: &mut Context<Self>) {
+        self.presenter_open_task = None;
         if let Some(handle) = self.presenter_window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |presenter, win, cx| {

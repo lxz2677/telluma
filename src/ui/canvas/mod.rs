@@ -515,6 +515,8 @@ pub struct CanvasView {
     play: Option<PlayRuntime>,
     /// Linked independent Presenter window while open during playback (`Step C2`).
     presenter_window: Option<WindowHandle<PresenterView>>,
+    /// In-flight async task opening `presenter_window` (dropping cancels the open request).
+    presenter_open_task: Option<Task<()>>,
     /// Most recent host portrait orientation (`viewport.h > viewport.w`) synced to PresenterWindow.
     presenter_stage_portrait: bool,
     /// Set when Light/Dark theme or language changes during playback so Presenter previews refresh.
@@ -636,6 +638,7 @@ impl CanvasView {
             _window_subs: Vec::new(),
             play: None,
             presenter_window: None,
+            presenter_open_task: None,
             presenter_stage_portrait: false,
             presenter_snapshot_dirty: false,
             presenter_notes_tx: false,
