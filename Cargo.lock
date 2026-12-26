@@ -4666,7 +4666,7 @@ dependencies = [
 
 [[package]]
 name = "telluma"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "async-channel",
  "block2 0.6.2",

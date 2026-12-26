@@ -4,6 +4,16 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.6] - 2026-12-26
+
+### 中文
+- 底层渲染引擎升级至官方独立发布的 `GPUI 0.3.0`（`gpui` / `gpui_platform` 正式脱离 Zed 主仓库并通过 crates.io 精确锁定），大幅精简依赖树并提升源码构建与长期维护稳定性
+- 全面适配 GPUI 0.3.0 异步窗口创建机制，优化画布、欢迎、设置、更新日志与演讲者提词窗的打开、取消与防重复生命周期管理
+
+### English
+- Upgraded the rendering engine to the standalone `GPUI 0.3.0` release on crates.io (`gpui` / `gpui_platform`), removing all upstream Zed monorepo git dependencies for cleaner, faster builds and improved long-term stability
+- Adapted Canvas, Welcome, Settings, Changelog, and Presenter windows to GPUI 0.3.0's asynchronous window creation lifecycle with clean cancellation and duplicate-open protection
+
 ## [0.2.5] - 2026-12-22
 
 ### 中文
