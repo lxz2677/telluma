@@ -73,6 +73,8 @@ pub struct VoiceFollower {
     next_tokens: Vec<ScriptToken>,
     cursor: usize,
     miss_streak: usize,
+    last_spoken_len: usize,
+    pending_rewind: Option<usize>,
     tail_reached_at: Option<f64>,
     cooldown_until: f64,
     advance_emitted: bool,
@@ -94,6 +96,8 @@ impl VoiceFollower {
             next_tokens: Vec::new(),
             cursor: 0,
             miss_streak: 0,
+            last_spoken_len: 0,
+            pending_rewind: None,
             tail_reached_at: None,
             cooldown_until: 0.0,
             advance_emitted: false,
@@ -120,6 +124,8 @@ impl VoiceFollower {
             .unwrap_or_default();
         self.cursor = 0;
         self.miss_streak = 0;
+        self.last_spoken_len = 0;
+        self.pending_rewind = None;
         self.tail_reached_at = None;
         self.cooldown_until = if apply_cooldown {
             now_secs + VOICE_STEP_COOLDOWN_SECS
@@ -138,6 +144,7 @@ impl VoiceFollower {
             .map(|n| tokenize_script(n).into_iter().take(20).collect())
             .unwrap_or_default();
         self.cursor = self.cursor.min(self.tokens.len());
+        self.pending_rewind = None;
         if self.cursor < self.tokens.len().saturating_sub(1) {
             self.tail_reached_at = None;
             self.advance_emitted = false;
@@ -156,6 +163,8 @@ impl VoiceFollower {
             .unwrap_or(self.tokens.len());
         self.cursor = target_cursor;
         self.miss_streak = 0;
+        self.last_spoken_len = 0;
+        self.pending_rewind = None;
         self.tail_reached_at = None;
         self.advance_emitted = false;
         self.cooldown_until = now_secs + VOICE_STEP_COOLDOWN_SECS;
@@ -205,6 +214,12 @@ impl VoiceFollower {
         if spoken_all.is_empty() {
             return VoiceFollowUpdate::default();
         }
+        // Apple's streaming Chinese recognizer frequently retracts 1–3 trailing characters while
+        // revising a phrase; ignore minor length drops for backward-rewind detection.
+        let is_minor_tail_retraction = spoken_all.len() < self.last_spoken_len
+            && self.last_spoken_len - spoken_all.len() <= 3;
+        self.last_spoken_len = spoken_all.len();
+
         let tail_start = spoken_all.len().saturating_sub(12);
         let spoken_tail = &spoken_all[tail_start..];
 
@@ -219,6 +234,7 @@ impl VoiceFollower {
             {
                 self.cursor = next_cursor;
                 self.miss_streak = 0;
+                self.pending_rewind = None;
                 update.cursor_moved = true;
                 matched_forward = true;
 
@@ -230,21 +246,39 @@ impl VoiceFollower {
         }
 
         // 2. If forward alignment did not match, check whether the speaker deliberately restarted
-        //    an earlier sentence / opening phrase (strict >=3-token high-confidence rewind).
-        if !matched_forward && !self.tokens.is_empty() && self.cursor >= 4 {
-            if let Some(rewind_cursor) =
-                match_tail_backward_rewind(&self.tokens, self.cursor, spoken_tail)
-            {
-                self.cursor = rewind_cursor;
-                self.miss_streak = 0;
-                self.tail_reached_at = None;
-                self.advance_emitted = false;
-                update.cursor_moved = true;
-                update.cursor_rewound = true;
-                return update;
+        //    an earlier sentence / opening phrase (guarded against 1–3 token streaming jitter).
+        if !matched_forward && !is_minor_tail_retraction && !self.tokens.is_empty() && self.cursor >= 6
+        {
+            let in_tail_countdown = self.tail_reached_at.is_some();
+            if let Some((rewind_cursor, matched, avg_sim)) = match_tail_backward_rewind(
+                &self.tokens,
+                self.cursor,
+                spoken_tail,
+                in_tail_countdown,
+            ) {
+                let strong_single_shot = matched >= 5 && avg_sim >= 0.88;
+                let confirmed_consecutive = self
+                    .pending_rewind
+                    .is_some_and(|prev| rewind_cursor >= prev && rewind_cursor <= prev + 3);
+                if strong_single_shot || confirmed_consecutive {
+                    self.cursor = rewind_cursor;
+                    self.miss_streak = 0;
+                    self.pending_rewind = None;
+                    self.tail_reached_at = None;
+                    self.advance_emitted = false;
+                    update.cursor_moved = true;
+                    update.cursor_rewound = true;
+                    return update;
+                }
+                self.pending_rewind = Some(rewind_cursor);
+            } else {
+                self.pending_rewind = None;
             }
             self.miss_streak = self.miss_streak.saturating_add(1);
         } else if !matched_forward {
+            if !is_minor_tail_retraction {
+                self.pending_rewind = None;
+            }
             self.miss_streak = self.miss_streak.saturating_add(1);
         }
 
@@ -612,39 +646,47 @@ fn match_tail_in_script(
 /// Detect when the presenter intentionally jumps back to re-read an earlier phrase or restart
 /// the current card's script.
 ///
-/// Requires a strict `>= 3` token match with high average similarity (`>= 0.85`) and a backward
-/// delta of at least `2` tokens so minor ASR tail rewrites never cause spurious backward jitter.
+/// Requires a backward delta of at least `5` tokens so 1–3 token streaming ASR tail retractions
+/// never cause cursor flicker, plus higher match thresholds while in tail auto-advance countdown.
+///
+/// Returns `Some((rewind_end, matched_count, avg_similarity))`.
 fn match_tail_backward_rewind(
     script: &[ScriptToken],
     cursor: usize,
     spoken_tail: &[ScriptToken],
-) -> Option<usize> {
-    if cursor < 4 || spoken_tail.len() < 3 {
+    in_tail_countdown: bool,
+) -> Option<(usize, usize, f32)> {
+    let min_matches = if in_tail_countdown { 4 } else { 3 };
+    let min_avg = if in_tail_countdown { 0.88 } else { 0.85 };
+    if cursor < 6 || spoken_tail.len() < min_matches {
         return None;
     }
     let last_spoken = spoken_tail.last()?;
-    let max_end = cursor.saturating_sub(2);
-    let mut best: Option<(f32, usize)> = None;
+    let max_end = cursor.saturating_sub(5);
+    if max_end < min_matches {
+        return None;
+    }
+    let mut best: Option<(f32, usize, usize, f32)> = None;
 
-    for end in 3..=max_end {
+    for end in min_matches..=max_end {
         let anchor_sim = token_similarity(&script[end - 1], last_spoken);
         if anchor_sim < 0.82 {
             continue;
         }
         let (matched, sim_sum) = backward_fuzzy_match(script, end, spoken_tail);
         let avg_sim = sim_sum / matched as f32;
-        if matched < 3 || avg_sim < 0.85 {
+        if matched < min_matches || avg_sim < min_avg {
             continue;
         }
         // Slightly prefer higher match length, with a gentle tie-breaker favoring closer re-reads.
         let dist = (cursor - end) as f32;
         let score = sim_sum - 0.01 * dist;
-        if best.is_none_or(|(best_score, _)| score > best_score) {
-            best = Some((score, end));
+        if best.is_none_or(|(best_score, _, _, _)| score > best_score) {
+            best = Some((score, end, matched, avg_sim));
         }
     }
 
-    best.map(|(_, end)| end)
+    best.map(|(_, end, matched, avg_sim)| (end, matched, avg_sim))
 }
 
 /// Walk backwards from `(script[end - 1], spoken.last())` allowing up to 1 skipped token on
@@ -928,6 +970,74 @@ mod tests {
         let (y_snap, moving_snap) = smooth_follow_scroll(-199.7, -200.0, 400.0, 0.016);
         assert_eq!(y_snap, -200.0);
         assert!(!moving_snap);
+    }
+
+    #[test]
+    fn streaming_partial_tail_retraction_never_rewinds_or_cancels_auto_advance() {
+        let note = "大家好，今天我们来演示提词器的语音跟随功能，它可以自动滚动并且翻页。";
+        let mut vf = VoiceFollower::new(note, None, 0.0);
+
+        // Mid-script: advance to "语音跟随", then ASR briefly retracts the last 2 chars to "语音".
+        let u1 = vf.feed_transcript("大家好今天我们来演示提词器的语音跟随", 1.0, true);
+        assert!(u1.cursor_moved);
+        let mid_cursor = vf.cursor();
+        let u_retract = vf.feed_transcript("大家好今天我们来演示提词器的语音", 1.1, true);
+        assert!(!u_retract.cursor_moved);
+        assert!(!u_retract.cursor_rewound);
+        assert_eq!(vf.cursor(), mid_cursor);
+
+        // Tail countdown: reach final char, then ASR briefly retracts last 2 chars ("并且翻页" -> "并且").
+        let u2 = vf.feed_transcript("它可以自动滚动并且翻页", 2.0, true);
+        assert!(u2.cursor_moved);
+        assert_eq!(vf.cursor(), vf.token_count());
+
+        let u_tail_jitter = vf.feed_transcript("它可以自动滚动并且", 2.2, true);
+        assert!(!u_tail_jitter.cursor_moved);
+        assert!(!u_tail_jitter.cursor_rewound);
+        assert_eq!(vf.cursor(), vf.token_count());
+
+        // Tail auto-advance must still fire smoothly after the natural pause.
+        assert!(vf.poll_auto_advance(2.65, true));
+    }
+
+    #[test]
+    fn sync_note_preserving_cursor_clamps_shortened_note_and_keeps_valid_utf8_highlight() {
+        let long_note = "大家好，今天我们来演示提词器的语音跟随功能，它可以自动滚动并且翻页。";
+        let mut vf = VoiceFollower::new(long_note, None, 0.0);
+        vf.feed_transcript("大家好今天我们来演示提词器的语音跟随功能", 1.0, true);
+        assert!(vf.cursor() > 12);
+
+        // Live edit shortens the note dramatically below the previous cursor.
+        let short_note = "简短讲稿";
+        vf.sync_note_preserving_cursor(short_note, None);
+        assert_eq!(vf.cursor(), 4);
+        let hl = vf.highlight();
+        assert!(short_note.is_char_boundary(hl.read_end_byte));
+        assert_eq!(hl.read_end_byte, short_note.len());
+        if let Some(ar) = hl.active_range {
+            assert!(short_note.is_char_boundary(ar.start));
+            assert!(short_note.is_char_boundary(ar.end));
+            assert!(ar.start < ar.end);
+        }
+
+        // Clearing the note entirely must reset highlight cleanly without panic.
+        vf.sync_note_preserving_cursor("", None);
+        assert_eq!(vf.cursor(), 0);
+        assert_eq!(vf.highlight().read_end_byte, 0);
+        assert_eq!(vf.highlight().active_range, None);
+    }
+
+    #[test]
+    fn tokenizes_english_contractions_and_punctuation_only_safely() {
+        let contraction_note = "We're sure you don't need extra setup!";
+        let tokens = tokenize_script(contraction_note);
+        let raw_words: Vec<&str> = tokens.iter().map(|t| t.raw_lower.as_str()).collect();
+        assert_eq!(raw_words, vec!["were", "sure", "you", "dont", "need", "extra", "setup"]);
+        assert_eq!(&contraction_note[tokens[0].byte_range.clone()], "We're");
+        assert_eq!(&contraction_note[tokens[3].byte_range.clone()], "don't");
+
+        assert!(tokenize_script("，。！？… --- () []").is_empty());
+        assert!(tokenize_script("   \n\t  ").is_empty());
     }
 
     #[test]

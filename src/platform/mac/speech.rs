@@ -1,29 +1,28 @@
 //! macOS native real-time streaming speech recognition (`AVAudioEngine` + `SFSpeechRecognizer`).
 //!
 //! Architecture:
+//! - Explicitly checks & requests both Microphone (`AVCaptureDevice`) and Speech Recognition
+//!   (`SFSpeechRecognizer`) TCC permissions before touching `AVAudioEngine::inputNode()`, avoiding
+//!   false-negative permission errors on first launch.
 //! - Keeps a single `AVAudioEngine` microphone tap running across step transitions and periodic
 //!   task rotations, swapping only the active `SFSpeechAudioBufferRecognitionRequest` pointer so
 //!   there are zero audio dropouts or mic clicks.
 //! - Uses monotonically increasing task generation counters so stale callbacks from cancelled
 //!   or previous-step tasks are ignored deterministically.
-//! - Prefers Apple's on-device recognition (`requiresOnDeviceRecognition = true`) whenever
-//!   available for low latency and full privacy, and disables dynamic punctuation insertion to
-//!   eliminate Chinese tail-rewrite jitter.
-//! - Safely guards against missing `Info.plist` usage descriptions (e.g. unbundled `cargo run`)
-//!   so TCC never aborts the process.
+//! - Schedules delayed retries instead of dropping task rotations during backoff windows, caps
+//!   consecutive transient failures, debounces audio-route notifications, and never panics inside
+//!   Objective-C callback blocks.
 
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use objc2::AnyThread;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2_avf_audio::{
-    AVAudioEngine, AVAudioNode, AVAudioPCMBuffer, AVAudioTime,
-};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
+use objc2::{AnyThread, msg_send};
+use objc2_avf_audio::{AVAudioEngine, AVAudioNode, AVAudioPCMBuffer, AVAudioTime};
 use objc2_foundation::{
     NSArray, NSBundle, NSError, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol,
     NSOperationQueue, NSString,
@@ -42,9 +41,25 @@ const TASK_ROTATION_INTERVAL: Duration = Duration::from_secs(48);
 /// Minimum spacing between automatic restarts after transient ASR errors (e.g. silence timeout).
 const ERROR_RESTART_BACKOFF: Duration = Duration::from_millis(350);
 
+/// Maximum consecutive transient errors without any recognized transcript before aborting and
+/// releasing the microphone so we never spin endlessly.
+const MAX_CONSECUTIVE_TRANSIENT_ERRORS: u32 = 5;
+
+/// Coalescing window for rapid `AVAudioEngineConfigurationChangeNotification` bursts when
+/// plugging/unplugging USB microphones or switching Bluetooth/AirPods routes.
+const AUDIO_CONFIG_DEBOUNCE: Duration = Duration::from_millis(160);
+
+/// `AVAuthorizationStatus` values from AVFoundation (`AVCaptureDevice.h`).
+const AV_AUTH_NOT_DETERMINED: isize = 0;
+const AV_AUTH_AUTHORIZED: isize = 3;
+
 struct SendObj<T>(T);
 unsafe impl<T> Send for SendObj<T> {}
 unsafe impl<T> Sync for SendObj<T> {}
+
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct ActiveTask {
     request: SendObj<Retained<SFSpeechAudioBufferRecognitionRequest>>,
@@ -60,12 +75,15 @@ struct EngineState {
     active: Option<ActiveTask>,
     config_observer: Option<SendObj<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     last_restart_at: Option<Instant>,
+    consecutive_transient_errors: u32,
     on_device: bool,
 }
 
 struct SpeechRuntime {
     stopped: AtomicBool,
     generation: AtomicU64,
+    rotate_scheduled: AtomicBool,
+    config_rebuild_pending: AtomicBool,
     /// Shared request pointer read from the CoreAudio tap callback without blocking heavy locks.
     tap_request: Mutex<Option<SendObj<Retained<SFSpeechAudioBufferRecognitionRequest>>>>,
     state: Mutex<EngineState>,
@@ -89,6 +107,8 @@ impl SpeechSession {
         let runtime = Arc::new(SpeechRuntime {
             stopped: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            rotate_scheduled: AtomicBool::new(false),
+            config_rebuild_pending: AtomicBool::new(false),
             tap_request: Mutex::new(None),
             state: Mutex::new(EngineState {
                 locale_id: locale_id.to_string(),
@@ -98,6 +118,7 @@ impl SpeechSession {
                 active: None,
                 config_observer: None,
                 last_restart_at: None,
+                consecutive_transient_errors: 0,
                 on_device: false,
             }),
             on_event,
@@ -110,39 +131,7 @@ impl SpeechSession {
             return Self { runtime };
         }
 
-        let auth = unsafe { SFSpeechRecognizer::authorizationStatus() };
-        match auth {
-            SFSpeechRecognizerAuthorizationStatus::Authorized => {
-                let rt = runtime.clone();
-                run_on_main_queue(move || rt.begin_listening());
-            }
-            SFSpeechRecognizerAuthorizationStatus::NotDetermined => {
-                let rt = runtime.clone();
-                let block = RcBlock::new(move |status: SFSpeechRecognizerAuthorizationStatus| {
-                    if rt.stopped.load(Ordering::Acquire) {
-                        return;
-                    }
-                    match status {
-                        SFSpeechRecognizerAuthorizationStatus::Authorized => {
-                            let rt2 = rt.clone();
-                            run_on_main_queue(move || rt2.begin_listening());
-                        }
-                        _ => {
-                            rt.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
-                        }
-                    }
-                });
-                unsafe {
-                    SFSpeechRecognizer::requestAuthorization(&block);
-                }
-            }
-            SFSpeechRecognizerAuthorizationStatus::Denied
-            | SFSpeechRecognizerAuthorizationStatus::Restricted
-            | _ => {
-                runtime.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
-            }
-        }
-
+        runtime.request_microphone_then_speech_authorization();
         Self { runtime }
     }
 
@@ -158,8 +147,9 @@ impl SpeechSession {
                 return;
             }
             let audio_running = {
-                let mut st = rt.state.lock().unwrap();
+                let mut st = lock_unpoisoned(&rt.state);
                 st.contextual_hints = contextual_hints;
+                st.consecutive_transient_errors = 0;
                 st.audio_engine.is_some()
             };
             if audio_running {
@@ -180,10 +170,11 @@ impl SpeechSession {
                 return;
             }
             let (changed, audio_running) = {
-                let mut st = rt.state.lock().unwrap();
+                let mut st = lock_unpoisoned(&rt.state);
                 let changed = st.locale_id != locale_owned;
                 st.locale_id = locale_owned;
                 st.contextual_hints = contextual_hints;
+                st.consecutive_transient_errors = 0;
                 if changed {
                     st.recognizer = None;
                 }
@@ -218,6 +209,86 @@ impl SpeechRuntime {
         }
     }
 
+    /// Step 1 of TCC authorization: ensure Microphone access is granted before touching
+    /// `AVAudioEngine::inputNode()` (which otherwise returns a 0 Hz format while prompting).
+    fn request_microphone_then_speech_authorization(self: &Arc<Self>) {
+        let Some(av_capture_device) = AnyClass::get(c"AVCaptureDevice") else {
+            self.request_speech_authorization();
+            return;
+        };
+        let media_type = NSString::from_str("soun"); // AVMediaTypeAudio
+        let status: isize = unsafe {
+            msg_send![av_capture_device, authorizationStatusForMediaType: &*media_type]
+        };
+
+        match status {
+            AV_AUTH_AUTHORIZED => self.request_speech_authorization(),
+            AV_AUTH_NOT_DETERMINED => {
+                let rt = self.clone();
+                let block = RcBlock::new(move |granted: Bool| {
+                    if rt.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if granted.as_bool() {
+                        let rt2 = rt.clone();
+                        run_on_main_queue(move || rt2.request_speech_authorization());
+                    } else {
+                        rt.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
+                    }
+                });
+                unsafe {
+                    let _: () = msg_send![
+                        av_capture_device,
+                        requestAccessForMediaType: &*media_type,
+                        completionHandler: &*block
+                    ];
+                }
+            }
+            _ => {
+                self.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
+            }
+        }
+    }
+
+    /// Step 2 of TCC authorization: verify / request `SFSpeechRecognizer` permission.
+    fn request_speech_authorization(self: &Arc<Self>) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let auth = unsafe { SFSpeechRecognizer::authorizationStatus() };
+        match auth {
+            SFSpeechRecognizerAuthorizationStatus::Authorized => {
+                let rt = self.clone();
+                run_on_main_queue(move || rt.begin_listening());
+            }
+            SFSpeechRecognizerAuthorizationStatus::NotDetermined => {
+                let rt = self.clone();
+                let block = RcBlock::new(move |status: SFSpeechRecognizerAuthorizationStatus| {
+                    if rt.stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match status {
+                        SFSpeechRecognizerAuthorizationStatus::Authorized => {
+                            let rt2 = rt.clone();
+                            run_on_main_queue(move || rt2.begin_listening());
+                        }
+                        _ => {
+                            rt.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
+                        }
+                    }
+                });
+                unsafe {
+                    SFSpeechRecognizer::requestAuthorization(&block);
+                }
+            }
+            SFSpeechRecognizerAuthorizationStatus::Denied
+            | SFSpeechRecognizerAuthorizationStatus::Restricted
+            | _ => {
+                self.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
+            }
+        }
+    }
+
     fn begin_listening(self: &Arc<Self>) {
         if self.stopped.load(Ordering::Acquire) {
             return;
@@ -237,12 +308,14 @@ impl SpeechRuntime {
         }
         if self.init_recognizer() {
             self.rotate_recognition_task();
+        } else {
+            self.release_audio_and_active_task();
         }
     }
 
     fn init_recognizer(&self) -> bool {
         let locale_id = {
-            let st = self.state.lock().unwrap();
+            let st = lock_unpoisoned(&self.state);
             st.locale_id.clone()
         };
         let ns_locale_id = NSString::from_str(&locale_id);
@@ -268,7 +341,7 @@ impl SpeechRuntime {
 
         let on_device = unsafe { recognizer.supportsOnDeviceRecognition() };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_unpoisoned(&self.state);
             st.recognizer = Some(SendObj(recognizer));
             st.on_device = on_device;
         }
@@ -276,6 +349,9 @@ impl SpeechRuntime {
     }
 
     fn start_audio_engine(self: &Arc<Self>) -> bool {
+        if self.stopped.load(Ordering::Acquire) {
+            return false;
+        }
         self.stop_audio_engine_only();
 
         let engine = unsafe { AVAudioEngine::new() };
@@ -284,7 +360,9 @@ impl SpeechRuntime {
         let sample_rate = unsafe { format.sampleRate() };
         let channels = unsafe { format.channelCount() };
         if sample_rate <= 0.0 || channels == 0 {
-            self.emit(SpeechEvent::Status(SpeechStatus::PermissionDenied));
+            self.emit(SpeechEvent::Status(SpeechStatus::Unavailable(
+                "No active audio input device detected".to_string(),
+            )));
             return false;
         }
 
@@ -309,7 +387,6 @@ impl SpeechRuntime {
         let tap_ptr = RcBlock::as_ptr(&tap_block);
 
         unsafe {
-            // `AVAudioInputNode` inherits `AVAudioNode`; deref cleanly via `&AVAudioNode`.
             let node: &AVAudioNode = &input_node;
             node.removeTapOnBus(0);
             node.installTapOnBus_bufferSize_format_block(0, 1024, Some(&format), tap_ptr);
@@ -327,7 +404,7 @@ impl SpeechRuntime {
         }
 
         // Observe audio hardware route changes (e.g. plugging in USB mic or switching AirPods)
-        // so the capture graph rebuilds cleanly instead of silently stalling.
+        // with a 160ms coalescing debounce so bursts of notifications rebuild the graph once.
         let rt_for_cfg = Arc::downgrade(self);
         let cfg_block = RcBlock::new(move |_note: NonNull<NSNotification>| {
             let Some(rt) = rt_for_cfg.upgrade() else {
@@ -336,11 +413,22 @@ impl SpeechRuntime {
             if rt.stopped.load(Ordering::Acquire) {
                 return;
             }
+            if rt
+                .config_rebuild_pending
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
             let rt2 = rt.clone();
-            run_on_main_queue(move || {
-                if !rt2.stopped.load(Ordering::Acquire) && rt2.start_audio_engine() {
-                    rt2.rotate_recognition_task();
-                }
+            std::thread::spawn(move || {
+                std::thread::sleep(AUDIO_CONFIG_DEBOUNCE);
+                run_on_main_queue(move || {
+                    rt2.config_rebuild_pending.store(false, Ordering::Release);
+                    if !rt2.stopped.load(Ordering::Acquire) && rt2.start_audio_engine() {
+                        rt2.rotate_recognition_task();
+                    }
+                });
             });
         });
         let center = NSNotificationCenter::defaultCenter();
@@ -354,10 +442,29 @@ impl SpeechRuntime {
             )
         };
 
-        {
-            let mut st = self.state.lock().unwrap();
-            st.audio_engine = Some(SendObj(engine));
-            st.config_observer = Some(SendObj(observer));
+        // Re-check `stopped` while holding the state lock so a concurrent `shutdown()` can never
+        // race with `start_audio_engine()` and leak a running engine or notification observer.
+        let aborted = {
+            let mut st = lock_unpoisoned(&self.state);
+            if self.stopped.load(Ordering::Acquire) {
+                true
+            } else {
+                st.audio_engine = Some(SendObj(engine.clone()));
+                st.config_observer = Some(SendObj(observer.clone()));
+                false
+            }
+        };
+        if aborted {
+            let raw: &AnyObject = unsafe { &*(Retained::as_ptr(&observer).cast::<AnyObject>()) };
+            unsafe {
+                center.removeObserver(raw);
+                let node: &AVAudioNode = &input_node;
+                node.removeTapOnBus(0);
+                if engine.isRunning() {
+                    engine.stop();
+                }
+            }
+            return false;
         }
 
         true
@@ -367,13 +474,15 @@ impl SpeechRuntime {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
+        self.rotate_scheduled.store(false, Ordering::Release);
         let my_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
 
         let (recognizer, on_device, hints, prev_active) = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_unpoisoned(&self.state);
             let Some(rec) = st.recognizer.as_ref().map(|r| r.0.clone()) else {
                 return;
             };
+            st.last_restart_at = Some(Instant::now());
             let prev = st.active.take();
             (rec, st.on_device, st.contextual_hints.clone(), prev)
         };
@@ -401,7 +510,7 @@ impl SpeechRuntime {
         // Swap the audio tap target immediately before cancelling the old task so zero audio
         // frames are lost across rotation boundaries.
         {
-            let mut tap_req = self.tap_request.lock().unwrap();
+            let mut tap_req = lock_unpoisoned(&self.tap_request);
             *tap_req = Some(SendObj(request.clone()));
         }
 
@@ -431,53 +540,56 @@ impl SpeechRuntime {
                     let text = unsafe { res.bestTranscription().formattedString().to_string() };
                     let is_final = unsafe { res.isFinal() };
                     if !text.is_empty() {
+                        lock_unpoisoned(&rt.state).consecutive_transient_errors = 0;
                         rt.emit(SpeechEvent::Transcript { text, is_final });
                     }
                     if is_final {
                         should_rotate = true;
-                    } else if let Ok(st) = rt.state.lock()
-                        && let Some(active) = st.active.as_ref()
-                        && active.started_at.elapsed() >= TASK_ROTATION_INTERVAL
-                    {
-                        should_rotate = true;
+                    } else {
+                        let st = lock_unpoisoned(&rt.state);
+                        if let Some(active) = st.active.as_ref()
+                            && active.started_at.elapsed() >= TASK_ROTATION_INTERVAL
+                        {
+                            should_rotate = true;
+                        }
                     }
                 }
 
                 if !error.is_null() {
                     let err = unsafe { &*error };
                     let code = err.code();
-                    // Transient silence / cancellation / session-expiry codes should seamlessly
-                    // rotate a fresh task rather than aborting voice-follow mid-talk.
+                    // Transient silence / cancellation / session-expiry codes seamlessly rotate a
+                    // fresh task, bounded by a consecutive-error cap so persistent failures stop cleanly.
                     if matches!(code, 203 | 209 | 216 | 301 | 1101 | 1107 | 1110) {
+                        let err_count = {
+                            let mut st = lock_unpoisoned(&rt.state);
+                            st.consecutive_transient_errors =
+                                st.consecutive_transient_errors.saturating_add(1);
+                            st.consecutive_transient_errors
+                        };
+                        if err_count >= MAX_CONSECUTIVE_TRANSIENT_ERRORS {
+                            let desc = err.localizedDescription().to_string();
+                            let rt_err = rt.clone();
+                            run_on_main_queue(move || {
+                                rt_err.release_audio_and_active_task();
+                                rt_err.emit(SpeechEvent::Status(SpeechStatus::Error(desc)));
+                            });
+                            return;
+                        }
                         should_rotate = true;
                     } else {
                         let desc = err.localizedDescription().to_string();
-                        rt.emit(SpeechEvent::Status(SpeechStatus::Error(desc)));
+                        let rt_err = rt.clone();
+                        run_on_main_queue(move || {
+                            rt_err.release_audio_and_active_task();
+                            rt_err.emit(SpeechEvent::Status(SpeechStatus::Error(desc)));
+                        });
                         return;
                     }
                 }
 
                 if should_rotate {
-                    let allow_now = {
-                        let mut st = rt.state.lock().unwrap();
-                        let ok = st
-                            .last_restart_at
-                            .is_none_or(|t| t.elapsed() >= ERROR_RESTART_BACKOFF);
-                        if ok {
-                            st.last_restart_at = Some(Instant::now());
-                        }
-                        ok
-                    };
-                    if allow_now {
-                        let rt2 = rt.clone();
-                        run_on_main_queue(move || {
-                            if !rt2.stopped.load(Ordering::Acquire)
-                                && rt2.generation.load(Ordering::Acquire) == my_gen
-                            {
-                                rt2.rotate_recognition_task();
-                            }
-                        });
-                    }
+                    rt.schedule_task_rotation(my_gen);
                 }
             },
         );
@@ -486,28 +598,79 @@ impl SpeechRuntime {
             recognizer.recognitionTaskWithRequest_resultHandler(&request, &result_block)
         };
 
-        {
-            let mut st = self.state.lock().unwrap();
+        let aborted = {
+            let mut st = lock_unpoisoned(&self.state);
             if self.stopped.load(Ordering::Acquire) {
-                unsafe {
-                    request.endAudio();
-                    task.cancel();
-                }
-                return;
+                true
+            } else {
+                st.active = Some(ActiveTask {
+                    request: SendObj(request.clone()),
+                    task: SendObj(task.clone()),
+                    started_at: Instant::now(),
+                });
+                false
             }
-            st.active = Some(ActiveTask {
-                request: SendObj(request),
-                task: SendObj(task),
-                started_at: Instant::now(),
-            });
+        };
+        if aborted {
+            unsafe {
+                request.endAudio();
+                task.cancel();
+            }
+            return;
         }
 
         self.emit(SpeechEvent::Status(SpeechStatus::Listening { on_device }));
     }
 
+    /// Schedule a task rotation immediately or after the remaining backoff delay so a finished
+    /// task is never silently dropped inside the backoff window.
+    fn schedule_task_rotation(self: &Arc<Self>, expected_gen: u64) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .rotate_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        let delay = {
+            let st = lock_unpoisoned(&self.state);
+            st.last_restart_at
+                .and_then(|t| ERROR_RESTART_BACKOFF.checked_sub(t.elapsed()))
+                .unwrap_or(Duration::ZERO)
+        };
+
+        let rt = self.clone();
+        if delay.is_zero() {
+            run_on_main_queue(move || {
+                rt.rotate_scheduled.store(false, Ordering::Release);
+                if !rt.stopped.load(Ordering::Acquire)
+                    && rt.generation.load(Ordering::Acquire) == expected_gen
+                {
+                    rt.rotate_recognition_task();
+                }
+            });
+        } else {
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                run_on_main_queue(move || {
+                    rt.rotate_scheduled.store(false, Ordering::Release);
+                    if !rt.stopped.load(Ordering::Acquire)
+                        && rt.generation.load(Ordering::Acquire) == expected_gen
+                    {
+                        rt.rotate_recognition_task();
+                    }
+                });
+            });
+        }
+    }
+
     fn stop_audio_engine_only(&self) {
         let (engine, observer) = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_unpoisoned(&self.state);
             (st.audio_engine.take(), st.config_observer.take())
         };
         if let Some(obs) = observer {
@@ -529,16 +692,17 @@ impl SpeechRuntime {
         }
     }
 
-    fn shutdown(&self) {
-        if self.stopped.swap(true, Ordering::AcqRel) {
-            return;
-        }
+    /// Release microphone capture and active recognition task on fatal errors without preventing
+    /// the error status event from being delivered.
+    fn release_audio_and_active_task(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut tap_req) = self.tap_request.lock() {
+        self.rotate_scheduled.store(false, Ordering::Release);
+        {
+            let mut tap_req = lock_unpoisoned(&self.tap_request);
             *tap_req = None;
         }
         let active = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_unpoisoned(&self.state);
             st.active.take()
         };
         if let Some(old) = active {
@@ -548,9 +712,15 @@ impl SpeechRuntime {
             }
         }
         self.stop_audio_engine_only();
-        if let Ok(mut st) = self.state.lock() {
-            st.recognizer = None;
+    }
+
+    fn shutdown(&self) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
         }
+        self.release_audio_and_active_task();
+        let mut st = lock_unpoisoned(&self.state);
+        st.recognizer = None;
     }
 }
 
@@ -568,9 +738,8 @@ fn has_required_usage_descriptions() -> bool {
 fn run_on_main_queue(f: impl FnOnce() + Send + 'static) {
     let cell = Mutex::new(Some(f));
     let block = RcBlock::new(move || {
-        if let Ok(mut guard) = cell.lock()
-            && let Some(job) = guard.take()
-        {
+        let mut guard = lock_unpoisoned(&cell);
+        if let Some(job) = guard.take() {
             job();
         }
     });

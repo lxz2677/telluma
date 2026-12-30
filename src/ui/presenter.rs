@@ -345,6 +345,7 @@ pub struct PresenterView {
     titlebar_drag_armed: bool,
     body_drag_origin: Option<gpui::Point<Pixels>>,
     pending_seek_byte: Option<usize>,
+    pending_seek_task: Option<Task<()>>,
     compact_notes_scroll: ScrollHandle,
     full_notes_scroll: ScrollHandle,
     auto_scroll: bool,
@@ -592,6 +593,7 @@ impl PresenterView {
             titlebar_drag_armed: false,
             body_drag_origin: None,
             pending_seek_byte: None,
+            pending_seek_task: None,
             compact_notes_scroll: ScrollHandle::new(),
             full_notes_scroll: ScrollHandle::new(),
             auto_scroll: false,
@@ -853,6 +855,8 @@ impl PresenterView {
             return true;
         }
         self.flush_note_editor(cx);
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
         let editor = self.create_note_editor(step_index, window, cx);
         let fh = editor.field.focus_handle(cx);
         self.note_editor = Some(editor);
@@ -988,6 +992,7 @@ impl PresenterView {
         self.compact_hovered = false;
         self.toolbar_hovered = false;
         self.notes_hovered = false;
+        self.titlebar_drag_armed = false;
         self.body_drag_origin = None;
         self.pending_seek_byte = None;
         self.auto_scroll_last_tick = None;
@@ -1176,6 +1181,8 @@ impl PresenterView {
         );
         self.voice_scroll_active = false;
         self.voice_scroll_last_tick = None;
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
 
         let target_locale = resolve_voice_locale(self.voice_locale, &cur_owned, self.lang);
         let locale_changed = target_locale != self.voice_active_locale;
@@ -1272,6 +1279,8 @@ impl PresenterView {
         self.voice_status = None;
         self.voice_scroll_last_tick = None;
         self.voice_scroll_active = false;
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
         if let Some(session) = self.voice_session.take() {
             session.stop();
         }
@@ -1313,6 +1322,23 @@ impl PresenterView {
         cx.notify();
     }
 
+    /// Defer single-click seek slightly (~220ms) so double-clicking a line to edit speaker notes
+    /// cancels the pending seek cleanly without unnecessarily resetting the ASR task.
+    fn schedule_seek_voice_to_byte_offset(&mut self, byte_offset: usize, cx: &mut Context<Self>) {
+        if !self.voice_follow || self.note_editor.is_some() || self.player.ending_overview {
+            return;
+        }
+        self.pending_seek_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending_seek_task = None;
+                this.seek_voice_to_byte_offset(byte_offset, cx);
+            });
+        }));
+    }
+
     fn seek_voice_to_byte_offset(&mut self, byte_offset: usize, cx: &mut Context<Self>) {
         if !self.voice_follow || self.note_editor.is_some() || self.player.ending_overview {
             return;
@@ -1338,6 +1364,8 @@ impl PresenterView {
                     status,
                     platform::SpeechStatus::PermissionDenied
                         | platform::SpeechStatus::MissingUsageDescription
+                        | platform::SpeechStatus::Unavailable(_)
+                        | platform::SpeechStatus::Error(_)
                 );
                 self.voice_status = Some(status);
                 if fatal && let Some(session) = self.voice_session.take() {
@@ -2585,7 +2613,7 @@ impl PresenterView {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.body_drag_origin = None;
                     if let Some(byte_offset) = this.pending_seek_byte.take() {
-                        this.seek_voice_to_byte_offset(byte_offset, cx);
+                        this.schedule_seek_voice_to_byte_offset(byte_offset, cx);
                     }
                 }),
             )
@@ -2637,6 +2665,7 @@ impl PresenterView {
                             if event.click_count >= 2 && can_edit_notes {
                                 this.body_drag_origin = None;
                                 this.pending_seek_byte = None;
+                                this.pending_seek_task = None;
                                 cx.stop_propagation();
                                 this.enter_note_editing(window, cx);
                             } else if event.click_count == 1 {
@@ -3458,21 +3487,40 @@ impl PresenterView {
                                         MouseButton::Left,
                                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                             if event.click_count >= 2 && can_edit_notes {
+                                                this.body_drag_origin = None;
                                                 this.pending_seek_byte = None;
+                                                this.pending_seek_task = None;
                                                 cx.stop_propagation();
                                                 this.enter_note_editing(window, cx);
+                                            } else if event.click_count == 1 {
+                                                this.body_drag_origin = Some(event.position);
                                             }
                                         }),
                                     )
                                     .on_mouse_up(
                                         MouseButton::Left,
-                                        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                            let moved_far = this.body_drag_origin.take().is_some_and(
+                                                |origin| {
+                                                    let dx = f32::from(event.position.x - origin.x);
+                                                    let dy = f32::from(event.position.y - origin.y);
+                                                    dx * dx + dy * dy >= 16.0
+                                                },
+                                            );
                                             if let Some(byte_offset) = this.pending_seek_byte.take()
+                                                && !moved_far
                                             {
-                                                this.seek_voice_to_byte_offset(byte_offset, cx);
+                                                this.schedule_seek_voice_to_byte_offset(
+                                                    byte_offset,
+                                                    cx,
+                                                );
                                             }
                                         }),
                                     )
+                                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                                        this.body_drag_origin = None;
+                                        this.pending_seek_byte = None;
+                                    }))
                                     .child(notes_body)
                                     .into_any_element()
                             }),
