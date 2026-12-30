@@ -1833,6 +1833,30 @@ pub fn icon_video_loop(size_px: f32, color: Hsla) -> AnyElement {
     })
 }
 
+/// Crisp microphone icon for Presenter voice-follow mode.
+pub fn icon_mic(size_px: f32, color: Hsla) -> AnyElement {
+    icon_canvas(size_px, move |b, window| {
+        let mut pb = stroke_builder(1.65);
+        // Capsule body (rounded vertical pill centered at x=12, y=4..14)
+        pb.move_to(norm(b, 9.2, 6.8));
+        pb.curve_to(norm(b, 14.8, 6.8), norm(b, 12.0, 3.4));
+        pb.line_to(norm(b, 14.8, 11.4));
+        pb.curve_to(norm(b, 9.2, 11.4), norm(b, 12.0, 14.8));
+        pb.close();
+        // Cradle U-arc around lower half
+        pb.move_to(norm(b, 6.2, 11.2));
+        pb.curve_to(norm(b, 17.8, 11.2), norm(b, 12.0, 19.6));
+        // Stand stem + base
+        pb.move_to(norm(b, 12.0, 16.6));
+        pb.line_to(norm(b, 12.0, 20.4));
+        pb.move_to(norm(b, 8.6, 20.4));
+        pb.line_to(norm(b, 15.4, 20.4));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Speaker-with-waves unmuted audio icon.
 pub fn icon_volume_on(size_px: f32, color: Hsla) -> AnyElement {
     icon_canvas(size_px, move |b, window| {

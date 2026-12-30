@@ -152,22 +152,22 @@ impl Default for SignatureSettings {
 }
 
 /// Default speaker-notes font size (pt) in the desktop Presenter window.
-pub const DEFAULT_PRESENTER_FONT_SIZE: u16 = 18;
+pub const DEFAULT_PRESENTER_FONT_SIZE: u16 = 26;
 /// Minimum allowed speaker-notes font size (pt) in the Presenter window.
 pub const MIN_PRESENTER_FONT_SIZE: u16 = 13;
 /// Maximum allowed speaker-notes font size (pt) in the Presenter window.
-pub const MAX_PRESENTER_FONT_SIZE: u16 = 32;
+pub const MAX_PRESENTER_FONT_SIZE: u16 = 64;
 
 /// Default Compact presenter prompter width (logical px).
-pub const DEFAULT_COMPACT_PRESENTER_WIDTH: u16 = 660;
+pub const DEFAULT_COMPACT_PRESENTER_WIDTH: u16 = 520;
 /// Default Compact presenter prompter height (logical px).
-pub const DEFAULT_COMPACT_PRESENTER_HEIGHT: u16 = 216;
+pub const DEFAULT_COMPACT_PRESENTER_HEIGHT: u16 = 156;
 /// Minimum allowed Compact presenter prompter width (logical px).
-pub const MIN_COMPACT_PRESENTER_WIDTH: u16 = 380;
+pub const MIN_COMPACT_PRESENTER_WIDTH: u16 = 360;
 /// Maximum allowed Compact presenter prompter width (logical px).
 pub const MAX_COMPACT_PRESENTER_WIDTH: u16 = 1200;
 /// Minimum allowed Compact presenter prompter height (logical px).
-pub const MIN_COMPACT_PRESENTER_HEIGHT: u16 = 120;
+pub const MIN_COMPACT_PRESENTER_HEIGHT: u16 = 108;
 /// Maximum allowed Compact presenter prompter height (logical px).
 pub const MAX_COMPACT_PRESENTER_HEIGHT: u16 = 560;
 
@@ -209,6 +209,53 @@ where
     Ok(val.and_then(|v| serde_json::from_value::<AutoResizeMode>(v).ok()))
 }
 
+/// Preferred speech recognition locale for Presenter voice-follow scrolling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VoiceLocale {
+    /// Detect `zh-CN` vs `en-US` automatically from the current step's speaker notes.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    /// Mandarin Chinese (`zh-CN`).
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    /// English (`en-US`).
+    #[serde(rename = "en-US")]
+    EnUs,
+}
+
+impl VoiceLocale {
+    /// Cycle `Auto → ZhCn → EnUs → Auto`.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::ZhCn,
+            Self::ZhCn => Self::EnUs,
+            Self::EnUs => Self::Auto,
+        }
+    }
+
+    /// Explicit BCP-47 locale identifier when pinned, or `None` for [`Self::Auto`].
+    pub const fn explicit_bcp47(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::ZhCn => Some("zh-CN"),
+            Self::EnUs => Some("en-US"),
+        }
+    }
+}
+
+fn deserialize_voice_locale_forgiving<'de, D>(
+    deserializer: D,
+) -> Result<VoiceLocale, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(val
+        .and_then(|v| serde_json::from_value::<VoiceLocale>(v).ok())
+        .unwrap_or_default())
+}
+
 /// Wire representation of [`PlaybackSettings`] providing seamless forward/backward compatibility
 /// between legacy `auto_resize_16_9: bool` configs and the 3-way [`AutoResizeMode`] enum.
 #[derive(Serialize, Deserialize)]
@@ -235,6 +282,12 @@ struct PlaybackSettingsWire {
     presenter_compact_height: Option<u16>,
     #[serde(default = "default_presenter_scroll_speed")]
     presenter_scroll_speed: u16,
+    #[serde(default = "default_true")]
+    presenter_voice_follow: bool,
+    #[serde(default = "default_true")]
+    presenter_voice_auto_advance: bool,
+    #[serde(default, deserialize_with = "deserialize_voice_locale_forgiving")]
+    presenter_voice_locale: VoiceLocale,
 }
 
 /// Global playback preferences (`docs/app-shell.md`).
@@ -256,6 +309,12 @@ pub struct PlaybackSettings {
     pub presenter_compact_height: Option<u16>,
     /// Preferred speaker-notes auto-scroll speed multiplier × 100 (`50`..=`200`, default `100` = `1.0×`).
     pub presenter_scroll_speed: u16,
+    /// Enable voice-follow scrolling automatically when opening the Presenter window (default `true`).
+    pub presenter_voice_follow: bool,
+    /// Automatically advance to the next step when voice-follow finishes the current step's notes.
+    pub presenter_voice_auto_advance: bool,
+    /// Preferred speech recognition locale for voice-follow mode.
+    pub presenter_voice_locale: VoiceLocale,
 }
 
 impl From<PlaybackSettingsWire> for PlaybackSettings {
@@ -274,6 +333,9 @@ impl From<PlaybackSettingsWire> for PlaybackSettings {
             presenter_compact_width: wire.presenter_compact_width,
             presenter_compact_height: wire.presenter_compact_height,
             presenter_scroll_speed: wire.presenter_scroll_speed,
+            presenter_voice_follow: wire.presenter_voice_follow,
+            presenter_voice_auto_advance: wire.presenter_voice_auto_advance,
+            presenter_voice_locale: wire.presenter_voice_locale,
         }
     }
 }
@@ -290,6 +352,9 @@ impl From<PlaybackSettings> for PlaybackSettingsWire {
             presenter_compact_width: pb.presenter_compact_width,
             presenter_compact_height: pb.presenter_compact_height,
             presenter_scroll_speed: pb.presenter_scroll_speed,
+            presenter_voice_follow: pb.presenter_voice_follow,
+            presenter_voice_auto_advance: pb.presenter_voice_auto_advance,
+            presenter_voice_locale: pb.presenter_voice_locale,
         }
     }
 }
@@ -305,6 +370,9 @@ impl Default for PlaybackSettings {
             presenter_compact_width: None,
             presenter_compact_height: None,
             presenter_scroll_speed: DEFAULT_PRESENTER_SCROLL_SPEED,
+            presenter_voice_follow: true,
+            presenter_voice_auto_advance: true,
+            presenter_voice_locale: VoiceLocale::Auto,
         }
     }
 }
@@ -928,11 +996,19 @@ mod tests {
             legacy.playback.clamped_presenter_scroll_speed(),
             DEFAULT_PRESENTER_SCROLL_SPEED
         );
+        assert_eq!(
+            legacy.playback.clamped_presenter_font_size(),
+            DEFAULT_PRESENTER_FONT_SIZE
+        );
+        assert!(legacy.playback.presenter_voice_follow);
+        assert!(legacy.playback.presenter_voice_auto_advance);
+        assert_eq!(legacy.playback.presenter_voice_locale, VoiceLocale::Auto);
 
         let mut cfg = AppSettings::default();
         cfg.playback.presenter_compact_width = Some(200);
         cfg.playback.presenter_compact_height = Some(9999);
         cfg.playback.presenter_scroll_speed = 130;
+        cfg.playback.presenter_font_size = 96;
         assert_eq!(
             cfg.playback.clamped_compact_presenter_size(),
             (
@@ -941,14 +1017,21 @@ mod tests {
             )
         );
         assert_eq!(cfg.playback.clamped_presenter_scroll_speed(), 150);
+        assert_eq!(cfg.playback.clamped_presenter_font_size(), MAX_PRESENTER_FONT_SIZE);
 
         cfg.playback.presenter_compact_width = Some(720);
         cfg.playback.presenter_compact_height = Some(240);
         cfg.playback.presenter_scroll_speed = 75;
+        cfg.playback.presenter_font_size = 48;
+        cfg.playback.presenter_voice_auto_advance = false;
+        cfg.playback.presenter_voice_locale = VoiceLocale::ZhCn;
         let json = serde_json::to_string(&cfg).expect("serialize");
         let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded.playback.clamped_compact_presenter_size(), (720.0, 240.0));
         assert_eq!(decoded.playback.clamped_presenter_scroll_speed(), 75);
+        assert_eq!(decoded.playback.clamped_presenter_font_size(), 48);
+        assert!(!decoded.playback.presenter_voice_auto_advance);
+        assert_eq!(decoded.playback.presenter_voice_locale, VoiceLocale::ZhCn);
     }
 
     #[test]

@@ -196,6 +196,31 @@ impl UiTheme {
     pub fn presenter_toolbar_glass_bg(&self) -> Hsla {
         self.panel.opacity(0.92)
     }
+
+    /// Always-dark opaque obsidian HUD palette for the Compact floating teleprompter bar.
+    ///
+    /// Designed to blend into the top bezel / camera area without facial screen glare, with zero
+    /// compositor blur overhead (`WindowBackgroundAppearance::Opaque`) and identical rendering
+    /// across macOS and Windows.
+    pub fn compact_prompter_hud(&self) -> Self {
+        // Lift dark accents slightly so active highlights and the 2px progress line stay crisp on obsidian.
+        let mut hud_accent = self.accent;
+        hud_accent.l = hud_accent.l.max(0.60);
+        hud_accent.s = hud_accent.s.max(0.70);
+
+        let mut theme = Self::new(hud_accent, ThemeMode::Dark);
+        theme.panel = hex(0x0b0c10);
+        theme.window_bg = hex(0x13151b);
+        theme.control_bg = hex_alpha(0xffffff, 0.08);
+        theme.border = hex_alpha(0xffffff, 0.12);
+        theme.separator = hex_alpha(0xffffff, 0.08);
+        theme.hover = hex_alpha(0xffffff, 0.11);
+        theme.pressed = hex_alpha(0xffffff, 0.17);
+        theme.text = hex(0xf5f6f8);
+        theme.text_2 = hex_alpha(0xe5e7eb, 0.78);
+        theme.text_3 = hex_alpha(0xcbd5e1, 0.56);
+        theme
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +253,12 @@ mod tests {
         assert!(dark_glass.l < 0.25 && dark_glass.a < 0.85);
         assert!(light_bar.l > 0.9 && light_bar.a > 0.85);
         assert!(dark_bar.l < 0.25 && dark_bar.a > 0.85);
+
+        let hud = default_ui.compact_prompter_hud();
+        assert!(hud.is_dark());
+        assert_eq!(hud.panel.a, 1.0);
+        assert!(hud.panel.l < 0.08);
+        assert!(hud.text.l > 0.92);
+        assert!(hud.accent.l >= 0.60);
     }
 }
