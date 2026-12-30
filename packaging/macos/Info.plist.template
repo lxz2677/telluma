@@ -35,6 +35,10 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>用于提词器语音跟随功能，实时跟随你的语速自动滚动与翻页。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>用于提词器语音跟随功能，在本地将语音实时匹配到演讲备注。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

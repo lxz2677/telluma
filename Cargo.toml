@@ -28,6 +28,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 getrandom = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 async-channel = "2"
+pinyin = "0.11"
 tree-sitter-highlight = "0.25"
 tree-sitter-python = "0.25"
 tree-sitter-typescript = "0.23"
@@ -43,8 +44,10 @@ core-text = "21"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSColor", "NSColorSpace", "NSCursor", "NSEvent", "NSImage", "NSScreen", "NSView", "NSWindow"] }
+objc2-avf-audio = { version = "0.3", features = ["AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes", "block2"] }
 objc2-core-foundation = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSGeometry", "NSLocale", "NSNotification", "NSOperation", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSLocale", "NSNotification", "NSOperation", "NSString"] }
+objc2-speech = { version = "0.3", features = ["SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFSpeechRecognizer", "SFTranscription", "block2"] }
 raw-window-handle = "0.6"
 
 # Optimize third-party crates (GPUI, Taffy, Lyon, Tree-sitter) in dev builds so interactive

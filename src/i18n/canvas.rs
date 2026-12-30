@@ -1806,6 +1806,13 @@ impl Lang {
         }
     }
 
+    pub const fn tip_presenter_reset_size(self) -> &'static str {
+        match self {
+            Self::Zh => "重置提词条大小与位置",
+            Self::En => "Reset prompter size & position",
+        }
+    }
+
     pub const fn tip_presenter_compact(self) -> &'static str {
         match self {
             Self::Zh => "切换紧凑提词条",
@@ -1842,6 +1849,90 @@ impl Lang {
         match self {
             Self::Zh => "切换自动滚动速度",
             Self::En => "Cycle auto-scroll speed",
+        }
+    }
+
+    pub const fn tip_presenter_voice_follow(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::Zh, true) => "关闭语音跟随",
+            (Self::Zh, false) => "开启语音跟随（边说边滚）",
+            (Self::En, true) => "Stop voice follow",
+            (Self::En, false) => "Start voice follow (scroll as you speak)",
+        }
+    }
+
+    pub const fn tip_presenter_voice_auto_advance(self, enabled: bool) -> &'static str {
+        match (self, enabled) {
+            (Self::Zh, true) => "念完尾句自动翻到下一张卡（已开启）",
+            (Self::Zh, false) => "念完尾句自动翻到下一张卡（已关闭）",
+            (Self::En, true) => "Auto-advance to next card at end of note (On)",
+            (Self::En, false) => "Auto-advance to next card at end of note (Off)",
+        }
+    }
+
+    pub const fn presenter_voice_auto_advance_badge(self) -> &'static str {
+        match self {
+            Self::Zh => "自动翻页",
+            Self::En => "Auto-next",
+        }
+    }
+
+    pub const fn presenter_voice_locale_badge(self, locale: crate::model::VoiceLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Zh, crate::model::VoiceLocale::Auto) => "自动",
+            (Self::Zh, crate::model::VoiceLocale::ZhCn) => "中",
+            (Self::Zh, crate::model::VoiceLocale::EnUs) => "EN",
+            (Self::En, crate::model::VoiceLocale::Auto) => "Auto",
+            (Self::En, crate::model::VoiceLocale::ZhCn) => "ZH",
+            (Self::En, crate::model::VoiceLocale::EnUs) => "EN",
+        }
+    }
+
+    pub fn tip_presenter_voice_locale(
+        self,
+        locale: crate::model::VoiceLocale,
+        resolved: &str,
+    ) -> String {
+        match (self, locale) {
+            (Self::Zh, crate::model::VoiceLocale::Auto) => {
+                format!("语音识别语言：自动（当前 {resolved}），点击切换")
+            }
+            (Self::Zh, crate::model::VoiceLocale::ZhCn) => {
+                "语音识别语言：中文（点击切换）".to_string()
+            }
+            (Self::Zh, crate::model::VoiceLocale::EnUs) => {
+                "语音识别语言：English（点击切换）".to_string()
+            }
+            (Self::En, crate::model::VoiceLocale::Auto) => {
+                format!("Speech language: Auto ({resolved}) — click to cycle")
+            }
+            (Self::En, crate::model::VoiceLocale::ZhCn) => {
+                "Speech language: Chinese — click to cycle".to_string()
+            }
+            (Self::En, crate::model::VoiceLocale::EnUs) => {
+                "Speech language: English — click to cycle".to_string()
+            }
+        }
+    }
+
+    pub const fn presenter_voice_permission_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "请在「系统设置 → 隐私与安全性」允许麦克风与语音识别权限",
+            Self::En => "Allow Microphone & Speech Recognition in System Settings → Privacy & Security",
+        }
+    }
+
+    pub const fn presenter_voice_missing_plist_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "请通过打包后的 Telluma.app 启动以启用 macOS 语音识别权限",
+            Self::En => "Launch via bundled Telluma.app to enable macOS speech permissions",
+        }
+    }
+
+    pub const fn presenter_voice_unavailable_hint(self) -> &'static str {
+        match self {
+            Self::Zh => "当前无法使用语音识别，请检查麦克风或系统听写设置",
+            Self::En => "Speech recognition unavailable — check microphone or macOS Dictation settings",
         }
     }
 

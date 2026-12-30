@@ -13,25 +13,28 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, DispatchPhase, DisplayId, Entity, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollHandle, StyleRefinement, Subscription,
-    Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowHandle, WindowKind, WindowOptions, canvas, div, point, prelude::*, px, size,
+    Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollHandle,
+    StyleRefinement, StyledText, Subscription, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 
 use crate::engine::{
     COMPACT_PRESENTER_HEIGHT, COMPACT_PRESENTER_WIDTH, DisplayRect, EdgeGeometry, EdgePlayVisual,
     FULL_PRESENTER_HEIGHT, FULL_PRESENTER_WIDTH, NodePlayVisual, PRESENTER_AUTO_SCROLL_LEAD_IN_SECS,
-    PlayerState, PresenterLayoutMode, PresenterTimer, Rect, Size2, advance_presenter_scroll,
-    build_presenter_step_info, choose_initial_presenter_placement, compute_presenter_preview_boxes,
+    PlayerState, PresenterLayoutMode, PresenterTimer, Rect, Size2, VoiceFollower,
+    advance_presenter_scroll, build_presenter_step_info, choose_initial_presenter_placement,
+    compute_presenter_preview_boxes, compute_voice_target_scroll_y, extract_contextual_hints,
     format_presenter_scroll_speed, next_presenter_scroll_speed, next_presenter_stealth_on_toggle,
-    placement_for_compact_size, preview_camera_for_player, simulated_next_player,
+    placement_for_compact_size, preview_camera_for_player, resolve_voice_locale,
+    simulated_next_player, smooth_follow_scroll, step_presenter_font_size,
 };
 use crate::i18n::Lang;
 use crate::model::{
     Board, MAX_COMPACT_PRESENTER_HEIGHT, MAX_COMPACT_PRESENTER_WIDTH, MAX_PRESENTER_FONT_SIZE,
     MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH, MIN_PRESENTER_FONT_SIZE,
-    NodeContent, NodeId,
+    NodeContent, NodeId, VoiceLocale,
 };
 use crate::platform;
 use crate::theme::{Template, UiTheme};
@@ -44,8 +47,8 @@ use super::card_cache::{BakedCard, CardTextureCache, RasterTier};
 use super::edge::{EDGE_STROKE_WIDTH, EdgeRenderSpec, render_edges_layer};
 use super::icons::{
     icon_check, icon_chevron_left, icon_chevron_right, icon_close, icon_eye, icon_eye_off,
-    icon_layout_compact, icon_layout_full, icon_overview, icon_pause, icon_pencil, icon_play,
-    icon_reset,
+    icon_layout_compact, icon_layout_full, icon_mic, icon_overview, icon_pause, icon_pencil,
+    icon_play, icon_reset,
 };
 use super::node::{
     PaintableCard, render_cards_layer, render_fg_frees_layer, render_frames_layer,
@@ -340,6 +343,9 @@ pub struct PresenterView {
     toolbar_hovered: bool,
     notes_hovered: bool,
     titlebar_drag_armed: bool,
+    body_drag_origin: Option<gpui::Point<Pixels>>,
+    pending_seek_byte: Option<usize>,
+    pending_seek_task: Option<Task<()>>,
     compact_notes_scroll: ScrollHandle,
     full_notes_scroll: ScrollHandle,
     auto_scroll: bool,
@@ -347,6 +353,16 @@ pub struct PresenterView {
     auto_scroll_last_tick: Option<f64>,
     auto_scroll_delay_until: Option<f64>,
     auto_scroll_pending_check: bool,
+    voice_follow: bool,
+    voice_auto_advance: bool,
+    voice_locale: VoiceLocale,
+    voice_active_locale: &'static str,
+    voice_status: Option<platform::SpeechStatus>,
+    voice_follower: VoiceFollower,
+    voice_session: Option<platform::SpeechSession>,
+    _voice_task: Option<Task<()>>,
+    voice_scroll_last_tick: Option<f64>,
+    voice_scroll_active: bool,
     current_preview_view: Entity<PresenterPreviewView>,
     next_preview_view: Entity<PresenterPreviewView>,
     focus_handle: FocusHandle,
@@ -378,6 +394,8 @@ impl PresenterView {
         stealth: bool,
         font_size: u16,
         scroll_speed: u16,
+        voice_auto_advance: bool,
+        voice_locale: VoiceLocale,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -403,11 +421,21 @@ impl PresenterView {
                 let pb = st.settings().playback;
                 let new_font = pb.clamped_presenter_font_size();
                 let new_speed = pb.clamped_presenter_scroll_speed();
-                if this.lang != new_lang || this.font_size != new_font || this.scroll_speed != new_speed {
+                let new_voice_adv = pb.presenter_voice_auto_advance;
+                let new_voice_loc = pb.presenter_voice_locale;
+                if this.lang != new_lang
+                    || this.font_size != new_font
+                    || this.scroll_speed != new_speed
+                    || this.voice_auto_advance != new_voice_adv
+                    || this.voice_locale != new_voice_loc
+                {
                     let lang_changed = this.lang != new_lang;
+                    let loc_changed = this.voice_locale != new_voice_loc || lang_changed;
                     this.lang = new_lang;
                     this.font_size = new_font;
                     this.scroll_speed = new_speed;
+                    this.voice_auto_advance = new_voice_adv;
+                    this.voice_locale = new_voice_loc;
                     if lang_changed
                         && let Some(editor) = &this.note_editor
                     {
@@ -418,6 +446,9 @@ impl PresenterView {
                     if this.auto_scroll {
                         this.auto_scroll_pending_check = true;
                     }
+                    if loc_changed && this.voice_follow {
+                        this.sync_voice_session_locale();
+                    }
                     cx.notify();
                 }
             })
@@ -427,12 +458,13 @@ impl PresenterView {
             cx.observe(&store, |this, store, cx| {
                 let ui = store.read(cx).theme();
                 this.ui_theme = ui;
+                let editor_ui = this.active_ui_theme(this.mode.is_compact());
                 if let Some(editor) = &this.note_editor {
                     editor.field.update(cx, |f, cx| {
                         f.update_colors(
-                            ui.text,
-                            ui.text_3,
-                            ui.accent,
+                            editor_ui.text,
+                            editor_ui.text_3,
+                            editor_ui.accent,
                             gpui::transparent_black(),
                             gpui::transparent_black(),
                             cx,
@@ -475,20 +507,30 @@ impl PresenterView {
             }
         });
 
-        // Gentle ticker that ONLY repaints when the whole-second stopwatch readout actually advances.
+        // Gentle ticker that repaints ONLY when the stopwatch second changes or polls voice tail auto-advance.
         let timer_task = cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(250))
                     .await;
                 let keep_going = weak
                     .update(cx, |this, cx| {
+                        let now = this.now_secs();
                         if this.timer.is_running() {
-                            let sec = this.timer.elapsed_secs(this.now_secs()).floor() as u64;
+                            let sec = this.timer.elapsed_secs(now).floor() as u64;
                             if sec != this.last_displayed_sec {
                                 this.last_displayed_sec = sec;
                                 cx.notify();
                             }
+                        }
+                        if this.voice_follow
+                            && this.note_editor.is_none()
+                            && !this.player.ending_overview
+                            && this
+                                .voice_follower
+                                .poll_auto_advance(now, this.voice_auto_advance)
+                        {
+                            this.step_nav(PresenterCommand::Next, cx);
                         }
                     })
                     .is_ok();
@@ -510,6 +552,21 @@ impl PresenterView {
         };
 
         let step_notes = snapshot.board.step_notes.clone();
+        let initial_step_idx = if player.ending_overview || snapshot.board.steps.is_empty() {
+            None
+        } else {
+            Some(player.step.min(snapshot.board.steps.len() - 1))
+        };
+        let initial_note = initial_step_idx
+            .and_then(|idx| step_notes.get(idx))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let initial_next_note = initial_step_idx
+            .and_then(|idx| step_notes.get(idx + 1))
+            .map(|s| s.trim());
+        let voice_active_locale = resolve_voice_locale(voice_locale, initial_note, lang);
+        let voice_follower = VoiceFollower::new(initial_note, initial_next_note, 0.0);
+
         Self {
             host_window,
             snapshot,
@@ -534,6 +591,9 @@ impl PresenterView {
             toolbar_hovered: false,
             notes_hovered: false,
             titlebar_drag_armed: false,
+            body_drag_origin: None,
+            pending_seek_byte: None,
+            pending_seek_task: None,
             compact_notes_scroll: ScrollHandle::new(),
             full_notes_scroll: ScrollHandle::new(),
             auto_scroll: false,
@@ -541,6 +601,16 @@ impl PresenterView {
             auto_scroll_last_tick: None,
             auto_scroll_delay_until: None,
             auto_scroll_pending_check: false,
+            voice_follow: false,
+            voice_auto_advance,
+            voice_locale,
+            voice_active_locale,
+            voice_status: None,
+            voice_follower,
+            voice_session: None,
+            _voice_task: None,
+            voice_scroll_last_tick: None,
+            voice_scroll_active: false,
             current_preview_view,
             next_preview_view,
             focus_handle,
@@ -649,6 +719,9 @@ impl PresenterView {
                 self.auto_scroll_delay_until = None;
                 self.auto_scroll_pending_check = false;
             }
+            self.rebind_voice_follower_for_current_step(true);
+        } else {
+            self.sync_voice_follower_note_in_place();
         }
         cx.notify();
     }
@@ -692,14 +765,22 @@ impl PresenterView {
         }
     }
 
+    fn active_ui_theme(&self, compact: bool) -> UiTheme {
+        if compact {
+            self.ui_theme.compact_prompter_hud()
+        } else {
+            self.ui_theme
+        }
+    }
+
     fn create_note_editor(
         &self,
         step_index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PresenterNoteEditor {
-        let ui = self.ui_theme;
         let compact = self.mode.is_compact();
+        let ui = self.active_ui_theme(compact);
         let wrap_w = self.note_editor_wrap_width(window);
         let initial = self.step_note(step_index).to_string();
         let cfg = TextFieldConfig {
@@ -734,6 +815,7 @@ impl PresenterView {
                     return;
                 }
                 this.set_local_step_note(step_index, val.clone());
+                this.sync_voice_follower_note_in_place();
                 this.send_command(
                     PresenterCommand::SetStepNote {
                         step_index,
@@ -773,6 +855,8 @@ impl PresenterView {
             return true;
         }
         self.flush_note_editor(cx);
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
         let editor = self.create_note_editor(step_index, window, cx);
         let fh = editor.field.focus_handle(cx);
         self.note_editor = Some(editor);
@@ -890,6 +974,7 @@ impl PresenterView {
     /// Close this Presenter window cleanly and notify its host canvas so the HUD icon updates.
     pub fn close_self(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_closed();
+        self.stop_voice_follow(cx);
         self.flush_note_editor(cx);
         self.note_editor = None;
         self.save_compact_size_if_needed(window, cx);
@@ -907,6 +992,9 @@ impl PresenterView {
         self.compact_hovered = false;
         self.toolbar_hovered = false;
         self.notes_hovered = false;
+        self.titlebar_drag_armed = false;
+        self.body_drag_origin = None;
+        self.pending_seek_byte = None;
         self.auto_scroll_last_tick = None;
         if changed || self.auto_scroll {
             cx.notify();
@@ -935,6 +1023,19 @@ impl PresenterView {
             self.auto_scroll_pending_check = true;
         }
         let compact = self.mode.is_compact();
+        if let Some(editor) = &self.note_editor {
+            let editor_ui = self.active_ui_theme(compact);
+            editor.field.update(cx, |f, cx| {
+                f.update_colors(
+                    editor_ui.text,
+                    editor_ui.text_3,
+                    editor_ui.accent,
+                    gpui::transparent_black(),
+                    gpui::transparent_black(),
+                    cx,
+                );
+            });
+        }
         window.set_native_titlebar_visibility(false);
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         platform::configure_presenter_window(
@@ -951,6 +1052,27 @@ impl PresenterView {
             (FULL_PRESENTER_WIDTH as f64, FULL_PRESENTER_HEIGHT as f64)
         };
         platform::reframe_presenter_window(window, w, h, compact);
+        cx.notify();
+    }
+
+    fn reset_compact_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mode.is_compact() {
+            return;
+        }
+        if let Some(store) = global_settings(cx) {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_compact_width = None;
+                    cfg.playback.presenter_compact_height = None;
+                });
+            });
+        }
+        platform::reframe_presenter_window(
+            window,
+            COMPACT_PRESENTER_WIDTH as f64,
+            COMPACT_PRESENTER_HEIGHT as f64,
+            true,
+        );
         cx.notify();
     }
 
@@ -978,16 +1100,17 @@ impl PresenterView {
         cx.notify();
     }
 
-    fn adjust_font_size(&mut self, delta: i16, cx: &mut Context<Self>) {
-        let next = (self.font_size as i16 + delta)
-            .clamp(MIN_PRESENTER_FONT_SIZE as i16, MAX_PRESENTER_FONT_SIZE as i16)
-            as u16;
+    fn adjust_font_size(&mut self, grow: bool, cx: &mut Context<Self>) {
+        let next = step_presenter_font_size(self.font_size, grow);
         if next == self.font_size {
             return;
         }
         self.font_size = next;
         if self.auto_scroll {
             self.auto_scroll_pending_check = true;
+        }
+        if self.voice_follow {
+            self.voice_scroll_active = true;
         }
         if let Some(store) = global_settings(cx) {
             store.update(cx, |s, cx| {
@@ -1011,11 +1134,318 @@ impl PresenterView {
         self.compact_notes_scroll.set_offset(point(px(0.0), px(0.0)));
         self.full_notes_scroll.set_offset(point(px(0.0), px(0.0)));
         self.auto_scroll_last_tick = None;
+        self.voice_scroll_last_tick = None;
+        self.voice_scroll_active = false;
+    }
+
+    fn current_and_next_trimmed_notes(&self) -> (&str, Option<&str>) {
+        let Some(step_idx) = self.current_step_index() else {
+            return ("", None);
+        };
+        let cur = self.step_note(step_idx).trim();
+        let next = if step_idx + 1 < self.snapshot.board.steps.len() {
+            let n = self.step_note(step_idx + 1).trim();
+            if n.is_empty() { None } else { Some(n) }
+        } else {
+            None
+        };
+        (cur, next)
+    }
+
+    fn current_voice_hints(&self) -> Vec<String> {
+        let (cur, next) = self.current_and_next_trimmed_notes();
+        let mut hints = extract_contextual_hints(cur);
+        if let Some(n) = next {
+            for h in extract_contextual_hints(n) {
+                if !hints.iter().any(|e| e.eq_ignore_ascii_case(&h)) {
+                    hints.push(h);
+                    if hints.len() >= 40 {
+                        break;
+                    }
+                }
+            }
+        }
+        hints
+    }
+
+    fn rebind_voice_follower_for_current_step(&mut self, apply_cooldown: bool) {
+        let now = self.now_secs();
+        let (cur, next) = self.current_and_next_trimmed_notes();
+        let cur_owned = cur.to_string();
+        let next_owned = next.map(str::to_string);
+        self.voice_follower.reset_for_step(
+            &cur_owned,
+            next_owned.as_deref(),
+            now,
+            apply_cooldown,
+        );
+        self.voice_scroll_active = false;
+        self.voice_scroll_last_tick = None;
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
+
+        let target_locale = resolve_voice_locale(self.voice_locale, &cur_owned, self.lang);
+        let locale_changed = target_locale != self.voice_active_locale;
+        self.voice_active_locale = target_locale;
+
+        if self.voice_follow {
+            let hints = self.current_voice_hints();
+            if let Some(session) = &self.voice_session {
+                if locale_changed {
+                    session.set_locale(target_locale, hints);
+                } else {
+                    session.reset_utterance(hints);
+                }
+            }
+        }
+    }
+
+    fn sync_voice_follower_note_in_place(&mut self) {
+        let (cur, next) = self.current_and_next_trimmed_notes();
+        let cur_owned = cur.to_string();
+        let next_owned = next.map(str::to_string);
+        self.voice_follower
+            .sync_note_preserving_cursor(&cur_owned, next_owned.as_deref());
+    }
+
+    fn sync_voice_session_locale(&mut self) {
+        let (cur, _) = self.current_and_next_trimmed_notes();
+        let target_locale = resolve_voice_locale(self.voice_locale, cur, self.lang);
+        self.voice_active_locale = target_locale;
+        let hints = self.current_voice_hints();
+        if let Some(session) = &self.voice_session {
+            session.set_locale(target_locale, hints);
+        }
+    }
+
+    fn toggle_voice_follow(&mut self, cx: &mut Context<Self>) {
+        let next = !self.voice_follow;
+        if next {
+            self.start_voice_follow(cx);
+        } else {
+            self.stop_voice_follow(cx);
+        }
+        if let Some(store) = global_settings(cx) {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_voice_follow = next;
+                });
+            });
+        }
+    }
+
+    pub fn start_voice_follow(&mut self, cx: &mut Context<Self>) {
+        // Voice follow and timed auto-scroll are mutually exclusive so they never fight over scroll.
+        if self.auto_scroll {
+            self.auto_scroll = false;
+            self.auto_scroll_last_tick = None;
+            self.auto_scroll_delay_until = None;
+            self.auto_scroll_pending_check = false;
+        }
+
+        self.rebind_voice_follower_for_current_step(false);
+        self.voice_follow = true;
+        self.voice_status = Some(platform::SpeechStatus::Starting);
+        self.voice_scroll_last_tick = None;
+        self.voice_scroll_active = false;
+
+        let (tx, rx) = async_channel::bounded::<platform::SpeechEvent>(64);
+        let locale_id = self.voice_active_locale;
+        let hints = self.current_voice_hints();
+        let session = platform::start_speech_recognition(locale_id, hints, move |ev| {
+            let _ = tx.try_send(ev);
+        });
+        let task = cx.spawn(async move |weak, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        this.handle_speech_event(ev, cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+
+        self.voice_session = Some(session);
+        self._voice_task = Some(task);
+        cx.notify();
+    }
+
+    pub fn stop_voice_follow(&mut self, cx: &mut Context<Self>) {
+        let was_active = self.voice_follow || self.voice_session.is_some();
+        self.voice_follow = false;
+        self.voice_status = None;
+        self.voice_scroll_last_tick = None;
+        self.voice_scroll_active = false;
+        self.pending_seek_byte = None;
+        self.pending_seek_task = None;
+        if let Some(session) = self.voice_session.take() {
+            session.stop();
+        }
+        self._voice_task = None;
+        if was_active {
+            cx.notify();
+        }
+    }
+
+    fn toggle_voice_auto_advance(&mut self, cx: &mut Context<Self>) {
+        self.voice_auto_advance = !self.voice_auto_advance;
+        let val = self.voice_auto_advance;
+        if let Some(store) = global_settings(cx) {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_voice_auto_advance = val;
+                });
+            });
+        }
+        cx.notify();
+    }
+
+    fn cycle_voice_locale(&mut self, cx: &mut Context<Self>) {
+        let next = self.voice_locale.next();
+        self.voice_locale = next;
+        if let Some(store) = global_settings(cx) {
+            store.update(cx, |s, cx| {
+                s.update_and_save(cx, |cfg| {
+                    cfg.playback.presenter_voice_locale = next;
+                });
+            });
+        }
+        if self.voice_follow {
+            self.sync_voice_session_locale();
+        } else {
+            let (cur, _) = self.current_and_next_trimmed_notes();
+            self.voice_active_locale = resolve_voice_locale(self.voice_locale, cur, self.lang);
+        }
+        cx.notify();
+    }
+
+    /// Defer single-click seek slightly (~220ms) so double-clicking a line to edit speaker notes
+    /// cancels the pending seek cleanly without unnecessarily resetting the ASR task.
+    fn schedule_seek_voice_to_byte_offset(&mut self, byte_offset: usize, cx: &mut Context<Self>) {
+        if !self.voice_follow || self.note_editor.is_some() || self.player.ending_overview {
+            return;
+        }
+        self.pending_seek_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(220))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending_seek_task = None;
+                this.seek_voice_to_byte_offset(byte_offset, cx);
+            });
+        }));
+    }
+
+    fn seek_voice_to_byte_offset(&mut self, byte_offset: usize, cx: &mut Context<Self>) {
+        if !self.voice_follow || self.note_editor.is_some() || self.player.ending_overview {
+            return;
+        }
+        let now = self.now_secs();
+        self.voice_follower.seek_to_byte_offset(byte_offset, now);
+        self.voice_scroll_active = true;
+        self.voice_scroll_last_tick = None;
+        let hints = self.current_voice_hints();
+        if let Some(session) = &self.voice_session {
+            session.reset_utterance(hints);
+        }
+        cx.notify();
+    }
+
+    fn handle_speech_event(&mut self, event: platform::SpeechEvent, cx: &mut Context<Self>) {
+        if !self.voice_follow {
+            return;
+        }
+        match event {
+            platform::SpeechEvent::Status(status) => {
+                let fatal = matches!(
+                    status,
+                    platform::SpeechStatus::PermissionDenied
+                        | platform::SpeechStatus::MissingUsageDescription
+                        | platform::SpeechStatus::Unavailable(_)
+                        | platform::SpeechStatus::Error(_)
+                );
+                self.voice_status = Some(status);
+                if fatal && let Some(session) = self.voice_session.take() {
+                    session.stop();
+                }
+                cx.notify();
+            }
+            platform::SpeechEvent::Transcript { text, .. } => {
+                if self.note_editor.is_some() || self.player.ending_overview {
+                    return;
+                }
+                let now = self.now_secs();
+                let update =
+                    self.voice_follower
+                        .feed_transcript(&text, now, self.voice_auto_advance);
+                if update.cursor_moved {
+                    self.voice_scroll_active = true;
+                    cx.notify();
+                }
+                if update.should_advance_step {
+                    self.step_nav(PresenterCommand::Next, cx);
+                }
+            }
+        }
+    }
+
+    fn tick_voice_scroll(&mut self, window: &Window) {
+        let notes_paused = self.notes_hovered && !self.toolbar_hovered;
+        if !self.voice_follow
+            || !self.voice_scroll_active
+            || notes_paused
+            || self.player.ending_overview
+            || self.note_editor.is_some()
+        {
+            self.voice_scroll_last_tick = None;
+            return;
+        }
+
+        let handle = self.active_scroll_handle().clone();
+        let cur = handle.offset();
+        let max_y = f32::from(handle.max_offset().y);
+        if max_y <= 0.5 {
+            self.voice_scroll_active = false;
+            self.voice_scroll_last_tick = None;
+            return;
+        }
+
+        let vp_h = f32::from(window.viewport_size().height);
+        let notes_viewport_h = if self.mode.is_compact() {
+            (vp_h - 36.0).max(80.0)
+        } else {
+            (vp_h - 170.0).max(160.0)
+        };
+        let progress = self.voice_follower.highlight().progress;
+        let target_y = compute_voice_target_scroll_y(progress, max_y, notes_viewport_h);
+
+        let now = self.now_secs();
+        let dt = self
+            .voice_scroll_last_tick
+            .map_or(1.0 / 60.0, |prev| (now - prev).max(0.0) as f32);
+        self.voice_scroll_last_tick = Some(now);
+
+        let (next_y, still_moving) = smooth_follow_scroll(f32::from(cur.y), target_y, max_y, dt);
+        if (next_y - f32::from(cur.y)).abs() > 1e-4 {
+            handle.set_offset(point(cur.x, px(next_y)));
+        }
+        if still_moving {
+            window.request_animation_frame();
+        } else {
+            self.voice_scroll_active = false;
+            self.voice_scroll_last_tick = None;
+        }
     }
 
     fn toggle_auto_scroll(&mut self, cx: &mut Context<Self>) {
         self.auto_scroll = !self.auto_scroll;
         if self.auto_scroll {
+            if self.voice_follow {
+                self.stop_voice_follow(cx);
+            }
             let handle = self.active_scroll_handle();
             let cur_y = f32::from(handle.offset().y);
             let max_y = f32::from(handle.max_offset().y);
@@ -1143,7 +1573,7 @@ impl PresenterView {
     }
 
     fn render_auto_scroll_controls(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let ui = self.ui_theme;
+        let ui = self.active_ui_theme(compact);
         let lang = self.lang;
         let hover_bg = ui.hover;
         let active = self.auto_scroll;
@@ -1195,31 +1625,210 @@ impl PresenterView {
                         icon_play(12.0, ui.text_2)
                     }),
             )
+            .when(active || !compact, |row| {
+                row.child(
+                    div()
+                        .id(speed_id)
+                        .h(px(24.0))
+                        .px(px(5.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover_bg))
+                        .font_family(mono_font)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active { ui.accent } else { ui.text_2 })
+                        .tooltip(hover_tooltip(lang.tip_presenter_scroll_speed(), None, ui))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.cycle_scroll_speed(cx);
+                            }),
+                        )
+                        .child(speed_label),
+                )
+            })
+    }
+
+    fn render_voice_controls(
+        &self,
+        compact: bool,
+        show_pills: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let ui = self.active_ui_theme(compact);
+        let lang = self.lang;
+        let hover_bg = ui.hover;
+        let active = self.voice_follow;
+        let is_listening = matches!(
+            self.voice_status,
+            Some(platform::SpeechStatus::Listening { .. })
+        );
+        let has_issue = matches!(
+            self.voice_status,
+            Some(
+                platform::SpeechStatus::PermissionDenied
+                    | platform::SpeechStatus::MissingUsageDescription
+                    | platform::SpeechStatus::Unavailable(_)
+                    | platform::SpeechStatus::Error(_)
+            )
+        );
+        let warn_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
+        let mic_id = if compact {
+            "presenter-compact-voice"
+        } else {
+            "presenter-full-voice"
+        };
+        let loc_id = if compact {
+            "presenter-compact-voice-locale"
+        } else {
+            "presenter-full-voice-locale"
+        };
+        let adv_id = if compact {
+            "presenter-compact-voice-advance"
+        } else {
+            "presenter-full-voice-advance"
+        };
+        let loc_tip = lang.tip_presenter_voice_locale(self.voice_locale, self.voice_active_locale);
+        let loc_badge = lang.presenter_voice_locale_badge(self.voice_locale);
+        let auto_adv = self.voice_auto_advance;
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
             .child(
                 div()
-                    .id(speed_id)
+                    .id(mic_id)
+                    .w(px(24.0))
                     .h(px(24.0))
-                    .px(px(5.0))
                     .rounded(px(6.0))
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
+                    .when(active && has_issue, |b| b.bg(warn_amber.opacity(0.16)))
+                    .when(active && !has_issue, |b| b.bg(ui.accent_soft_bg()))
                     .hover(move |s| s.bg(hover_bg))
-                    .font_family(mono_font)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active { ui.accent } else { ui.text_2 })
-                    .tooltip(hover_tooltip(lang.tip_presenter_scroll_speed(), None, ui))
+                    .tooltip(hover_tooltip(
+                        lang.tip_presenter_voice_follow(active),
+                        Some("V"),
+                        ui,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.cycle_scroll_speed(cx);
+                            this.toggle_voice_follow(cx);
                         }),
                     )
-                    .child(speed_label),
+                    .child(icon_mic(
+                        13.0,
+                        if active && has_issue {
+                            warn_amber
+                        } else if active {
+                            ui.accent
+                        } else {
+                            ui.text_2
+                        },
+                    ))
+                    .when(active && is_listening, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(3.0))
+                                .right(px(3.0))
+                                .w(px(5.0))
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(ui.accent),
+                        )
+                    }),
             )
+            .when(active && show_pills, |row| {
+                row.child(
+                    div()
+                        .id(loc_id)
+                        .h(px(22.0))
+                        .px(px(5.0))
+                        .rounded(px(5.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .bg(ui.control_bg)
+                        .hover(move |s| s.bg(hover_bg))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui.text_2)
+                        .tooltip(hover_tooltip(loc_tip, None, ui))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.cycle_voice_locale(cx);
+                            }),
+                        )
+                        .child(loc_badge),
+                )
+                .child(
+                    div()
+                        .id(adv_id)
+                        .h(px(22.0))
+                        .px(px(5.5))
+                        .rounded(px(5.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .bg(if auto_adv {
+                            ui.accent_soft_bg()
+                        } else {
+                            ui.control_bg
+                        })
+                        .hover(move |s| s.bg(hover_bg))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if auto_adv { ui.accent } else { ui.text_3 })
+                        .tooltip(hover_tooltip(
+                            lang.tip_presenter_voice_auto_advance(auto_adv),
+                            None,
+                            ui,
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_voice_auto_advance(cx);
+                            }),
+                        )
+                        .child(lang.presenter_voice_auto_advance_badge()),
+                )
+            })
+    }
+
+    fn voice_status_banner(&self) -> Option<String> {
+        if !self.voice_follow {
+            return None;
+        }
+        match self.voice_status.as_ref()? {
+            platform::SpeechStatus::PermissionDenied => {
+                Some(self.lang.presenter_voice_permission_hint().to_string())
+            }
+            platform::SpeechStatus::MissingUsageDescription => {
+                Some(self.lang.presenter_voice_missing_plist_hint().to_string())
+            }
+            platform::SpeechStatus::Unavailable(_) | platform::SpeechStatus::Error(_) => {
+                Some(self.lang.presenter_voice_unavailable_hint().to_string())
+            }
+            platform::SpeechStatus::Starting | platform::SpeechStatus::Listening { .. } => None,
+        }
     }
 
     fn render_edit_notes_button(
@@ -1228,7 +1837,7 @@ impl PresenterView {
         can_edit: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let ui = self.ui_theme;
+        let ui = self.active_ui_theme(compact);
         let lang = self.lang;
         let hover_bg = ui.hover;
         let is_editing = self.note_editor.is_some();
@@ -1309,11 +1918,11 @@ impl PresenterView {
             }
             match key {
                 "=" | "+" => {
-                    self.adjust_font_size(2, cx);
+                    self.adjust_font_size(true, cx);
                     return;
                 }
                 "-" => {
-                    self.adjust_font_size(-2, cx);
+                    self.adjust_font_size(false, cx);
                     return;
                 }
                 "p" if mods.shift => {
@@ -1370,6 +1979,9 @@ impl PresenterView {
             "s" => {
                 self.toggle_auto_scroll(cx);
             }
+            "v" => {
+                self.toggle_voice_follow(cx);
+            }
             "t" => {
                 self.toggle_mode(window, cx);
             }
@@ -1386,45 +1998,177 @@ impl PresenterView {
         }
     }
 
-    fn render_notes_paragraphs(&self, note: &str, empty_hint: &'static str, compact: bool) -> AnyElement {
-        let ui = self.ui_theme;
+    fn render_notes_paragraphs(
+        &self,
+        note: &str,
+        empty_hint: &'static str,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui = self.active_ui_theme(compact);
         let fs = self.font_size as f32;
         let trimmed = note.trim();
+        let status_banner = self.voice_status_banner();
+
+        let render_banner = |msg: String| {
+            let warn_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(6.0))
+                .mb(px(6.0))
+                .rounded(px(7.0))
+                .bg(warn_amber.opacity(0.13))
+                .border_1()
+                .border_color(warn_amber.opacity(0.38))
+                .text_size(px(11.5))
+                .text_color(warn_amber)
+                .child(msg)
+        };
+
         if trimmed.is_empty() {
-            return div()
-                .when(compact, |el| el.py(px(4.0)))
-                .text_size(px(if compact { 13.5 } else { 15.0 }))
-                .text_color(ui.text_3)
-                .child(empty_hint)
+            let mut empty_col = div().flex().flex_col().w_full();
+            if let Some(msg) = status_banner {
+                empty_col = empty_col.child(render_banner(msg));
+            }
+            return empty_col
+                .child(
+                    div()
+                        .when(compact, |el| el.py(px(4.0)))
+                        .text_size(px(if compact { 13.5 } else { 15.0 }))
+                        .text_color(ui.text_3)
+                        .child(empty_hint),
+                )
                 .into_any_element();
         }
 
-        let line_h = fs * if compact { 1.52 } else { 1.58 };
-        let para_gap = if compact { 8.0 } else { 9.0 };
+        let voice_hl = if self.voice_follow {
+            let hl = self.voice_follower.highlight();
+            if hl.read_end_byte > 0 { Some(hl) } else { None }
+        } else {
+            None
+        };
+
+        let line_h = fs * if compact { 1.44 } else { 1.54 };
+        let para_gap = if compact { 6.0 } else { 10.0 };
         let mut col = div().flex().flex_col().gap(px(para_gap)).w_full();
+        if let Some(msg) = status_banner {
+            col = col.child(render_banner(msg));
+        }
+
+        let base_ptr = trimmed.as_ptr() as usize;
+        let spoken_color = if compact {
+            ui.text_3.opacity(0.45)
+        } else {
+            ui.text_3.opacity(0.56)
+        };
+        let active_bg = ui.accent_soft_bg();
+        let can_click_seek = self.voice_follow && self.note_editor.is_none();
+        let row_hover_bg = ui.hover.opacity(0.55);
+
         for raw_line in trimmed.lines() {
             let line = raw_line.trim_end();
             if line.is_empty() {
                 col = col.child(div().h(px(if compact { 6.0 } else { 8.0 })));
+                continue;
+            }
+            let line_start = line.as_ptr() as usize - base_ptr;
+            let line_end = line_start + line.len();
+
+            let line_el = div()
+                .w_full()
+                .rounded(px(6.0))
+                .mx(px(-6.0))
+                .px(px(6.0))
+                .text_size(px(fs))
+                .line_height(px(line_h))
+                .when(compact, |el| el.font_weight(FontWeight::MEDIUM))
+                .text_color(ui.text)
+                .when(can_click_seek, |el| {
+                    el.cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(row_hover_bg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                // Record click candidate on press; commit seek on mouse-up only
+                                // when the user didn't drag the Compact window away.
+                                if event.click_count == 1 {
+                                    this.pending_seek_byte = Some(line_start);
+                                } else {
+                                    this.pending_seek_byte = None;
+                                }
+                            }),
+                        )
+                });
+
+            if let Some(hl) = &voice_hl {
+                let mut spans: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+                let active_range = hl.active_range.as_ref();
+                let read_clip_end = hl.read_end_byte.min(line_end);
+
+                if read_clip_end > line_start {
+                    let active_start = active_range.map_or(hl.read_end_byte, |r| r.start);
+                    // 1. Already spoken prefix before the live anchor word.
+                    let dim_end = active_start.min(read_clip_end);
+                    if dim_end > line_start {
+                        let s = 0;
+                        let e = dim_end - line_start;
+                        if line.is_char_boundary(s) && line.is_char_boundary(e) && s < e {
+                            spans.push((
+                                s..e,
+                                HighlightStyle {
+                                    color: Some(spoken_color),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                    }
+                    // 2. Live spoken anchor (last 1–2 matched tokens).
+                    if let Some(ar) = active_range {
+                        let a_start = ar.start.max(line_start);
+                        let a_end = ar.end.min(line_end);
+                        if a_end > a_start {
+                            let s = a_start - line_start;
+                            let e = a_end - line_start;
+                            if line.is_char_boundary(s) && line.is_char_boundary(e) && s < e {
+                                spans.push((
+                                    s..e,
+                                    HighlightStyle {
+                                        color: Some(ui.accent),
+                                        background_color: Some(active_bg),
+                                        ..Default::default()
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+
+                if spans.is_empty() {
+                    col = col.child(line_el.child(line.to_string()));
+                } else {
+                    col = col.child(
+                        line_el.child(StyledText::new(line.to_string()).with_highlights(spans)),
+                    );
+                }
             } else {
-                col = col.child(
-                    div()
-                        .w_full()
-                        .text_size(px(fs))
-                        .line_height(px(line_h))
-                        .when(compact, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(ui.text)
-                        .child(line.to_string()),
-                );
+                col = col.child(line_el.child(line.to_string()));
             }
         }
         col.into_any_element()
     }
 
-    fn render_compact(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let ui = self.ui_theme;
+    fn render_compact(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.active_ui_theme(true);
         let lang = self.lang;
         let hover_bg = ui.hover;
+        let vw = f32::from(window.viewport_size().width);
+        let show_next_hint = vw >= 640.0;
+        let show_timer = vw >= 575.0;
+        let show_font_readout = vw >= 530.0;
+        let show_step_arrows = vw >= 485.0;
+        let show_voice_pills = vw >= 445.0;
+        let show_autoscroll = vw >= 430.0 || self.auto_scroll;
         let info = build_presenter_step_info(&self.snapshot.board, &self.player);
         let elapsed = self.timer.elapsed_secs(self.now_secs()).floor() as u64;
         let timer_text = PresenterTimer::format_duration(elapsed);
@@ -1436,6 +2180,15 @@ impl PresenterView {
         let can_edit_notes = !info.is_ending_overview && info.total_steps > 0;
         let show_controls = self.compact_hovered || is_editing;
         let mono_font = self.snapshot.template.fonts.mono;
+        let obsidian_top = gpui::hsla(226.0 / 360.0, 0.18, 0.085, 1.0);
+        let obsidian_bottom = ui.panel;
+        let progress_ratio = if self.voice_follow && self.voice_follower.token_count() > 0 {
+            self.voice_follower.highlight().progress
+        } else if info.total_steps > 0 {
+            ((info.step_index + 1) as f32 / info.total_steps as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         let step_label = format!(
             "{:02}/{:02}",
@@ -1457,18 +2210,16 @@ impl PresenterView {
         };
 
         let notes_body = if info.is_ending_overview {
-            self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), true)
+            self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), true, cx)
         } else {
-            self.render_notes_paragraphs(
-                self.step_note(info.step_index),
-                lang.presenter_live_empty_note_hint(),
-                true,
-            )
+            let cur_note = self.step_note(info.step_index).to_string();
+            self.render_notes_paragraphs(&cur_note, lang.presenter_live_empty_note_hint(), true, cx)
         };
 
         let stealth = self.stealth;
         let edit_notes_btn = self.render_edit_notes_button(true, can_edit_notes, cx);
         let auto_scroll_controls = self.render_auto_scroll_controls(true, cx);
+        let voice_controls = self.render_voice_controls(true, show_voice_pills, cx);
 
         let toolbar = self
             .attach_titlebar_drag(
@@ -1514,7 +2265,7 @@ impl PresenterView {
                             .text_color(ui.accent)
                             .child(step_label),
                     )
-                    .when(!next_hint.is_empty(), |el| {
+                    .when(show_next_hint && !next_hint.is_empty(), |el| {
                         el.child(
                             div()
                                 .min_w_0()
@@ -1528,7 +2279,7 @@ impl PresenterView {
                         )
                     }),
             )
-            // Right: micro controls + timer + close
+            // Right: responsive micro controls + optional timer + close (never clips at >=360px)
             .child(
                 div()
                     .flex()
@@ -1539,58 +2290,61 @@ impl PresenterView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .child(
-                        div()
-                            .id("presenter-compact-prev")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(if can_prev {
-                                CursorStyle::PointingHand
-                            } else {
-                                CursorStyle::Arrow
-                            })
-                            .opacity(if can_prev { 1.0 } else { 0.3 })
-                            .when(can_prev, |b| b.hover(move |s| s.bg(hover_bg)))
-                            .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if can_prev {
-                                        this.step_nav(PresenterCommand::Prev, cx);
-                                    }
-                                }),
-                            )
-                            .child(icon_chevron_left(13.0, ui.text_2)),
-                    )
-                    .child(
-                        div()
-                            .id("presenter-compact-next")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .tooltip(hover_tooltip(lang.tip_hud_next(), Some("→"), ui))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.step_nav(PresenterCommand::Next, cx);
-                                }),
-                            )
-                            .child(icon_chevron_right(13.0, ui.text_2)),
-                    )
-                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    .when(show_step_arrows, |row| {
+                        row.child(
+                            div()
+                                .id("presenter-compact-prev")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(if can_prev {
+                                    CursorStyle::PointingHand
+                                } else {
+                                    CursorStyle::Arrow
+                                })
+                                .opacity(if can_prev { 1.0 } else { 0.3 })
+                                .when(can_prev, |b| b.hover(move |s| s.bg(hover_bg)))
+                                .tooltip(hover_tooltip(lang.tip_hud_prev(), Some("←"), ui))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if can_prev {
+                                            this.step_nav(PresenterCommand::Prev, cx);
+                                        }
+                                    }),
+                                )
+                                .child(icon_chevron_left(13.0, ui.text_2)),
+                        )
+                        .child(
+                            div()
+                                .id("presenter-compact-next")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg))
+                                .tooltip(hover_tooltip(lang.tip_hud_next(), Some("→"), ui))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.step_nav(PresenterCommand::Next, cx);
+                                    }),
+                                )
+                                .child(icon_chevron_right(13.0, ui.text_2)),
+                        )
+                        .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
+                    })
                     .child(edit_notes_btn)
-                    .child(auto_scroll_controls)
+                    .child(voice_controls)
+                    .when(show_autoscroll, |row| row.child(auto_scroll_controls))
                     .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
                     .child(
                         div()
@@ -1620,19 +2374,21 @@ impl PresenterView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.adjust_font_size(-2, cx);
+                                    this.adjust_font_size(false, cx);
                                 }),
                             )
                             .child("A-"),
                     )
-                    .child(
-                        div()
-                            .px(px(3.0))
-                            .font_family(mono_font)
-                            .text_size(px(10.5))
-                            .text_color(ui.text_3)
-                            .child(format!("{}pt", self.font_size)),
-                    )
+                    .when(show_font_readout, |row| {
+                        row.child(
+                            div()
+                                .px(px(3.0))
+                                .font_family(mono_font)
+                                .text_size(px(10.5))
+                                .text_color(ui.text_3)
+                                .child(format!("{}pt", self.font_size)),
+                        )
+                    })
                     .child(
                         div()
                             .id("presenter-compact-font-inc")
@@ -1661,7 +2417,7 @@ impl PresenterView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.adjust_font_size(2, cx);
+                                    this.adjust_font_size(true, cx);
                                 }),
                             )
                             .child("A+"),
@@ -1708,6 +2464,31 @@ impl PresenterView {
                     })
                     .child(
                         div()
+                            .id("presenter-compact-reset-size")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(hover_tooltip(
+                                lang.tip_presenter_reset_size(),
+                                None,
+                                ui,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.reset_compact_size(window, cx);
+                                }),
+                            )
+                            .child(icon_reset(12.5, ui.text_2)),
+                    )
+                    .child(
+                        div()
                             .id("presenter-compact-expand")
                             .w(px(24.0))
                             .h(px(24.0))
@@ -1732,35 +2513,37 @@ impl PresenterView {
                             .child(icon_layout_full(13.5, ui.text_2)),
                     )
                     .child(div().w(px(1.0)).h(px(12.0)).mx(px(2.0)).bg(ui.separator))
-                    .child(
-                        div()
-                            .id("presenter-compact-timer")
-                            .px(px(6.0))
-                            .h(px(24.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(move |s| s.bg(hover_bg))
-                            .font_family(mono_font)
-                            .text_size(px(11.0))
-                            .text_color(if timer_running { ui.text_2 } else { ui.text_3 })
-                            .tooltip(hover_tooltip(
-                                lang.tip_presenter_timer_toggle(timer_running),
-                                None,
-                                ui,
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let now = this.now_secs();
-                                    this.timer.toggle(now);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(timer_text),
-                    )
+                    .when(show_timer, |row| {
+                        row.child(
+                            div()
+                                .id("presenter-compact-timer")
+                                .px(px(6.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg))
+                                .font_family(mono_font)
+                                .text_size(px(11.0))
+                                .text_color(if timer_running { ui.text_2 } else { ui.text_3 })
+                                .tooltip(hover_tooltip(
+                                    lang.tip_presenter_timer_toggle(timer_running),
+                                    None,
+                                    ui,
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        let now = this.now_secs();
+                                        this.timer.toggle(now);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(timer_text),
+                        )
+                    })
                     .child(
                         div()
                             .id("presenter-compact-close")
@@ -1793,10 +2576,25 @@ impl PresenterView {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(ui.panel)
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(obsidian_top, 0.0),
+                linear_color_stop(obsidian_bottom, 1.0),
+            ))
             .border_1()
             .border_color(ui.border)
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                // Dragging >= 4px anywhere in the prompter body moves the floating bar directly.
+                if let Some(origin) = this.body_drag_origin {
+                    let dx = f32::from(event.position.x - origin.x);
+                    let dy = f32::from(event.position.y - origin.y);
+                    if dx * dx + dy * dy >= 16.0 {
+                        this.body_drag_origin = None;
+                        this.pending_seek_byte = None;
+                        window.start_window_move();
+                        return;
+                    }
+                }
                 let in_toolbar = f32::from(event.position.y) <= COMPACT_TOOLBAR_HEIGHT;
                 let in_notes = !in_toolbar;
                 let changed = !this.compact_hovered
@@ -1809,6 +2607,19 @@ impl PresenterView {
                     this.auto_scroll_last_tick = None;
                     cx.notify();
                 }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.body_drag_origin = None;
+                    if let Some(byte_offset) = this.pending_seek_byte.take() {
+                        this.schedule_seek_voice_to_byte_offset(byte_offset, cx);
+                    }
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.body_drag_origin = None;
+                this.pending_seek_byte = None;
             }))
             // 1. Full-bleed scrollable speaker-notes body (or live inline editor below pinned toolbar)
             .child(if let Some(editor) = &self.note_editor {
@@ -1847,20 +2658,70 @@ impl PresenterView {
                     .size_full()
                     .overflow_y_scroll()
                     .px(px(20.0))
-                    .py(px(18.0))
+                    .py(px(16.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if event.click_count >= 2 && can_edit_notes {
+                                this.body_drag_origin = None;
+                                this.pending_seek_byte = None;
+                                this.pending_seek_task = None;
                                 cx.stop_propagation();
                                 this.enter_note_editing(window, cx);
+                            } else if event.click_count == 1 {
+                                this.body_drag_origin = Some(event.position);
                             }
                         }),
                     )
                     .child(notes_body)
                     .into_any_element()
             })
-            // 2. Subtle mirrored-display warning pill when toolbar is hidden
+            // 2. Subtle top & bottom fade vignettes (GPU-only, zero blur cost, focuses eye on center lines)
+            .when(!is_editing, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(14.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(obsidian_top.opacity(0.94), 0.0),
+                            linear_color_stop(obsidian_top.opacity(0.0), 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.0))
+                        .left_0()
+                        .right_0()
+                        .h(px(20.0))
+                        .bg(linear_gradient(
+                            0.0,
+                            linear_color_stop(obsidian_bottom.opacity(0.96), 0.0),
+                            linear_color_stop(obsidian_bottom.opacity(0.0), 1.0),
+                        )),
+                )
+            })
+            // 3. Hairline 2px bottom reading progress bar
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.0))
+                    .bg(gpui::hsla(0.0, 0.0, 1.0, 0.06))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(progress_ratio))
+                            .bg(ui.accent.opacity(0.88)),
+                    ),
+            )
+            // 4. Subtle mirrored-display warning pill when toolbar is hidden
             .when(self.display_mirrored && !show_controls, |el| {
                 let mirror_amber = gpui::hsla(36.0 / 360.0, 0.90, 0.46, 1.0);
                 el.child(
@@ -1997,13 +2858,10 @@ impl PresenterView {
         let is_editing = self.note_editor.is_some();
         let can_edit_notes = !info.is_ending_overview && info.total_steps > 0;
         let notes_body = if info.is_ending_overview {
-            self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), false)
+            self.render_notes_paragraphs("", lang.presenter_ending_overview_title(), false, cx)
         } else {
-            self.render_notes_paragraphs(
-                self.step_note(info.step_index),
-                lang.presenter_live_empty_note_hint(),
-                false,
-            )
+            let cur_note = self.step_note(info.step_index).to_string();
+            self.render_notes_paragraphs(&cur_note, lang.presenter_live_empty_note_hint(), false, cx)
         };
 
         let mono_font = self.snapshot.template.fonts.mono;
@@ -2011,6 +2869,7 @@ impl PresenterView {
         let can_inc_font = self.font_size < MAX_PRESENTER_FONT_SIZE;
         let edit_notes_btn = self.render_edit_notes_button(false, can_edit_notes, cx);
         let auto_scroll_controls = self.render_auto_scroll_controls(false, cx);
+        let voice_controls = self.render_voice_controls(false, true, cx);
 
         let full_header = self
             .attach_titlebar_drag(
@@ -2230,7 +3089,7 @@ impl PresenterView {
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.adjust_font_size(-2, cx);
+                                            this.adjust_font_size(false, cx);
                                         }),
                                     )
                                     .child("A-"),
@@ -2262,7 +3121,7 @@ impl PresenterView {
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.adjust_font_size(2, cx);
+                                            this.adjust_font_size(true, cx);
                                         }),
                                     )
                                     .child("A+"),
@@ -2557,6 +3416,13 @@ impl PresenterView {
                                                     .h(px(12.0))
                                                     .bg(ui.separator),
                                             )
+                                            .child(voice_controls)
+                                            .child(
+                                                div()
+                                                    .w(px(1.0))
+                                                    .h(px(12.0))
+                                                    .bg(ui.separator),
+                                            )
                                             .child(auto_scroll_controls)
                                             .child(
                                                 div()
@@ -2621,11 +3487,40 @@ impl PresenterView {
                                         MouseButton::Left,
                                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                             if event.click_count >= 2 && can_edit_notes {
+                                                this.body_drag_origin = None;
+                                                this.pending_seek_byte = None;
+                                                this.pending_seek_task = None;
                                                 cx.stop_propagation();
                                                 this.enter_note_editing(window, cx);
+                                            } else if event.click_count == 1 {
+                                                this.body_drag_origin = Some(event.position);
                                             }
                                         }),
                                     )
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                            let moved_far = this.body_drag_origin.take().is_some_and(
+                                                |origin| {
+                                                    let dx = f32::from(event.position.x - origin.x);
+                                                    let dy = f32::from(event.position.y - origin.y);
+                                                    dx * dx + dy * dy >= 16.0
+                                                },
+                                            );
+                                            if let Some(byte_offset) = this.pending_seek_byte.take()
+                                                && !moved_far
+                                            {
+                                                this.schedule_seek_voice_to_byte_offset(
+                                                    byte_offset,
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                    )
+                                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                                        this.body_drag_origin = None;
+                                        this.pending_seek_byte = None;
+                                    }))
                                     .child(notes_body)
                                     .into_any_element()
                             }),
@@ -2648,7 +3543,7 @@ impl PresenterView {
                         div()
                             .text_size(px(11.5))
                             .text_color(ui.text_3)
-                            .child("← / →  ·  Space  ·  E  ·  S  ·  F  ·  P"),
+                            .child("← / →  ·  Space  ·  E  ·  V  ·  S  ·  F  ·  P"),
                     )
                     .child(
                         div()
@@ -2774,9 +3669,10 @@ impl Focusable for PresenterView {
 impl Render for PresenterView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_note_editor_layout(window, cx);
+        self.tick_voice_scroll(window);
         self.tick_auto_scroll(window);
         let body = match self.mode {
-            PresenterLayoutMode::Compact => self.render_compact(cx),
+            PresenterLayoutMode::Compact => self.render_compact(window, cx),
             PresenterLayoutMode::Full => self.render_full(window, cx),
         };
 
@@ -2866,7 +3762,15 @@ pub fn open_presenter_window(
     let placement = choose_initial_presenter_placement(&display_rects, host_idx);
     let target_display_id = displays.get(placement.display_idx).map(|d| d.id());
 
-    let (stealth, font_size, compact_size, scroll_speed) = global_settings(cx)
+    let (
+        stealth,
+        font_size,
+        compact_size,
+        scroll_speed,
+        voice_follow_default,
+        voice_auto_advance,
+        voice_locale,
+    ) = global_settings(cx)
         .map(|s| {
             let pb = s.read(cx).settings().playback;
             (
@@ -2874,6 +3778,9 @@ pub fn open_presenter_window(
                 pb.clamped_presenter_font_size(),
                 pb.clamped_compact_presenter_size(),
                 pb.clamped_presenter_scroll_speed(),
+                pb.presenter_voice_follow,
+                pb.presenter_voice_auto_advance,
+                pb.presenter_voice_locale,
             )
         })
         .unwrap_or((
@@ -2881,6 +3788,9 @@ pub fn open_presenter_window(
             crate::model::DEFAULT_PRESENTER_FONT_SIZE,
             (COMPACT_PRESENTER_WIDTH, COMPACT_PRESENTER_HEIGHT),
             crate::model::DEFAULT_PRESENTER_SCROLL_SPEED,
+            true,
+            true,
+            VoiceLocale::Auto,
         ));
     let placement_bounds = if placement.mode.is_compact() {
         display_rects
@@ -2930,7 +3840,7 @@ pub fn open_presenter_window(
         move |window, cx| {
             window.set_window_title(&win_title);
             let view = cx.new(|cx| {
-                PresenterView::new(
+                let mut v = PresenterView::new(
                     host_window,
                     host_display_id,
                     host_is_fullscreen,
@@ -2941,9 +3851,15 @@ pub fn open_presenter_window(
                     stealth,
                     font_size,
                     scroll_speed,
+                    voice_auto_advance,
+                    voice_locale,
                     window,
                     cx,
-                )
+                );
+                if voice_follow_default {
+                    v.start_voice_follow(cx);
+                }
+                v
             });
             // Always seed GPUI's internal focus inside the Presenter window so shortcuts like `P`,
             // arrows, and `Esc` work immediately if the user clicks into Presenter, without stealing
@@ -2966,6 +3882,7 @@ pub fn open_presenter_window(
             window.on_window_should_close(cx, move |win, cx| {
                 let _ = view_for_close.update(cx, |this, cx| {
                     this.mark_closed();
+                    this.stop_voice_follow(cx);
                     this.flush_note_editor(cx);
                     this.note_editor = None;
                     this.save_compact_size_if_needed(win, cx);

@@ -12,6 +12,7 @@ pub mod player;
 pub mod presenter;
 pub mod storage;
 pub mod updater;
+pub mod voice;
 
 pub use camera::{
     Camera, CameraTransition, ChapterProgressMetrics, CubicBezier, DotGridParams, MAX_ZOOM,
@@ -67,7 +68,13 @@ pub use presenter::{
     compute_presenter_preview_boxes, format_presenter_scroll_speed, next_presenter_scroll_speed,
     next_presenter_stealth_on_toggle, placement_for_compact_size, placement_for_mode_on_display,
     presenter_scroll_px_per_sec, presenter_virtual_stage_size, preview_camera_for_player,
-    simulated_next_player, step_display_title,
+    simulated_next_player, step_display_title, step_presenter_font_size,
+};
+pub use voice::{
+    ScriptToken, VOICE_READ_ANCHOR_RATIO, VOICE_STEP_COOLDOWN_SECS,
+    VOICE_TAIL_ADVANCE_DELAY_SECS, VoiceFollowUpdate, VoiceFollower, VoiceHighlight,
+    compute_voice_target_scroll_y, extract_contextual_hints, resolve_voice_locale,
+    smooth_follow_scroll, tokenize_script,
 };
 pub use storage::{
     ARCHIVE_FORMAT_VERSION, ArchiveManifest, ArchiveMeta, AssetStore, DiskFileFingerprint,

@@ -880,6 +880,97 @@ pub fn open_file_in_browser(path: &Path) {
     }
 }
 
+/// Live speech-recognition status reported by the OS-native streaming recognizer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechStatus {
+    /// Requesting permissions or initializing the audio engine.
+    Starting,
+    /// Actively capturing microphone audio and streaming partial transcripts.
+    Listening { on_device: bool },
+    /// Microphone or speech-recognition permission was denied / restricted by the OS.
+    PermissionDenied,
+    /// App binary lacks required macOS `Info.plist` privacy usage descriptions (e.g. raw `cargo run`).
+    MissingUsageDescription,
+    /// Speech recognition is unavailable on this device or locale.
+    Unavailable(String),
+    /// Non-recoverable runtime error from the speech backend.
+    Error(String),
+}
+
+/// Asynchronous event emitted by an active [`SpeechSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechEvent {
+    /// Partial or final recognized text for the current utterance.
+    Transcript { text: String, is_final: bool },
+    /// Lifecycle / permission / availability status update.
+    Status(SpeechStatus),
+}
+
+/// Cross-platform handle to an active OS-native streaming speech recognition session.
+///
+/// Dropping this handle stops microphone capture and cancels in-flight recognition cleanly.
+pub struct SpeechSession {
+    #[cfg(target_os = "macos")]
+    inner: mac::SpeechSession,
+}
+
+impl SpeechSession {
+    /// Reset recognition context on step transitions (clearing old-step partial transcripts
+    /// and updating contextual vocabulary hints) without interrupting the microphone stream.
+    pub fn reset_utterance(&self, contextual_hints: Vec<String>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.reset_utterance(contextual_hints);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = contextual_hints;
+        }
+    }
+
+    /// Switch recognition locale (e.g. `"zh-CN"` / `"en-US"`) and refresh contextual hints.
+    pub fn set_locale(&self, locale_id: &str, contextual_hints: Vec<String>) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.set_locale(locale_id, contextual_hints);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (locale_id, contextual_hints);
+        }
+    }
+
+    /// Explicitly stop capturing audio and cancel recognition immediately.
+    pub fn stop(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.stop();
+        }
+    }
+}
+
+/// Start an OS-native real-time streaming speech recognition session for `locale_id`.
+pub fn start_speech_recognition(
+    locale_id: &str,
+    contextual_hints: Vec<String>,
+    on_event: impl Fn(SpeechEvent) + Send + Sync + 'static,
+) -> SpeechSession {
+    #[cfg(target_os = "macos")]
+    {
+        SpeechSession {
+            inner: mac::SpeechSession::start(locale_id, contextual_hints, on_event),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (locale_id, contextual_hints);
+        on_event(SpeechEvent::Status(SpeechStatus::Unavailable(
+            "Native speech recognition is only supported on macOS".to_string(),
+        )));
+        SpeechSession {}
+    }
+}
+
 /// Open a validated external URL (`http://`, `https://`, or `mailto:`) in the OS default browser.
 pub fn open_url(url: &str) {
     if !is_safe_link_url(url) {

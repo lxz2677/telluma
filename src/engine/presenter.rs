@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use crate::model::{
     Board, DEFAULT_COMPACT_PRESENTER_HEIGHT, DEFAULT_COMPACT_PRESENTER_WIDTH,
-    MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH, NodeContent, NodeId,
-    PRESENTER_SCROLL_SPEED_PRESETS,
+    MAX_PRESENTER_FONT_SIZE, MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH,
+    MIN_PRESENTER_FONT_SIZE, NodeContent, NodeId, PRESENTER_SCROLL_SPEED_PRESETS,
 };
 
 use super::camera::{Camera, Rect, Size2};
@@ -187,9 +187,9 @@ pub struct PresenterPlacement {
 }
 
 /// Choose the ideal display, default mode, and initial frame for opening the Presenter window:
-/// - **2+ displays**: default to [`PresenterLayoutMode::Full`] centered on a secondary display
-///   (never obscuring the host playback monitor, matching Keynote / PowerPoint dual-screen flow).
-/// - **1 display**: default to [`PresenterLayoutMode::Compact`] anchored top-center near the camera.
+/// - Always defaults to [`PresenterLayoutMode::Compact`] anchored top-center on the host playback
+///   display (where the presenter's eyes and camera focus while recording with stealth enabled);
+///   the presenter can press `T` at any time to expand into the [`PresenterLayoutMode::Full`] console.
 pub fn choose_initial_presenter_placement(
     displays: &[DisplayRect],
     host_display_idx: usize,
@@ -207,25 +207,12 @@ pub fn choose_initial_presenter_placement(
         };
     }
 
-    if displays.len() >= 2 {
-        let secondary_idx = (0..displays.len())
-            .find(|&idx| idx != host_display_idx)
-            .unwrap_or(0);
-        let bounds =
-            placement_for_mode_on_display(displays[secondary_idx], PresenterLayoutMode::Full);
-        PresenterPlacement {
-            display_idx: secondary_idx,
-            mode: PresenterLayoutMode::Full,
-            bounds,
-        }
-    } else {
-        let idx = host_display_idx.min(displays.len() - 1);
-        let bounds = placement_for_mode_on_display(displays[idx], PresenterLayoutMode::Compact);
-        PresenterPlacement {
-            display_idx: idx,
-            mode: PresenterLayoutMode::Compact,
-            bounds,
-        }
+    let idx = host_display_idx.min(displays.len() - 1);
+    let bounds = placement_for_mode_on_display(displays[idx], PresenterLayoutMode::Compact);
+    PresenterPlacement {
+        display_idx: idx,
+        mode: PresenterLayoutMode::Compact,
+        bounds,
     }
 }
 
@@ -301,11 +288,26 @@ pub const fn format_presenter_scroll_speed(speed_pct: u16) -> &'static str {
     }
 }
 
+/// Step speaker-notes font size up or down cleanly across `[MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE]`.
+/// Uses `2pt` increments up to `32pt` and `4pt` increments above `32pt` so large teleprompter sizes
+/// (`36..64pt`) remain fast to reach.
+pub fn step_presenter_font_size(current: u16, grow: bool) -> u16 {
+    let clamped = current.clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE);
+    let next = if grow {
+        let step = if clamped >= 32 { 4 } else { 2 };
+        clamped.saturating_add(step)
+    } else {
+        let step = if clamped > 32 { 4 } else { 2 };
+        clamped.saturating_sub(step)
+    };
+    next.clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE)
+}
+
 /// Compute speaker-notes auto-scroll velocity in logical px/s for `(speed_pct, font_size)`.
 pub fn presenter_scroll_px_per_sec(speed_pct: u16, font_size: u16) -> f32 {
     PRESENTER_BASE_SCROLL_PX_PER_SEC
         * (speed_pct.clamp(50, 200) as f32 / 100.0)
-        * (font_size.clamp(13, 32) as f32 / 18.0)
+        * (font_size.clamp(MIN_PRESENTER_FONT_SIZE, MAX_PRESENTER_FONT_SIZE) as f32 / 18.0)
 }
 
 /// Advance a GPUI scroll offset (`offset_y` in `[-max_offset_y, 0.0]`) by `dt_secs`.
@@ -527,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_picks_secondary_display_full_mode_or_single_screen_compact_top_center() {
+    fn placement_defaults_to_compact_top_center_on_host_display_across_single_and_multi_monitor() {
         let single = [DisplayRect {
             x: 0.0,
             y: 25.0,
@@ -557,18 +559,18 @@ mod tests {
                 h: 1055.0,
             },
         ];
-        // Host on screen 0 -> opens Full on screen 1.
+        // Host on screen 0 -> opens Compact top-center on screen 0.
         let p2 = choose_initial_presenter_placement(&multi, 0);
-        assert_eq!(p2.display_idx, 1);
-        assert_eq!(p2.mode, PresenterLayoutMode::Full);
-        assert_eq!(p2.bounds.w, FULL_PRESENTER_WIDTH);
-        assert_eq!(p2.bounds.h, FULL_PRESENTER_HEIGHT);
-        assert!(p2.bounds.x > 1512.0);
+        assert_eq!(p2.display_idx, 0);
+        assert_eq!(p2.mode, PresenterLayoutMode::Compact);
+        assert_eq!(p2.bounds.w, COMPACT_PRESENTER_WIDTH);
+        assert!(((p2.bounds.x + p2.bounds.w * 0.5) - 756.0).abs() <= 1.0);
 
-        // Host on screen 1 -> opens Full on screen 0 (not overlapping host).
+        // Host on screen 1 -> opens Compact top-center on screen 1.
         let p3 = choose_initial_presenter_placement(&multi, 1);
-        assert_eq!(p3.display_idx, 0);
-        assert_eq!(p3.mode, PresenterLayoutMode::Full);
+        assert_eq!(p3.display_idx, 1);
+        assert_eq!(p3.mode, PresenterLayoutMode::Compact);
+        assert!(((p3.bounds.x + p3.bounds.w * 0.5) - (1512.0 + 1280.0)).abs() <= 1.0);
     }
 
     #[test]
@@ -682,8 +684,16 @@ mod tests {
 
         let v_base = presenter_scroll_px_per_sec(100, 18);
         let v_big_fast = presenter_scroll_px_per_sec(200, 27);
+        let v_huge = presenter_scroll_px_per_sec(100, 54);
         assert!((v_base - PRESENTER_BASE_SCROLL_PX_PER_SEC).abs() < 1e-5);
         assert!((v_big_fast - v_base * 3.0).abs() < 1e-4);
+        assert!((v_huge - v_base * 3.0).abs() < 1e-4);
+
+        assert_eq!(step_presenter_font_size(26, true), 28);
+        assert_eq!(step_presenter_font_size(32, true), 36);
+        assert_eq!(step_presenter_font_size(36, false), 32);
+        assert_eq!(step_presenter_font_size(64, true), 64);
+        assert_eq!(step_presenter_font_size(13, false), 13);
 
         // Short content: no scrolling needed.
         assert_eq!(advance_presenter_scroll(-10.0, 0.2, 0.05, 100, 18), (0.0, true));

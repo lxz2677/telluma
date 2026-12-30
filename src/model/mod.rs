@@ -23,7 +23,7 @@ pub use settings::{
     MIN_COMPACT_PRESENTER_HEIGHT, MIN_COMPACT_PRESENTER_WIDTH, MIN_PRESENTER_FONT_SIZE,
     PRESENTER_SCROLL_SPEED_PRESETS, PlaybackSettings, RecentFileEntry, SETTINGS_VERSION,
     SignatureItem, SignatureLayout, SignaturePlatform, SignatureSettings, UpdateSettings,
-    format_relative_time, format_relative_time_for, unix_now_secs,
+    VoiceLocale, format_relative_time, format_relative_time_for, unix_now_secs,
 };
 pub use types::{
     AppearancePreference, BarItem, CardSurface, CodeLang, Corner, CropRect, ImageFrame,
