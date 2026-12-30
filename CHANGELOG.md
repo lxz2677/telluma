@@ -4,6 +4,18 @@
 
 格式约定：每个版本标题使用 `## [X.Y.Z] - YYYY-MM-DD`，内部分别用 `### 中文` 与 `### English` 两个小节撰写简洁的面向用户更新摘要（也兼容直接写单语列表）。
 
+## [0.2.7] - 2026-12-30
+
+### 中文
+- 新增 macOS 原生「语音跟随提词器」（快捷键 `V`，默认开启）：基于系统 `SFSpeechRecognizer` 与 `AVAudioEngine`，零额外模型下载、不涨包体；内置中英双语拼音/模糊音对齐引擎，支持实时分段高亮、平滑阻尼滚动、念完尾句或直念下卡开头自动翻页（可开关）、自动识别跳回重说，以及单击任意行从该行重新跟读
+- 全新「黑曜石暗黑提词条 HUD」：紧凑提词条改为零毛玻璃开销的纯黑曜石渐变底 + 冰白微光内边 + 上下文字渐隐遮罩 + 底部 `2px` 实时阅读进度细线，录屏不反光、4K 播放零卡顿；默认始终在当前演示画板屏幕顶部居中打开，不再跑到副屏
+- 升级大字号与窄条操控体验：提词字号默认提升至 `26pt`、上限放开至 `64pt`；紧凑提词条默认瘦身至 `520 × 156`（最小 `360 × 108`），工具栏按宽度自适应折叠永不截断，支持在提词条任意区域按住拖走窗口并新增「重置大小与位置」按钮
+
+### English
+- Added native macOS **Voice-Follow Teleprompter** (shortcut `V`, enabled by default): powered by Apple's `SFSpeechRecognizer` and `AVAudioEngine` with zero bundled models; features a bilingual CJK Pinyin/fuzzy-phonetic alignment engine with live read/anchor highlighting, damped smooth scrolling, toggleable auto-advance at sentence end or next-card opening, automatic rewind on re-reads, and single-click any line to resume from there
+- Redesigned Compact Prompter as an **Obsidian Dark HUD**: opaque obsidian surface with hairline rim lighting, top/bottom fade vignettes, and a 2px live reading progress bar for glare-free recording and zero 4K compositor blur overhead; now opens top-center on the active stage display across single- and multi-monitor setups
+- Upgraded typography & compact ergonomics: bumped default prompter font size to `26pt` (up to `64pt`), trimmed Compact default footprint to `520 × 156` (down to `360 × 108`), made the hover toolbar responsive so controls never clip at narrow widths, enabled drag-anywhere window movement in the prompter body, and added a one-click reset size & position button
+
 ## [0.2.6] - 2026-12-26
 
 ### 中文
